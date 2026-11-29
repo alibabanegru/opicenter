@@ -1,4 +1,4 @@
-import { normalizeDiacritics } from "../appConstants";
+import { MONTHS_RO, normalizeDiacritics } from "../appConstants";
 
 export const DOC_TYPE_LABELS: Record<string, string> = {
   adeverinta: "Adeverință Medicală",
@@ -166,7 +166,18 @@ export const extractMedicalDocumentSummaryDetails = (
   let docDate = docItem?.date || docItem?.createdAt || "";
   if (!docDate && fv.eliberatZi && fv.eliberatAn) {
     const zi = String(fv.eliberatZi).padStart(2, "0");
-    const luna = String(fv.eliberatLuna || "01").padStart(2, "0");
+    const rawLuna = String(fv.eliberatLuna || "01").trim();
+    const numericLuna = /^\d{1,2}$/.test(rawLuna) ? parseInt(rawLuna, 10) : NaN;
+    let luna: string;
+    if (!isNaN(numericLuna) && numericLuna >= 1 && numericLuna <= 12) {
+      luna = String(numericLuna).padStart(2, "0");
+    } else {
+      const normalizedMonthInput = normalizeDiacritics(rawLuna).toLowerCase();
+      const matchedMonthIdx = MONTHS_RO.findIndex(
+        (m) => normalizeDiacritics(m).toLowerCase() === normalizedMonthInput,
+      );
+      luna = matchedMonthIdx >= 0 ? String(matchedMonthIdx + 1).padStart(2, "0") : "01";
+    }
     docDate = `${zi}.${luna}.${fv.eliberatAn}`;
   }
   if (!docDate) {

@@ -149,6 +149,7 @@ export async function checkSmsGateStatus(): Promise<SmsGateStatusResponse> {
       method: "GET",
       headers: {
         "Content-Type": "application/json",
+        "X-Clinic-App": "1",
       },
     });
     const data = await res.json().catch(() => null);
@@ -178,6 +179,7 @@ export async function sendSmsViaGateway(params: SendSmsParams): Promise<SendSmsR
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "X-Clinic-App": "1",
       },
       body: JSON.stringify(params),
     });

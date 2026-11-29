@@ -26,7 +26,7 @@
         "doctorId": { "type": "string" },
         "startTime": { "type": "string", "format": "date-time" },
         "endTime": { "type": "string", "format": "date-time" },
-        "status": { "type": "string", "enum": ["scheduled", "cancelled"] },
+        "status": { "type": "string", "enum": ["scheduled", "cancelled", "completed", "pending_validation"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "isControl": { "type": "boolean" },
         "isConsultComplet": { "type": "boolean" }

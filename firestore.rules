@@ -15,6 +15,10 @@ service cloud.firestore {
       return val is string && val.size() > 0 && val.size() <= maxLen;
     }
 
+    function isValidDocId(docId) {
+      return docId is string && docId.size() > 0 && docId.size() <= 200;
+    }
+
     function isValidPhone(phone) {
       return phone == null || (phone is string && (phone.size() == 0 || (phone.size() >= 5 && phone.size() <= 40)));
     }
@@ -25,15 +29,20 @@ service cloud.firestore {
 
     function isValidAppointment(data) {
       return data is map &&
+             data.keys().size() <= 45 &&
              isNonEmptyString(data.patientName, 200) &&
              (!('patientPhone' in data) || isValidPhone(data.patientPhone)) &&
+             (!('patientEmail' in data) || (data.patientEmail is string && data.patientEmail.size() <= 200)) &&
+             (!('patientAge' in data) || data.patientAge is number || (data.patientAge is string && data.patientAge.size() <= 10)) &&
              (!('doctorId' in data) || (data.doctorId is string && data.doctorId.size() <= 60)) &&
              (!('startTime' in data) || (data.startTime is string && data.startTime.size() <= 60)) &&
-             (!('status' in data) || data.status in ['scheduled', 'cancelled', 'completed']);
+             (!('endTime' in data) || (data.endTime is string && data.endTime.size() <= 60)) &&
+             (!('status' in data) || data.status in ['scheduled', 'cancelled', 'completed', 'pending_validation']);
     }
 
     function isValidConfig(data) {
       return data is map &&
+             data.keys().size() <= 30 &&
              isNonEmptyString(data.doctorId, 60) &&
              (!('dayConfigs' in data) || data.dayConfigs is map);
     }
@@ -53,22 +62,24 @@ service cloud.firestore {
 
     function isValidMedicalRecord(data) {
       return data is map &&
+             data.keys().size() <= 140 &&
              isNonEmptyString(data.patientName, 200) &&
              (!('patientPhone' in data) || isValidPhone(data.patientPhone));
     }
 
     function isValidMedicalDocument(data) {
       return data is map &&
+             data.keys().size() <= 60 &&
              isNonEmptyString(data.patientName, 200) &&
              (!('documentNumber' in data) || (data.documentNumber is string && data.documentNumber.size() <= 60)) &&
              (!('type' in data) || (data.type is string && data.type.size() <= 60));
     }
 
-    function isValidUser(data) {
+    function isValidUser(data, userId) {
       return data is map &&
              data.keys().size() <= 20 &&
              (!('name' in data) || isNonEmptyString(data.name, 120)) &&
-             (!('role' in data) || isValidRole(data.role)) &&
+             (!('role' in data) || (isValidRole(data.role) && (userId != 'admin' || data.role == 'admin'))) &&
              (!('passHash' in data) || (data.passHash is string && data.passHash.size() <= 160)) &&
              (!('pass' in data) || (data.pass is string && data.pass.size() <= 120)) &&
              (!('order' in data) || data.order is number);
@@ -83,6 +94,7 @@ service cloud.firestore {
 
     function isValidReceptionAlert(data) {
       return data is map &&
+             data.keys().size() <= 25 &&
              isNonEmptyString(data.patientId, 120) &&
              isNonEmptyString(data.patientName, 200) &&
              data.createdAt is number;
@@ -90,12 +102,14 @@ service cloud.firestore {
 
     function isValidFrameStock(data) {
       return data is map &&
+             data.keys().size() <= 25 &&
              isNonEmptyString(data.code, 120) &&
              (!('quantity' in data) || (data.quantity is number && data.quantity >= 0));
     }
 
     function isValidConnectionLog(data) {
       return data is map &&
+             data.keys().size() <= 15 &&
              isNonEmptyString(data.userId, 120) &&
              isNonEmptyString(data.userName, 120) &&
              isNonEmptyString(data.timestamp, 60);
@@ -103,13 +117,16 @@ service cloud.firestore {
 
     function isValidBannedEmail(data) {
       return data is map &&
+             data.keys().size() <= 10 &&
              isNonEmptyString(data.email, 200);
     }
 
     function isValidActivityLog(data) {
       return data is map &&
+             data.keys().size() <= 15 &&
              isNonEmptyString(data.action, 200) &&
              data.details is string &&
+             data.details.size() <= 2000 &&
              isNonEmptyString(data.user, 120);
     }
 
@@ -119,6 +136,7 @@ service cloud.firestore {
 
     function isValidSlotLock(data) {
       return data is map &&
+             data.keys().size() <= 15 &&
              isNonEmptyString(data.doctorId, 60) &&
              isNonEmptyString(data.slotTime, 60) &&
              isNonEmptyString(data.lockedByUid, 120);
@@ -142,113 +160,113 @@ service cloud.firestore {
     // Appointments Collection
     match /appointments/{appointmentId} {
       allow read: if true;
-      allow create, update: if isValidAppointment(request.resource.data);
-      allow delete: if true;
+      allow create, update: if isValidDocId(appointmentId) && isValidAppointment(request.resource.data);
+      allow delete: if isValidDocId(appointmentId);
     }
 
     // Medical Records Collection
     match /medicalRecords/{recordId} {
       allow read: if true;
-      allow create, update: if isValidMedicalRecord(request.resource.data);
-      allow delete: if true;
+      allow create, update: if isValidDocId(recordId) && isValidMedicalRecord(request.resource.data);
+      allow delete: if isValidDocId(recordId);
     }
 
     // Medical Documents Collection
     match /medicalDocuments/{documentId} {
       allow read: if true;
-      allow create, update: if isValidMedicalDocument(request.resource.data);
-      allow delete: if true;
+      allow create, update: if isValidDocId(documentId) && isValidMedicalDocument(request.resource.data);
+      allow delete: if isValidDocId(documentId);
     }
 
     // Configs Collection
     match /configs/{configId} {
       allow read: if true;
-      allow create, update: if isValidConfig(request.resource.data);
-      allow delete: if true;
+      allow create, update: if isValidDocId(configId) && isValidConfig(request.resource.data);
+      allow delete: if isValidDocId(configId);
     }
 
     // Clinic Config (Internal counters, migration flags & logos)
     match /clinic_config/{configId} {
       allow read: if true;
-      allow create, update: if isValidClinicConfig(request.resource.data);
+      allow create, update: if isValidDocId(configId) && isValidClinicConfig(request.resource.data);
       allow delete: if false;
     }
 
     // Settings Collection
     match /settings/{settingId} {
       allow read: if true;
-      allow create, update: if isValidClinicSettings(request.resource.data);
-      allow delete: if true;
+      allow create, update: if isValidDocId(settingId) && isValidClinicSettings(request.resource.data);
+      allow delete: if false;
     }
 
     // Glasses Orders Collection
     match /glasses_orders/{orderId} {
       allow read: if true;
-      allow create, update: if isValidGlassesOrder(request.resource.data);
-      allow delete: if true;
+      allow create, update: if isValidDocId(orderId) && isValidGlassesOrder(request.resource.data);
+      allow delete: if isValidDocId(orderId);
     }
 
     // Reception Alerts Collection
     match /reception_alerts/{alertId} {
       allow read: if true;
-      allow create, update: if isValidReceptionAlert(request.resource.data);
-      allow delete: if true;
+      allow create, update: if isValidDocId(alertId) && isValidReceptionAlert(request.resource.data);
+      allow delete: if isValidDocId(alertId);
     }
 
     // Frame Stock Collection
     match /frame_stock/{frameId} {
       allow read: if true;
-      allow create, update: if isValidFrameStock(request.resource.data);
-      allow delete: if true;
+      allow create, update: if isValidDocId(frameId) && isValidFrameStock(request.resource.data);
+      allow delete: if isValidDocId(frameId);
     }
 
     // Users Collection
     match /users/{userId} {
       allow read: if true;
-      allow create, update: if isValidUser(request.resource.data);
-      allow delete: if userId != 'admin';
+      allow create, update: if isValidDocId(userId) && isValidUser(request.resource.data, userId);
+      allow delete: if userId != 'admin' && (!('role' in resource.data) || resource.data.role != 'admin');
     }
 
     // Connection Logs Collection
     match /connection_logs/{logId} {
       allow read: if true;
-      allow create, update: if isValidConnectionLog(request.resource.data);
-      allow delete: if true;
+      allow create, update: if isValidDocId(logId) && isValidConnectionLog(request.resource.data);
+      allow delete: if isValidDocId(logId);
     }
 
     // Banned Emails Collection
     match /banned_emails/{bannedId} {
       allow read: if true;
-      allow create, update: if isValidBannedEmail(request.resource.data);
-      allow delete: if true;
+      allow create, update: if isValidDocId(bannedId) && isValidBannedEmail(request.resource.data);
+      allow delete: if isValidDocId(bannedId);
     }
 
     // Activity Logs Collection
     match /activityLogs/{logId} {
       allow read: if true;
-      allow create, update: if isValidActivityLog(request.resource.data);
-      allow delete: if true;
+      allow create, update: if isValidDocId(logId) && isValidActivityLog(request.resource.data);
+      allow delete: if isValidDocId(logId);
     }
 
     // User Credentials (Legacy/Optional)
     match /user_credentials/{userId} {
       allow read: if true;
-      allow create, update: if isValidCredential(request.resource.data);
+      allow create, update: if isValidDocId(userId) && isValidCredential(request.resource.data);
       allow delete: if userId != 'admin';
     }
 
     // Slot Locks Collection (Real-time slot reservation)
     match /slot_locks/{lockId} {
       allow read: if true;
-      allow create, update: if isValidSlotLock(request.resource.data);
-      allow delete: if true;
+      allow create, update: if isValidDocId(lockId) && isValidSlotLock(request.resource.data);
+      allow delete: if isValidDocId(lockId);
     }
 
     // Persoană Non Grata Collection (Staff-only registry, never shown on TV or Patient Portal)
     match /non_grata_patients/{entryId} {
       allow read: if true;
-      allow create, update: if isValidNonGrataPatient(request.resource.data);
-      allow delete: if true;
+      allow create, update: if isValidDocId(entryId) && isValidNonGrataPatient(request.resource.data);
+      allow delete: if isValidDocId(entryId);
     }
   }
 }

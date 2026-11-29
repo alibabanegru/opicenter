@@ -1311,7 +1311,12 @@ export default function App() {
     const tenMinutesAgo = nowTick - 10 * 60 * 1000;
     const filtered = receptionAlerts.filter((alert) => {
       if (dismissedAlertIds.includes(alert.id)) return false;
-      const alertTime = alert.createdAt ? new Date(alert.createdAt).getTime() : 0;
+      const alertTime =
+        typeof alert.createdAt === "number"
+          ? alert.createdAt
+          : alert.createdAt
+            ? new Date(alert.createdAt).getTime()
+            : 0;
       return alertTime > tenMinutesAgo;
     });
     return filtered.slice(0, 5);
@@ -1329,7 +1334,12 @@ export default function App() {
     const tenMinutesAgo = nowTick - 10 * 60 * 1000;
     const filtered = receptionAlerts.filter((alert) => {
       if (dismissedAlertIds.includes(alert.id)) return false;
-      const alertTime = alert.createdAt ? new Date(alert.createdAt).getTime() : 0;
+      const alertTime =
+        typeof alert.createdAt === "number"
+          ? alert.createdAt
+          : alert.createdAt
+            ? new Date(alert.createdAt).getTime()
+            : 0;
       return alertTime > tenMinutesAgo;
     });
     if (filtered.length > 5) {
@@ -1628,7 +1638,7 @@ export default function App() {
       try {
         const verifyRes = await fetch("/api/verify-recaptcha", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-Clinic-App": "1" },
           body: JSON.stringify({ token, expectedAction: "login_google" })
         });
         const verifyData = await verifyRes.json();
@@ -6569,10 +6579,14 @@ export default function App() {
         finalRole = newUserRole as Role;
       }
 
-      const userId =
-        newUserName.toLowerCase().replace(/\s+/g, "_") +
-        "_" +
-        Math.floor(Math.random() * 1000);
+      const sanitizedUserSlug =
+        newUserName
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "_")
+          .replace(/^_+|_+$/g, "") || "user";
+      const userId = `${sanitizedUserSlug}_${Math.floor(Math.random() * 1000)}`;
       const trimmedPass = (newUserPass || "").trim();
       const passHash = await hashPassword(trimmedPass);
       const newUserObj = {
@@ -9459,12 +9473,34 @@ export default function App() {
       return;
     }
 
-    const phoneKey = patientPhone.trim() || "fara_tel";
-    const recordId = `${patientName}_${phoneKey}`
+    const trimmedPhone = patientPhone.trim();
+    const matchedExisting = findPatientMedicalRecord(
+      patientName,
+      trimmedPhone,
+      patientCnp,
+      medicalRecords,
+      patientBirthDate,
+    );
+    const standardRecordId = `${patientName.trim()}_${trimmedPhone}`
       .replace(/\s+/g, "_")
       .toLowerCase();
-    const docRef = doc(db, "medicalRecords", recordId);
-    const docSnap = await getDoc(docRef);
+    let recordId = matchedExisting?.id || standardRecordId;
+    let docRef = doc(db, "medicalRecords", recordId);
+    let docSnap = await getDoc(docRef);
+
+    if (!docSnap.exists() && !trimmedPhone && !matchedExisting) {
+      const legacyNoPhoneId = `${patientName.trim()}_fara_tel`
+        .replace(/\s+/g, "_")
+        .toLowerCase();
+      if (legacyNoPhoneId !== recordId) {
+        const legacySnap = await getDoc(doc(db, "medicalRecords", legacyNoPhoneId)).catch(() => null);
+        if (legacySnap && legacySnap.exists()) {
+          recordId = legacyNoPhoneId;
+          docRef = doc(db, "medicalRecords", recordId);
+          docSnap = legacySnap;
+        }
+      }
+    }
 
     let record: MedicalRecord;
 
@@ -9933,7 +9969,7 @@ export default function App() {
       try {
         const verifyRes = await fetch("/api/verify-recaptcha", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-Clinic-App": "1" },
           body: JSON.stringify({ token, expectedAction: "login_password" })
         });
         const verifyData = await verifyRes.json();
@@ -10131,6 +10167,7 @@ export default function App() {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
+              "X-Clinic-App": "1",
             },
             body: JSON.stringify({
               googleEmail: gEmail,
@@ -10849,6 +10886,25 @@ export default function App() {
                 ) {
                   freshSnap = altSnap;
                   recordId = altId;
+                }
+              }
+            }
+            if (!freshSnap && !(appointment.patientPhone || "").trim()) {
+              const legacyNoPhoneId = `${appointment.patientName}_fara_tel`
+                .replace(/\s+/g, "_")
+                .toLowerCase();
+              if (legacyNoPhoneId !== recordId && legacyNoPhoneId !== altId) {
+                const legacySnap = await getDoc(doc(db, "medicalRecords", legacyNoPhoneId)).catch(() => null);
+                if (legacySnap && legacySnap.exists()) {
+                  const candidateData = legacySnap.data();
+                  if (
+                    !appointment.patientBirthDate ||
+                    !candidateData.patientBirthDate ||
+                    areBirthDatesMatching(appointment.patientBirthDate, candidateData.patientBirthDate)
+                  ) {
+                    freshSnap = legacySnap;
+                    recordId = legacyNoPhoneId;
+                  }
                 }
               }
             }
@@ -12721,7 +12777,7 @@ export default function App() {
               contactLenses: rxLenses,
               treatment: rxTreatment ? (medicalRecordAny.treatment || medicalRecordAny.clinicalTreatment || medicalRecordAny.medications || "") : "",
               examinations: performedExams,
-              createdAt: now,
+              createdAt: Date.now(),
             });
           }
         } catch (alertErr) {
@@ -19147,7 +19203,7 @@ export default function App() {
                   fillColor: [248, 249, 250],
                   textColor: [30, 41, 59],
                   fontSize: 10,
-                  lineHeightFactor: 0.2,
+                  lineHeightFactor: 0.85,
                 } as any,
               },
             ],
@@ -19159,7 +19215,7 @@ export default function App() {
                 styles: {
                   halign: "left" as const,
                   fontSize: 10,
-                  lineHeightFactor: 0.2,
+                  lineHeightFactor: 0.85,
                 } as any,
               },
             ],
@@ -19168,7 +19224,7 @@ export default function App() {
           styles: {
             fontSize: 10,
             cellPadding: 1.5,
-            lineHeightFactor: 0.2,
+            lineHeightFactor: 0.85,
             font: "helvetica",
           } as any,
         });
@@ -21813,11 +21869,15 @@ export default function App() {
         deletedConnection += chunk.length;
       }
 
-      // 3. reception_alerts (query filtrat direct în Firestore după createdAt)
-      const alertSnap = await getDocs(
-        query(collection(db, "reception_alerts"), where("createdAt", "<", cutoffISO))
-      );
-      const alertBatchDocs = alertSnap.docs.map((d) => d.ref);
+      // 3. reception_alerts (query numeric createdAt + fallback legacy ISO string createdAt)
+      const [alertNumSnap, alertStrSnap] = await Promise.all([
+        getDocs(query(collection(db, "reception_alerts"), where("createdAt", "<", cutoffDate.getTime()))),
+        getDocs(query(collection(db, "reception_alerts"), where("createdAt", "<", cutoffISO))),
+      ]);
+      const alertRefsMap = new Map<string, any>();
+      alertNumSnap.docs.forEach((d) => alertRefsMap.set(d.id, d.ref));
+      alertStrSnap.docs.forEach((d) => alertRefsMap.set(d.id, d.ref));
+      const alertBatchDocs = Array.from(alertRefsMap.values());
 
       for (let i = 0; i < alertBatchDocs.length; i += 300) {
         const chunk = alertBatchDocs.slice(i, i + 300);

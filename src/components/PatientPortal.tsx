@@ -447,7 +447,7 @@ export function PatientPortal({
 
       const appData = {
         patientName: patientName.trim(),
-        patientAge: calculatedAge,
+        patientAge: calculatedAge ? Number(calculatedAge) : 0,
         patientBirthDate,
         patientPhone: patientPhone.trim(),
         patientSex,
@@ -471,6 +471,7 @@ export function PatientPortal({
           method: "POST",
           headers: {
             "Content-Type": "application/json",
+            "X-Clinic-App": "1",
           },
           body: JSON.stringify({
             patientName: appData.patientName,
@@ -900,9 +901,8 @@ export function PatientPortal({
                         </div>
 
                         <div className="space-y-1 text-left">
-                          <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">CNP Pacient *</label>
+                          <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">CNP Pacient (opțional)</label>
                           <input
-                            required
                             type="text"
                             placeholder="Introduceți CNP de 13 cifre"
                             value={patientCnp}
