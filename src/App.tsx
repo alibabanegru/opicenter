@@ -577,38 +577,53 @@ export const findPatientMedicalRecord = (
     if (byNameAndBirth) return byNameAndBirth;
   }
 
-  // 2. Exact name & phone match
+  // 2. Exact name & phone match (reject if birth dates conflict)
   if (patientName && patientPhone) {
-    const exact = recordsList.find(
-      (r) =>
-        r.patientName?.trim().toLowerCase() === patientName.trim().toLowerCase() &&
-        r.patientPhone?.trim() === patientPhone.trim(),
-    );
+    const exact = recordsList.find((r) => {
+      if (
+        r.patientName?.trim().toLowerCase() !== patientName.trim().toLowerCase() ||
+        r.patientPhone?.trim() !== patientPhone.trim()
+      ) {
+        return false;
+      }
+      if (cleanBirthDate && r.patientBirthDate && !areBirthDatesMatching(cleanBirthDate, r.patientBirthDate)) {
+        return false;
+      }
+      return true;
+    });
     if (exact) return exact;
   }
 
-  // 3. Normalized name & normalized phone (digits only)
+  // 3. Normalized name & normalized phone (digits only, reject if birth dates conflict)
   if (cleanName && cleanPhone) {
     const byNorm = recordsList.find((r) => {
       const rName = normalizePatientName(r.patientName);
       const rPhone = normalizePhone(r.patientPhone);
-      return rName === cleanName && rPhone === cleanPhone;
+      if (rName !== cleanName || rPhone !== cleanPhone) return false;
+      if (cleanBirthDate && r.patientBirthDate && !areBirthDatesMatching(cleanBirthDate, r.patientBirthDate)) {
+        return false;
+      }
+      return true;
     });
     if (byNorm) return byNorm;
   }
 
-  // 4. Normalized name & phone match
+  // 4. Normalized name & phone suffix match (reject if birth dates conflict)
   if (cleanName && cleanPhone) {
     const byNameAndPhone = recordsList.find((r) => {
       const rName = normalizePatientName(r.patientName);
       if (rName !== cleanName) return false;
       const rPhone = normalizePhone(r.patientPhone);
       if (!rPhone) return false;
-      return (
+      const phoneMatches =
         rPhone === cleanPhone ||
         rPhone.endsWith(cleanPhone) ||
-        cleanPhone.endsWith(rPhone)
-      );
+        cleanPhone.endsWith(rPhone);
+      if (!phoneMatches) return false;
+      if (cleanBirthDate && r.patientBirthDate && !areBirthDatesMatching(cleanBirthDate, r.patientBirthDate)) {
+        return false;
+      }
+      return true;
     });
     if (byNameAndPhone) return byNameAndPhone;
   }
@@ -618,7 +633,7 @@ export const findPatientMedicalRecord = (
     const byNameOnly = recordsList.find((r) => {
       if (normalizePatientName(r.patientName) !== cleanName) return false;
       const rBirth = (r.patientBirthDate || "").trim();
-      if (cleanBirthDate && rBirth && cleanBirthDate !== rBirth) {
+      if (cleanBirthDate && rBirth && !areBirthDatesMatching(cleanBirthDate, rBirth)) {
         return false;
       }
       return true;
@@ -626,10 +641,16 @@ export const findPatientMedicalRecord = (
     if (byNameOnly) return byNameOnly;
   }
 
-  // 6. Match by ID
+  // 6. Match by exact deterministic ID (reject if birth dates conflict)
   if (cleanName) {
     const expectedId = `${patientName || ""}_${patientPhone || ""}`.replace(/\s+/g, "_").toLowerCase();
-    const byId = recordsList.find((r) => r.id === expectedId || r.id?.toLowerCase().includes(cleanName.replace(/\s+/g, "_")));
+    const byId = recordsList.find((r) => {
+      if (r.id !== expectedId) return false;
+      if (cleanBirthDate && r.patientBirthDate && !areBirthDatesMatching(cleanBirthDate, r.patientBirthDate)) {
+        return false;
+      }
+      return true;
+    });
     if (byId) return byId;
   }
 
@@ -1033,7 +1054,18 @@ const isMedicalRecordMatchForAppointment = (r: any, app: any): boolean => {
   if (r.id && app.id && r.id === app.id) return true;
 
   const appRecordId = (app as any).medicalRecordId;
-  if (appRecordId && r.id === appRecordId) return true;
+  if (appRecordId && r.id === appRecordId) {
+    const birthMatches =
+      !app.patientBirthDate ||
+      !r.patientBirthDate ||
+      areBirthDatesMatching(app.patientBirthDate, r.patientBirthDate);
+    const nameOrCnpMatches =
+      !app.patientName ||
+      !r.patientName ||
+      arePatientNamesMatching(r.patientName, app.patientName) ||
+      (app.patientCnp && r.patientCnp && String(app.patientCnp).trim() === String(r.patientCnp).trim());
+    if (birthMatches && nameOrCnpMatches) return true;
+  }
 
   // 1. CNP Match
   const appCnp = (app.patientCnp || "").trim();
@@ -1844,6 +1876,7 @@ export default function App() {
   const [whatsAppRecipient, setWhatsAppRecipient] = useState<{
     name: string;
     phone: string;
+    appointment?: Appointment;
   } | null>(null);
   const [whatsAppMessageText, setWhatsAppMessageText] = useState("");
   const [whatsAppTemplateType, setWhatsAppTemplateType] = useState<
@@ -1976,6 +2009,8 @@ export default function App() {
   const searchedRegistryQueriesRef = useRef<Set<string>>(new Set());
   const isSavingMedicalRecordRef = useRef<boolean>(false);
   const inFlightSavePromiseRef = useRef<Promise<boolean> | null>(null);
+  const openMedicalRecordRequestIdRef = useRef<number>(0);
+  const closeModalTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [nonGrataPatients, setNonGrataPatients] = useState<NonGrataPatient[]>([]);
   const [isNonGrataModalOpen, setIsNonGrataModalOpen] = useState(false);
   const [nonGrataInitialTarget, setNonGrataInitialTarget] = useState<{
@@ -3178,14 +3213,21 @@ export default function App() {
     (alertItem: any) => {
       const record = medicalRecords.find((r) => r.id === alertItem.patientId);
       if (record) {
-        const apt = appointments.find(
-          (a) =>
-            a.patientName === record.patientName &&
-            a.patientPhone === record.patientPhone,
-        );
+        if (closeModalTimeoutRef.current) {
+          clearTimeout(closeModalTimeoutRef.current);
+          closeModalTimeoutRef.current = null;
+        }
+        openMedicalRecordRequestIdRef.current += 1;
+        const apt = appointments.find((a) => isMedicalRecordMatchForAppointment(record, a));
+        originalPatientNameRef.current = (record.patientName || "").trim();
+        setIsEditingPatientName(false);
+        setTempPatientName("");
+        setIsEditingSymptoms(false);
+        setBookingError(null);
         setCurrentMedicalRecord(checkAndRestoreDraftForRecord(record, true));
         setActiveAppointment(apt || null);
         setActivePrescriptionIndex(null);
+        activePrescriptionIndexRef.current = null;
         setActiveOrderIndex(null);
         setIsMedicalRecordModalOpen(true);
       }
@@ -3918,6 +3960,8 @@ export default function App() {
   useEffect(() => {
     if (currentMedicalRecord?.patientName) {
       originalPatientNameRef.current = currentMedicalRecord.patientName;
+    } else if (!currentMedicalRecord) {
+      originalPatientNameRef.current = "";
     }
   }, [currentMedicalRecord?.id]);
   const [isNearEmptyOnFocus, setIsNearEmptyOnFocus] = useState(false);
@@ -3927,6 +3971,28 @@ export default function App() {
   >("ochelari");
   const [activeAppointment, setActiveAppointment] =
     useState<Appointment | null>(null);
+
+  const closeMedicalRecordModal = useCallback(() => {
+    if (closeModalTimeoutRef.current) {
+      clearTimeout(closeModalTimeoutRef.current);
+      closeModalTimeoutRef.current = null;
+    }
+    openMedicalRecordRequestIdRef.current += 1;
+    setIsMedicalRecordModalOpen(false);
+    setCurrentMedicalRecord(null);
+    setActiveAppointment(null);
+    setActivePrescriptionIndex(null);
+    activePrescriptionIndexRef.current = null;
+    setActiveOrderIndex(null);
+    originalPatientNameRef.current = "";
+    setIsEditingPatientName(false);
+    setTempPatientName("");
+    setIsEditingSymptoms(false);
+    setBookingError(null);
+    setDraftRestoredNotice(null);
+    serverMedicalRecordRef.current = null;
+    draftBaselineSnapshotRef.current = "";
+  }, [setCurrentMedicalRecord]);
 
   const [isContactLensModalOpen, setIsContactLensModalOpen] = useState(false);
   const [clModalError, setClModalError] = useState<string | null>(null);
@@ -5032,12 +5098,16 @@ export default function App() {
   const currentPatientAppointment = useMemo(() => {
     if (!currentMedicalRecord) return null;
 
-    const recName = cleanString(currentMedicalRecord.patientName || "");
-    const recPhone = cleanString(currentMedicalRecord.patientPhone || "");
+    const recName = (currentMedicalRecord.patientName || "").trim();
+    const recPhone = normalizePhone(currentMedicalRecord.patientPhone);
+    const recBirth = (currentMedicalRecord.patientBirthDate || "").trim();
 
     if (activeAppointment) {
-      const activeName = cleanString(activeAppointment.patientName || "");
-      if (recName && activeName && recName === activeName) {
+      const activeName = (activeAppointment.patientName || "").trim();
+      const activeBirth = (activeAppointment.patientBirthDate || "").trim();
+      const birthOk =
+        !recBirth || !activeBirth || areBirthDatesMatching(recBirth, activeBirth);
+      if (recName && activeName && arePatientNamesMatching(recName, activeName) && birthOk) {
         const foundInState = appointments.find(
           (a) => a.id === activeAppointment.id
         );
@@ -5048,15 +5118,13 @@ export default function App() {
     if (!recName) return null;
 
     const matching = appointments.filter((a) => {
-      const aName = cleanString(a.patientName || "");
-      const aPhone = cleanString(a.patientPhone || "");
-      const nameMatch =
-        recName &&
-        aName &&
-        (recName === aName || aName.includes(recName) || recName.includes(aName));
-      if (!nameMatch) return false;
-      const phoneMatch = recPhone && aPhone ? recPhone === aPhone : true;
-      return nameMatch && phoneMatch;
+      const aName = (a.patientName || "").trim();
+      if (!aName || !arePatientNamesMatching(recName, aName)) return false;
+      const aPhone = normalizePhone(a.patientPhone);
+      if (recPhone && aPhone && recPhone !== aPhone) return false;
+      const aBirth = (a.patientBirthDate || "").trim();
+      if (recBirth && aBirth && !areBirthDatesMatching(recBirth, aBirth)) return false;
+      return true;
     });
 
     if (matching.length === 0) return null;
@@ -5259,7 +5327,11 @@ export default function App() {
 
     const nextApp = futureApps[0] || appointment;
 
-    setWhatsAppRecipient({ name: patientName, phone: patientPhone });
+    setWhatsAppRecipient({
+      name: patientName,
+      phone: patientPhone,
+      appointment: nextApp,
+    });
 
     let initialTemplate: "next_appointment" | "simple_reminder" | "custom" =
       "simple_reminder";
@@ -5301,13 +5373,14 @@ export default function App() {
     recipientName: string,
     nextApp?: Appointment,
   ) => {
+    const resolvedApp = nextApp || whatsAppRecipient?.appointment;
     setWhatsAppTemplateType(type);
     if (type === "next_appointment") {
       setWhatsAppMessageText(
         generateMessageFromTemplate(
           nextAppointmentTemplate,
           recipientName,
-          nextApp,
+          resolvedApp,
         ),
       );
     } else if (type === "simple_reminder") {
@@ -5315,7 +5388,7 @@ export default function App() {
         generateMessageFromTemplate(
           simpleReminderTemplate,
           recipientName,
-          nextApp,
+          resolvedApp,
         ),
       );
     } else {
@@ -7355,10 +7428,13 @@ export default function App() {
         if (cnpClean && r.patientCnp && r.patientCnp.trim() === cnpClean) return true;
         const rName = normalizePatientName(r.patientName);
         const rPhone = normalizePhone(r.patientPhone);
-        if (cleanName && rName && cleanName === rName) {
+        const rBirth = (r.patientBirthDate || "").trim();
+        if (finalBirthDate && rBirth && !areBirthDatesMatching(finalBirthDate, rBirth)) {
+          return false;
+        }
+        if (cleanName && rName && arePatientNamesMatching(r.patientName, name)) {
           if (!cleanPhone || !rPhone || cleanPhone === rPhone) return true;
         }
-        if (cleanPhone && rPhone && cleanPhone === rPhone) return true;
         return false;
       });
 
@@ -7480,10 +7556,23 @@ export default function App() {
         } : null);
       }
 
+      const matchesGdprAppointment = (app: Appointment) => {
+        if (!app.patientName || !cleanName || !arePatientNamesMatching(app.patientName, name)) {
+          return false;
+        }
+        const appPhone = normalizePhone(app.patientPhone);
+        if (cleanPhone && appPhone && cleanPhone !== appPhone) return false;
+        const appBirth = (app.patientBirthDate || "").trim();
+        if (finalBirthDate && appBirth && !areBirthDatesMatching(finalBirthDate, appBirth)) {
+          return false;
+        }
+        return true;
+      };
+
       // Sync GDPR state and patient details to local appointments state
       setAppointments((prev) =>
         prev.map((app) => {
-          if (app.patientName && normalizePatientName(app.patientName) === cleanName) {
+          if (matchesGdprAppointment(app)) {
             return {
               ...app,
               ...(phone ? { patientPhone: phone } : {}),
@@ -7499,9 +7588,7 @@ export default function App() {
       );
 
       // Sync phone, CNP, birth date, and GDPR status to any matching appointments in Firestore
-      const matchingApps = appointments.filter(
-        (app) => app.patientName && app.patientName.toLowerCase().trim() === name.toLowerCase().trim()
-      );
+      const matchingApps = appointments.filter(matchesGdprAppointment);
 
       for (const app of matchingApps) {
         try {
@@ -7542,6 +7629,7 @@ export default function App() {
     phone?: string,
     cnp?: string,
     oldRecordId?: string,
+    birthDate?: string,
   ) => {
     const cleanOld = (oldName || "").trim();
     const cleanNew = (newName || "").trim();
@@ -7550,87 +7638,113 @@ export default function App() {
       setErrorMessage("Numele pacientului nu poate fi gol!");
       return false;
     }
-    if (cleanOld === cleanNew) {
+    if (!cleanOld || cleanOld === cleanNew) {
       return true;
     }
 
-    const cleanPhone = (phone || "").trim();
+    const cleanPhone = normalizePhone(phone);
+    const rawPhone = (phone || "").trim();
     const cleanCnp = (cnp || "").trim();
+    const cleanBirth = (birthDate || "").trim();
     const now = new Date().toISOString();
 
-    // Find the existing medical record in memory with all consultation history
+    const isItemMatchingOldPatient = (item: {
+      patientName?: string;
+      patientPhone?: string;
+      patientCnp?: string;
+      patientBirthDate?: string;
+    }) => {
+      const itemCnp = (item.patientCnp || "").trim();
+      if (cleanCnp && itemCnp && cleanCnp === itemCnp) return true;
+
+      const itemName = (item.patientName || "").trim();
+      if (!itemName) return false;
+      const isNameMatch =
+        itemName.toLowerCase() === cleanOld.toLowerCase() ||
+        normalizePatientName(itemName) === normalizePatientName(cleanOld) ||
+        arePatientNamesMatching(itemName, cleanOld);
+      if (!isNameMatch) return false;
+
+      const itemBirth = (item.patientBirthDate || "").trim();
+      if (cleanBirth && itemBirth && !areBirthDatesMatching(cleanBirth, itemBirth)) {
+        return false;
+      }
+
+      const itemPhone = normalizePhone(item.patientPhone);
+      if (cleanPhone && itemPhone && cleanPhone !== itemPhone) {
+        return false;
+      }
+      if (!cleanPhone && itemPhone) {
+        return false;
+      }
+      return true;
+    };
+
+    // Find the existing medical record in memory that truly belongs to oldName
     const matchedOldRec =
-      findPatientMedicalRecord(cleanOld, cleanPhone, cleanCnp, medicalRecords) ||
-      medicalRecords.find(
-        (r) =>
-          r.patientName &&
-          cleanOld &&
-          (r.patientName.toLowerCase().trim() === cleanOld.toLowerCase().trim() ||
-            normalizePatientName(r.patientName) === normalizePatientName(cleanOld))
-      );
+      (oldRecordId
+        ? medicalRecords.find(
+            (r) =>
+              r.id === oldRecordId &&
+              (!r.patientName || arePatientNamesMatching(r.patientName, cleanOld)),
+          )
+        : undefined) ||
+      findPatientMedicalRecord(cleanOld, rawPhone, cleanCnp, medicalRecords, cleanBirth) ||
+      medicalRecords.find((r) => isItemMatchingOldPatient(r));
 
-    const effectiveOldId = oldRecordId || matchedOldRec?.id || `${cleanOld}_${cleanPhone}`.replace(/\s+/g, "_").toLowerCase();
-    const newRecordId = `${cleanNew}_${cleanPhone}`.replace(/\s+/g, "_").toLowerCase();
+    const effectiveOldId =
+      oldRecordId ||
+      matchedOldRec?.id ||
+      `${cleanOld}_${rawPhone}`.replace(/\s+/g, "_").toLowerCase();
+    const isIsolatedOldId = effectiveOldId.startsWith("rec_");
+    const newRecordId = isIsolatedOldId
+      ? effectiveOldId
+      : `${cleanNew}_${rawPhone}`.replace(/\s+/g, "_").toLowerCase();
 
-    // 1. Immediately update currentMedicalRecord if matching
-    if (currentMedicalRecord) {
-      const matchesCurrent =
-        currentMedicalRecord.id === effectiveOldId ||
-        (matchedOldRec && currentMedicalRecord.id === matchedOldRec.id) ||
-        (currentMedicalRecord.patientName &&
-          (currentMedicalRecord.patientName.trim().toLowerCase() === cleanOld.toLowerCase() ||
-            normalizePatientName(currentMedicalRecord.patientName) === normalizePatientName(cleanOld)));
-      if (matchesCurrent) {
-        const updated = {
-          ...currentMedicalRecord,
-          id: newRecordId,
-          patientName: cleanNew,
-          updatedAt: now,
-        };
-        setCurrentMedicalRecord(updated);
-      }
+    // Check if an unrelated record already exists under newRecordId (do NOT merge distinct patients)
+    const collidingTargetRec =
+      !isIsolatedOldId && newRecordId !== effectiveOldId
+        ? medicalRecords.find(
+            (r) =>
+              r.id === newRecordId &&
+              r.patientName &&
+              !arePatientNamesMatching(r.patientName, cleanOld) &&
+              (!cleanCnp || !r.patientCnp || r.patientCnp.trim() !== cleanCnp),
+          )
+        : undefined;
+    const safeNewRecordId = collidingTargetRec
+      ? `rec_${Date.now()}_${cleanNew.replace(/\s+/g, "_").toLowerCase()}`
+      : newRecordId;
+
+    // 1. Immediately update currentMedicalRecord ONLY if it belongs to cleanOld
+    const currentRecSnapshot = currentMedicalRecordRef.current || currentMedicalRecord;
+    if (
+      currentRecSnapshot &&
+      ((currentRecSnapshot.id === effectiveOldId &&
+        (!currentRecSnapshot.patientName ||
+          arePatientNamesMatching(currentRecSnapshot.patientName, cleanOld))) ||
+        isItemMatchingOldPatient(currentRecSnapshot))
+    ) {
+      const updated = {
+        ...currentRecSnapshot,
+        id: safeNewRecordId,
+        patientName: cleanNew,
+        updatedAt: now,
+      };
+      setCurrentMedicalRecord(updated);
+      originalPatientNameRef.current = cleanNew;
     }
-    originalPatientNameRef.current = cleanNew;
 
-    // 2. Immediately update activeAppointment if open & matching
-    if (activeAppointment) {
-      const isOldMatch =
-        cleanOld &&
-        (activeAppointment.patientName?.trim().toLowerCase() === cleanOld.toLowerCase() ||
-          normalizePatientName(activeAppointment.patientName) === normalizePatientName(cleanOld));
-      const isPhoneMatch =
-        cleanPhone &&
-        activeAppointment.patientPhone &&
-        normalizePhone(activeAppointment.patientPhone) === normalizePhone(cleanPhone) &&
-        (!activeAppointment.patientName ||
-          activeAppointment.patientName.trim().toLowerCase() === cleanOld.toLowerCase() ||
-          normalizePatientName(activeAppointment.patientName) === normalizePatientName(cleanOld));
-      const isCnpMatch = cleanCnp && activeAppointment.patientCnp?.trim() === cleanCnp;
-
-      if (isOldMatch || isPhoneMatch || isCnpMatch || activeAppointment.id === effectiveOldId) {
-        setActiveAppointment((prev) => (prev ? { ...prev, patientName: cleanNew } : null));
-      }
+    // 2. Immediately update activeAppointment ONLY if it belongs to cleanOld
+    if (activeAppointment && isItemMatchingOldPatient(activeAppointment)) {
+      setActiveAppointment((prev) => (prev ? { ...prev, patientName: cleanNew } : null));
     }
 
-    // 3. Immediately update appointments state in memory
+    // 3. Immediately update matching appointments state in memory (never blindly overwrite activeAppointment)
     const matchedAppIds = new Set<string>();
     setAppointments((prev) =>
       prev.map((app) => {
-        const isNameMatch =
-          cleanOld &&
-          (app.patientName?.trim().toLowerCase() === cleanOld.toLowerCase() ||
-            normalizePatientName(app.patientName) === normalizePatientName(cleanOld));
-        const isPhoneMatch =
-          cleanPhone &&
-          app.patientPhone &&
-          normalizePhone(app.patientPhone) === normalizePhone(cleanPhone) &&
-          (!app.patientName ||
-            app.patientName.trim().toLowerCase() === cleanOld.toLowerCase() ||
-            normalizePatientName(app.patientName) === normalizePatientName(cleanOld));
-        const isCnpMatch = cleanCnp && app.patientCnp && app.patientCnp.trim() === cleanCnp;
-        const isActive = activeAppointment && app.id === activeAppointment.id;
-
-        if (isNameMatch || isPhoneMatch || isCnpMatch || isActive) {
+        if (isItemMatchingOldPatient(app)) {
           matchedAppIds.add(app.id);
           return { ...app, patientName: cleanNew };
         }
@@ -7638,32 +7752,18 @@ export default function App() {
       })
     );
 
-    // 4. Immediately update medicalRecords state in memory
+    // 4. Immediately update medicalRecords state in memory (only old patient's record)
     setMedicalRecords((prev) => {
       let found = false;
       const updated = prev.map((rec) => {
-        const isIdMatch =
-          rec.id === effectiveOldId ||
-          (matchedOldRec && rec.id === matchedOldRec.id) ||
-          rec.id === newRecordId;
-        const isNameMatch =
-          cleanOld &&
-          (rec.patientName?.trim().toLowerCase() === cleanOld.toLowerCase() ||
-            normalizePatientName(rec.patientName) === normalizePatientName(cleanOld));
-        const isPhoneMatch =
-          cleanPhone &&
-          rec.patientPhone &&
-          normalizePhone(rec.patientPhone) === normalizePhone(cleanPhone) &&
-          (!rec.patientName ||
-            rec.patientName.trim().toLowerCase() === cleanOld.toLowerCase() ||
-            normalizePatientName(rec.patientName) === normalizePatientName(cleanOld));
-        const isCnpMatch = cleanCnp && rec.patientCnp && rec.patientCnp.trim() === cleanCnp;
-
-        if (isIdMatch || isNameMatch || isPhoneMatch || isCnpMatch) {
+        const isMatchedByOldId =
+          (rec.id === effectiveOldId || (matchedOldRec && rec.id === matchedOldRec.id)) &&
+          (!rec.patientName || arePatientNamesMatching(rec.patientName, cleanOld));
+        if (isMatchedByOldId || isItemMatchingOldPatient(rec)) {
           found = true;
           return {
             ...rec,
-            id: newRecordId,
+            id: safeNewRecordId,
             patientName: cleanNew,
             updatedAt: now,
           };
@@ -7672,7 +7772,7 @@ export default function App() {
       });
 
       if (!found && matchedOldRec) {
-        return [{ ...matchedOldRec, id: newRecordId, patientName: cleanNew, updatedAt: now }, ...prev];
+        return [{ ...matchedOldRec, id: safeNewRecordId, patientName: cleanNew, updatedAt: now }, ...prev];
       }
       return updated;
     });
@@ -7682,11 +7782,14 @@ export default function App() {
       prev.map((docItem) => {
         const isNameMatch =
           cleanOld &&
-          (docItem.patientName?.trim().toLowerCase() === cleanOld.toLowerCase() ||
-            normalizePatientName(docItem.patientName) === normalizePatientName(cleanOld));
-        const isIdMatch = docItem.patientId === effectiveOldId || (matchedOldRec && docItem.patientId === matchedOldRec.id);
+          docItem.patientName &&
+          arePatientNamesMatching(docItem.patientName, cleanOld) &&
+          (!cleanPhone || !normalizePhone(docItem.patientPhone) || normalizePhone(docItem.patientPhone) === cleanPhone);
+        const isIdMatch =
+          (docItem.patientId === effectiveOldId || (matchedOldRec && docItem.patientId === matchedOldRec.id)) &&
+          (!docItem.patientName || arePatientNamesMatching(docItem.patientName, cleanOld));
         if (isNameMatch || isIdMatch) {
-          return { ...docItem, patientName: cleanNew, patientId: newRecordId };
+          return { ...docItem, patientName: cleanNew, patientId: safeNewRecordId };
         }
         return docItem;
       })
@@ -7695,66 +7798,76 @@ export default function App() {
     // 6. Background Firestore persistence (non-blocking for instant UI response)
     (async () => {
       try {
-        // A) Update or migrate medicalRecords in Firestore
+        // A) Update or migrate ONLY the verified old patient medicalRecord in Firestore
         let baseRecord: any = null;
-        let foundOldId = effectiveOldId;
+        let foundOldId = "";
 
-        // Try matchedOldRec.id from memory
         if (matchedOldRec?.id) {
           const snap = await getDoc(doc(db, "medicalRecords", matchedOldRec.id)).catch(() => null);
           if (snap && snap.exists()) {
-            baseRecord = snap.data();
-            foundOldId = matchedOldRec.id;
+            const candidate = snap.data();
+            if (!candidate.patientName || arePatientNamesMatching(candidate.patientName, cleanOld)) {
+              baseRecord = candidate;
+              foundOldId = matchedOldRec.id;
+            }
           }
         }
 
-        // Try effectiveOldId if not found yet
         if (!baseRecord && effectiveOldId) {
           const snap = await getDoc(doc(db, "medicalRecords", effectiveOldId)).catch(() => null);
           if (snap && snap.exists()) {
-            baseRecord = snap.data();
-            foundOldId = effectiveOldId;
+            const candidate = snap.data();
+            if (!candidate.patientName || arePatientNamesMatching(candidate.patientName, cleanOld)) {
+              baseRecord = candidate;
+              foundOldId = effectiveOldId;
+            }
           }
         }
 
-        // Try querying by patientName
         if (!baseRecord && cleanOld) {
           const qSnap = await getDocs(
             query(collection(db, "medicalRecords"), where("patientName", "==", cleanOld))
           ).catch(() => null);
           if (qSnap && !qSnap.empty) {
-            baseRecord = qSnap.docs[0].data();
-            foundOldId = qSnap.docs[0].id;
+            const safeDoc = qSnap.docs.find((d) => isItemMatchingOldPatient(d.data()));
+            if (safeDoc) {
+              baseRecord = safeDoc.data();
+              foundOldId = safeDoc.id;
+            }
           }
         }
 
-        // Fallback to matched memory record or currentMedicalRecord
-        if (!baseRecord && matchedOldRec) {
+        if (!baseRecord && matchedOldRec && (!matchedOldRec.patientName || arePatientNamesMatching(matchedOldRec.patientName, cleanOld))) {
           baseRecord = matchedOldRec;
           foundOldId = matchedOldRec.id;
         }
-        if (!baseRecord && currentMedicalRecord) {
-          baseRecord = currentMedicalRecord;
-          foundOldId = currentMedicalRecord.id;
+        if (
+          !baseRecord &&
+          currentRecSnapshot &&
+          (!currentRecSnapshot.patientName || arePatientNamesMatching(currentRecSnapshot.patientName, cleanOld))
+        ) {
+          baseRecord = currentRecSnapshot;
+          foundOldId = currentRecSnapshot.id;
         }
 
         if (baseRecord) {
           const recToSave = removeUndefined({
             ...baseRecord,
-            id: newRecordId,
+            id: safeNewRecordId,
             patientName: cleanNew,
             updatedAt: now,
           });
-          await setDoc(doc(db, "medicalRecords", newRecordId), recToSave, { merge: true });
-          if (foundOldId && foundOldId !== newRecordId) {
+          await setDoc(doc(db, "medicalRecords", safeNewRecordId), recToSave, { merge: true });
+          if (
+            foundOldId &&
+            foundOldId !== safeNewRecordId &&
+            (!baseRecord.patientName || arePatientNamesMatching(baseRecord.patientName, cleanOld))
+          ) {
             deleteDoc(doc(db, "medicalRecords", foundOldId)).catch(() => {});
-          }
-          if (effectiveOldId && effectiveOldId !== newRecordId && effectiveOldId !== foundOldId) {
-            deleteDoc(doc(db, "medicalRecords", effectiveOldId)).catch(() => {});
           }
         }
 
-        // B) Update all matching appointments in Firestore
+        // B) Update only verified matching appointments in Firestore
         const appDocIds = new Set<string>(matchedAppIds);
         const appQueries = [
           query(collection(db, "appointments"), where("patientName", "==", cleanOld)),
@@ -7777,11 +7890,7 @@ export default function App() {
           if (res.status === "fulfilled") {
             res.value.docs.forEach((d) => {
               const data = d.data();
-              if (
-                data.patientName?.trim().toLowerCase() === cleanOld.toLowerCase() ||
-                (cleanPhone && normalizePhone(data.patientPhone) === normalizePhone(cleanPhone)) ||
-                (cleanCnp && data.patientCnp === cleanCnp)
-              ) {
+              if (isItemMatchingOldPatient(data)) {
                 appDocIds.add(d.id);
               }
             });
@@ -7812,13 +7921,21 @@ export default function App() {
           const orderDocIds = new Set<string>();
           orderSnaps.forEach((res) => {
             if (res.status === "fulfilled") {
-              res.value.docs.forEach((d) => orderDocIds.add(d.id));
+              res.value.docs.forEach((d) => {
+                const od = d.data();
+                const isOrderNameMatch =
+                  (od.patientName && arePatientNamesMatching(od.patientName, cleanOld)) ||
+                  (!od.patientName && effectiveOldId && od.patientId === effectiveOldId);
+                if (isOrderNameMatch) {
+                  orderDocIds.add(d.id);
+                }
+              });
             }
           });
           for (const orderId of orderDocIds) {
             updateDoc(doc(db, "glasses_orders", orderId), {
               patientName: cleanNew,
-              patientId: newRecordId,
+              patientId: safeNewRecordId,
             }).catch((err) => console.warn("Error updating glasses_order doc:", orderId, err));
           }
         }
@@ -7834,13 +7951,18 @@ export default function App() {
         const docIds = new Set<string>();
         docSnaps.forEach((res) => {
           if (res.status === "fulfilled") {
-            res.value.docs.forEach((d) => docIds.add(d.id));
+            res.value.docs.forEach((d) => {
+              const dd = d.data();
+              if (!dd.patientName || arePatientNamesMatching(dd.patientName, cleanOld)) {
+                docIds.add(d.id);
+              }
+            });
           }
         });
         for (const mDocId of docIds) {
           updateDoc(doc(db, "medicalDocuments", mDocId), {
             patientName: cleanNew,
-            patientId: newRecordId,
+            patientId: safeNewRecordId,
           }).catch((err) => console.warn("Error updating medicalDocument doc:", mDocId, err));
         }
 
@@ -7855,13 +7977,18 @@ export default function App() {
         const alertIds = new Set<string>();
         alertSnaps.forEach((res) => {
           if (res.status === "fulfilled") {
-            res.value.docs.forEach((d) => alertIds.add(d.id));
+            res.value.docs.forEach((d) => {
+              const ad = d.data();
+              if (!ad.patientName || arePatientNamesMatching(ad.patientName, cleanOld)) {
+                alertIds.add(d.id);
+              }
+            });
           }
         });
         for (const alertId of alertIds) {
           updateDoc(doc(db, "reception_alerts", alertId), {
             patientName: cleanNew,
-            patientId: newRecordId,
+            patientId: safeNewRecordId,
           }).catch((err) => console.warn("Error updating reception_alert doc:", alertId, err));
         }
 
@@ -7893,7 +8020,9 @@ export default function App() {
       patientName?: string;
       patientPhone?: string;
       patientCnp?: string;
+      patientBirthDate?: string;
       recordId?: string;
+      appointmentId?: string;
     },
     updates: UniversalPatientUpdates,
   ) => {
@@ -7901,7 +8030,9 @@ export default function App() {
     const cleanTargetName = normalizePatientName(target.patientName);
     const cleanTargetPhone = normalizePhone(target.patientPhone);
     const cleanTargetCnp = (target.patientCnp || "").trim();
+    const cleanTargetBirthDate = (target.patientBirthDate || "").trim();
     const targetRecordId = target.recordId || "";
+    const targetAppointmentId = target.appointmentId || "";
 
     const newName = updates.patientName !== undefined ? updates.patientName.trim() : undefined;
     const newPhone = updates.patientPhone !== undefined ? updates.patientPhone.trim() : undefined;
@@ -7937,13 +8068,16 @@ export default function App() {
 
     const now = new Date().toISOString();
 
-    const matchesPatient = (item: {
-      id?: string;
-      patientName?: string;
-      patientPhone?: string;
-      patientCnp?: string;
-    }) => {
-      if (targetRecordId && item.id === targetRecordId) return true;
+    const matchesPatient = (
+      item: {
+        id?: string;
+        patientName?: string;
+        patientPhone?: string;
+        patientCnp?: string;
+        patientBirthDate?: string;
+      },
+      kind: "record" | "appointment",
+    ) => {
       const itemCnp = (item.patientCnp || "").trim();
       if (cleanTargetCnp && itemCnp && cleanTargetCnp === itemCnp) return true;
       if (newCnp && itemCnp && newCnp === itemCnp) return true;
@@ -7953,24 +8087,47 @@ export default function App() {
         cleanTargetName &&
         itemCleanName &&
         (cleanTargetName === itemCleanName ||
-          item.patientName?.toLowerCase().trim() === rawTargetName.toLowerCase());
+          item.patientName?.toLowerCase().trim() === rawTargetName.toLowerCase() ||
+          arePatientNamesMatching(item.patientName, rawTargetName));
+
+      if (kind === "record" && targetRecordId && item.id === targetRecordId) {
+        if (!cleanTargetName || !itemCleanName || isNameMatch) return true;
+      }
+      if (kind === "appointment" && targetAppointmentId && item.id === targetAppointmentId) {
+        if (!cleanTargetName || !itemCleanName || isNameMatch) return true;
+      }
+
+      const refBirth = cleanTargetBirthDate || newBirthDate || "";
+      if (
+        refBirth &&
+        item.patientBirthDate &&
+        !areBirthDatesMatching(refBirth, item.patientBirthDate)
+      ) {
+        return false;
+      }
 
       const itemCleanPhone = normalizePhone(item.patientPhone);
-      const isPhoneMatch =
-        cleanTargetPhone && itemCleanPhone && cleanTargetPhone === itemCleanPhone;
+      if (cleanTargetPhone && itemCleanPhone && cleanTargetPhone !== itemCleanPhone) {
+        return false;
+      }
 
-      if (isNameMatch && isPhoneMatch) return true;
-      if (cleanTargetCnp && itemCnp && cleanTargetCnp === itemCnp) return true;
-      if (isNameMatch && (!cleanTargetPhone || !itemCleanPhone)) return true;
-      if (isPhoneMatch && (!cleanTargetName || !itemCleanName)) return true;
+      if (isNameMatch && cleanTargetPhone && itemCleanPhone && cleanTargetPhone === itemCleanPhone) {
+        return true;
+      }
+      if (isNameMatch && (!cleanTargetPhone || !itemCleanPhone)) {
+        // Avoid colliding with another patient that has a non-empty phone when we have no phone
+        if (!cleanTargetPhone && itemCleanPhone) return false;
+        return true;
+      }
 
       return false;
     };
 
     // 1. Instantly update currentMedicalRecord if matches
-    if (currentMedicalRecord && matchesPatient(currentMedicalRecord)) {
+    const curRec = currentMedicalRecordRef.current || currentMedicalRecord;
+    if (curRec && matchesPatient(curRec, "record")) {
       setCurrentMedicalRecord({
-        ...currentMedicalRecord,
+        ...curRec,
         ...(newName !== undefined ? { patientName: newName } : {}),
         ...(newPhone !== undefined ? { patientPhone: newPhone } : {}),
         ...(newCnp !== undefined ? { patientCnp: newCnp } : {}),
@@ -7982,7 +8139,7 @@ export default function App() {
     }
 
     // 2. Instantly update activeAppointment if matches
-    if (activeAppointment && matchesPatient(activeAppointment)) {
+    if (activeAppointment && matchesPatient(activeAppointment, "appointment")) {
       setActiveAppointment((prev) =>
         prev
           ? {
@@ -8002,7 +8159,7 @@ export default function App() {
     const matchedAppIds: string[] = [];
     setAppointments((prev) =>
       prev.map((app) => {
-        if (matchesPatient(app)) {
+        if (matchesPatient(app, "appointment")) {
           matchedAppIds.push(app.id);
           return {
             ...app,
@@ -8023,7 +8180,7 @@ export default function App() {
     const matchedRecIds: string[] = [];
     setMedicalRecords((prev) =>
       prev.map((rec) => {
-        if (matchesPatient(rec)) {
+        if (matchesPatient(rec, "record")) {
           matchedRecIds.push(rec.id);
           return {
             ...rec,
@@ -8099,18 +8256,20 @@ export default function App() {
     field: "name" | "birthDate" | "sex",
     newValue: string,
   ) => {
-    if (!currentMedicalRecord) return;
+    const recSnapshot = currentMedicalRecordRef.current || currentMedicalRecord;
+    if (!recSnapshot) return;
 
     if (field === "name") {
-      const oldName = (originalPatientNameRef.current || currentMedicalRecord.patientName || "").trim();
+      const oldName = (originalPatientNameRef.current || recSnapshot.patientName || "").trim();
       const newName = newValue.trim();
       if (oldName && newName && oldName !== newName) {
         await renamePatientEverywhere(
           oldName,
           newName,
-          currentMedicalRecord.patientPhone,
-          currentMedicalRecord.patientCnp,
-          currentMedicalRecord.id,
+          recSnapshot.patientPhone,
+          recSnapshot.patientCnp,
+          recSnapshot.id,
+          recSnapshot.patientBirthDate,
         );
         return;
       }
@@ -8118,83 +8277,84 @@ export default function App() {
 
     try {
       const now = new Date().toISOString();
-      const phone = (currentMedicalRecord.patientPhone || "").trim();
+      const phone = (recSnapshot.patientPhone || "").trim();
+      const cleanRecPhone = normalizePhone(phone);
 
       const targetName =
-        field === "name" ? newValue.trim() : (currentMedicalRecord.patientName || "").trim();
+        field === "name" ? newValue.trim() : (recSnapshot.patientName || "").trim();
       const targetBirthDate =
         field === "birthDate"
           ? newValue
-          : currentMedicalRecord.patientBirthDate || "";
+          : recSnapshot.patientBirthDate || "";
       const targetSex =
-        field === "sex" ? newValue : currentMedicalRecord.patientSex || "";
+        field === "sex" ? newValue : recSnapshot.patientSex || "";
 
       const calculatedAge = targetBirthDate
         ? calculateAge(targetBirthDate)
-        : currentMedicalRecord.patientAge;
+        : recSnapshot.patientAge;
 
-      const oldRecordId = currentMedicalRecord.id;
-      const oldPatientName = currentMedicalRecord.patientName;
-      const newRecordId = `${targetName}_${phone}`
-        .replace(/\s+/g, "_")
-        .toLowerCase();
+      const recordIdToKeep = recSnapshot.id;
+      const oldPatientName = recSnapshot.patientName;
+      const oldBirthDate = (recSnapshot.patientBirthDate || "").trim();
 
       const updatedRecord = {
-        ...currentMedicalRecord,
+        ...recSnapshot,
+        id: recordIdToKeep,
         patientName: targetName,
         patientBirthDate: targetBirthDate,
         patientSex: targetSex as "M" | "F",
-        patientAge: calculatedAge ?? currentMedicalRecord.patientAge,
+        patientAge: calculatedAge ?? recSnapshot.patientAge,
         updatedAt: now,
       };
 
-      if (oldRecordId !== newRecordId) {
-        updatedRecord.id = newRecordId;
-        await setDoc(
-          doc(db, "medicalRecords", newRecordId),
-          removeUndefined(updatedRecord),
-        );
-        try {
-          await deleteDoc(doc(db, "medicalRecords", oldRecordId));
-        } catch (delErr) {
-          console.warn("Could not delete old record:", delErr);
-        }
-      } else {
-        await setDoc(
-          doc(db, "medicalRecords", oldRecordId),
-          removeUndefined(updatedRecord),
-        );
-      }
+      await setDoc(
+        doc(db, "medicalRecords", recordIdToKeep),
+        removeUndefined(updatedRecord),
+        { merge: true },
+      );
 
       setCurrentMedicalRecord(updatedRecord);
 
       setMedicalRecords((prev) => {
-        const filtered = prev.filter(
-          (r) => r.id !== oldRecordId && r.id !== newRecordId,
-        );
+        const filtered = prev.filter((r) => r.id !== recordIdToKeep);
         return [updatedRecord, ...filtered];
       });
 
-      if (activeAppointment) {
-        const isOldNameMatch =
-          oldPatientName &&
-          activeAppointment.patientName?.toLowerCase().trim() === oldPatientName.toLowerCase().trim();
-        const isNewNameMatch =
-          targetName &&
-          activeAppointment.patientName?.toLowerCase().trim() === targetName.toLowerCase().trim();
-        if (isOldNameMatch || isNewNameMatch || activeAppointment.id === currentMedicalRecord.id) {
-          setActiveAppointment((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  patientName: targetName,
-                  patientBirthDate: targetBirthDate,
-                  patientSex: targetSex as "M" | "F" | "",
-                  patientAge: calculatedAge ?? prev.patientAge,
-                }
-              : null,
+      const doesAppMatchCurrentPatient = (app: Appointment) => {
+        if (activeAppointment && app.id === activeAppointment.id) {
+          return (
+            !!targetName &&
+            !!app.patientName &&
+            arePatientNamesMatching(app.patientName, targetName)
           );
         }
+        if (!oldPatientName || !app.patientName) return false;
+        const nameMatch =
+          arePatientNamesMatching(app.patientName, oldPatientName) ||
+          (!!targetName && arePatientNamesMatching(app.patientName, targetName));
+        if (!nameMatch) return false;
+        const appPhone = normalizePhone(app.patientPhone);
+        if (cleanRecPhone && appPhone && cleanRecPhone !== appPhone) return false;
+        if (!cleanRecPhone && appPhone) return false;
+        const appBirth = (app.patientBirthDate || "").trim();
+        if (oldBirthDate && appBirth && !areBirthDatesMatching(oldBirthDate, appBirth)) {
+          return false;
+        }
+        return true;
+      };
+
+      if (activeAppointment && doesAppMatchCurrentPatient(activeAppointment)) {
+        setActiveAppointment((prev) =>
+          prev
+            ? {
+                ...prev,
+                patientName: targetName,
+                patientBirthDate: targetBirthDate,
+                patientSex: targetSex as "M" | "F" | "",
+                patientAge: calculatedAge ?? prev.patientAge,
+              }
+            : null,
+        );
       }
 
       try {
@@ -8217,14 +8377,20 @@ export default function App() {
 
         const uniqueDocs = new Map<string, any>();
         if (snapOldName) {
-          snapOldName.docs.forEach((d) => uniqueDocs.set(d.id, d.data()));
+          snapOldName.docs.forEach((d) => {
+            const dData = { id: d.id, ...d.data() } as Appointment;
+            if (doesAppMatchCurrentPatient(dData)) uniqueDocs.set(d.id, dData);
+          });
         }
         if (snapNewName) {
-          snapNewName.docs.forEach((d) => uniqueDocs.set(d.id, d.data()));
+          snapNewName.docs.forEach((d) => {
+            const dData = { id: d.id, ...d.data() } as Appointment;
+            if (doesAppMatchCurrentPatient(dData)) uniqueDocs.set(d.id, dData);
+          });
         }
         if (activeAppointment?.id) {
           const appDoc = appointments.find((a) => a.id === activeAppointment.id);
-          if (appDoc && (appDoc.patientName?.toLowerCase().trim() === oldPatientName?.toLowerCase().trim() || appDoc.patientName?.toLowerCase().trim() === targetName?.toLowerCase().trim())) {
+          if (appDoc && doesAppMatchCurrentPatient(appDoc)) {
             uniqueDocs.set(activeAppointment.id, appDoc);
           }
         }
@@ -8244,18 +8410,7 @@ export default function App() {
 
         setAppointments((prev) =>
           prev.map((app) => {
-            const isOldNameMatch =
-              oldPatientName && app.patientName?.toLowerCase().trim() === oldPatientName.toLowerCase().trim();
-            const isNewNameMatch =
-              targetName && app.patientName?.toLowerCase().trim() === targetName.toLowerCase().trim();
-            const isActiveMatch =
-              activeAppointment && app.id === activeAppointment.id && (isOldNameMatch || isNewNameMatch);
-
-            if (
-              isOldNameMatch ||
-              isNewNameMatch ||
-              isActiveMatch
-            ) {
+            if (doesAppMatchCurrentPatient(app)) {
               return {
                 ...app,
                 patientName: targetName,
@@ -8322,10 +8477,25 @@ export default function App() {
   const closeBookingModal = useCallback(() => {
     releaseSlotLock();
     setIsBookingModalOpen(false);
+    setEditingAppointment(null);
     if (reschedulingAppointment) {
       setReschedulingAppointment(null);
     }
     setRescheduleAsControl(false);
+    setIsPatientSelectedFromSearch(false);
+    setModalSearchResults([]);
+    setPatientName("");
+    setPatientAge("");
+    setPatientBirthDate("");
+    setPatientPhone("");
+    setPatientCnp("");
+    setFaraTelefon(true);
+    setHasStoredPhone(false);
+    setPatientSex("");
+    setPatientNotes("");
+    setSymptomSelect("");
+    setSymptomText("");
+    setBookingConsultType(null);
     setBookingError(null);
     setExistingPatientPrompt(null);
     setIsBookingSubmitting(false);
@@ -9226,7 +9396,7 @@ export default function App() {
           return;
         }
         if (isMedicalRecordModalOpen) {
-          setIsMedicalRecordModalOpen(false);
+          closeMedicalRecordModal();
           return;
         }
       }
@@ -10502,10 +10672,24 @@ export default function App() {
     appointment: Appointment,
     initialPrescriptionIndex?: number,
   ) => {
+    if (closeModalTimeoutRef.current) {
+      clearTimeout(closeModalTimeoutRef.current);
+      closeModalTimeoutRef.current = null;
+    }
+    const reqId = ++openMedicalRecordRequestIdRef.current;
     setBookingError(null);
     setActiveMedicalTab("ochelari");
     setActivePrescriptionIndex(null);
+    activePrescriptionIndexRef.current = null;
+    setActiveOrderIndex(null);
     setIsEditingPatientName(false);
+    setTempPatientName("");
+    setIsEditingSymptoms(false);
+    setDraftRestoredNotice(null);
+    serverMedicalRecordRef.current = null;
+    draftBaselineSnapshotRef.current = "";
+    setCurrentMedicalRecord(null);
+    originalPatientNameRef.current = (appointment.patientName || "").trim();
     setActiveAppointment(appointment);
     let defaultVisitDate = new Date();
     try {
@@ -10537,7 +10721,21 @@ export default function App() {
     const isManualNew = !!appointment.isNewPatientManualEntry && !targetMedId;
 
     let matchedRecord = targetMedId
-      ? medicalRecords.find((r) => r.id === targetMedId)
+      ? medicalRecords.find((r) => {
+          if (r.id !== targetMedId) return false;
+          const birthMatches =
+            !appointment.patientBirthDate ||
+            !r.patientBirthDate ||
+            areBirthDatesMatching(appointment.patientBirthDate, r.patientBirthDate);
+          const nameMatchesOrSameCnp =
+            !appointment.patientName ||
+            !r.patientName ||
+            arePatientNamesMatching(r.patientName, appointment.patientName) ||
+            (appointment.patientCnp &&
+              r.patientCnp &&
+              appointment.patientCnp.trim() === r.patientCnp.trim());
+          return birthMatches && nameMatchesOrSameCnp;
+        })
       : undefined;
 
     if (!matchedRecord && !isManualNew) {
@@ -10605,8 +10803,22 @@ export default function App() {
           const directRef = doc(db, "medicalRecords", targetMedId);
           const directSnap = await getDoc(directRef).catch(() => null);
           if (directSnap && directSnap.exists()) {
-            freshSnap = directSnap;
-            recordId = targetMedId;
+            const candidateData = directSnap.data();
+            const birthMatches =
+              !appointment.patientBirthDate ||
+              !candidateData.patientBirthDate ||
+              areBirthDatesMatching(appointment.patientBirthDate, candidateData.patientBirthDate);
+            const nameMatchesOrSameCnp =
+              !appointment.patientName ||
+              !candidateData.patientName ||
+              arePatientNamesMatching(candidateData.patientName, appointment.patientName) ||
+              (appointment.patientCnp &&
+                candidateData.patientCnp &&
+                appointment.patientCnp.trim() === candidateData.patientCnp.trim());
+            if (birthMatches && nameMatchesOrSameCnp) {
+              freshSnap = directSnap;
+              recordId = targetMedId;
+            }
           }
         }
 
@@ -10614,7 +10826,14 @@ export default function App() {
           const docRef = doc(db, "medicalRecords", recordId);
           const docSnap = await getDoc(docRef).catch(() => null);
           if (docSnap && docSnap.exists()) {
-            freshSnap = docSnap;
+            const candidateData = docSnap.data();
+            if (
+              !appointment.patientBirthDate ||
+              !candidateData.patientBirthDate ||
+              areBirthDatesMatching(appointment.patientBirthDate, candidateData.patientBirthDate)
+            ) {
+              freshSnap = docSnap;
+            }
           } else {
             const altId = `${appointment.patientName}_${(appointment.patientPhone || "").replace(/\D/g, "")}`
               .replace(/\s+/g, "_")
@@ -10622,8 +10841,15 @@ export default function App() {
             if (altId !== recordId) {
               const altSnap = await getDoc(doc(db, "medicalRecords", altId)).catch(() => null);
               if (altSnap && altSnap.exists()) {
-                freshSnap = altSnap;
-                recordId = altId;
+                const candidateData = altSnap.data();
+                if (
+                  !appointment.patientBirthDate ||
+                  !candidateData.patientBirthDate ||
+                  areBirthDatesMatching(appointment.patientBirthDate, candidateData.patientBirthDate)
+                ) {
+                  freshSnap = altSnap;
+                  recordId = altId;
+                }
               }
             }
           }
@@ -10635,7 +10861,15 @@ export default function App() {
           query(collection(db, "medicalRecords"), where("patientCnp", "==", appointment.patientCnp.trim()))
         ).catch(() => null);
         if (cnpSnap && !cnpSnap.empty) {
-          freshSnap = cnpSnap.docs[0];
+          const matchingCnpDoc =
+            cnpSnap.docs.find((d) => {
+              const cd = d.data();
+              return (
+                (!appointment.patientName || !cd.patientName || arePatientNamesMatching(cd.patientName, appointment.patientName)) &&
+                (!appointment.patientBirthDate || !cd.patientBirthDate || areBirthDatesMatching(appointment.patientBirthDate, cd.patientBirthDate))
+              );
+            }) || cnpSnap.docs[0];
+          freshSnap = matchingCnpDoc;
           recordId = freshSnap.id;
         }
       }
@@ -10645,8 +10879,20 @@ export default function App() {
           query(collection(db, "medicalRecords"), where("patientPhone", "==", appointment.patientPhone.trim()))
         ).catch(() => null);
         if (phoneSnap && !phoneSnap.empty) {
-          freshSnap = phoneSnap.docs[0];
-          recordId = freshSnap.id;
+          // CRITICAL: Never load another family member's medical record by phone alone — require matching patient name and non-conflicting birth date
+          const matchedPhoneDoc = phoneSnap.docs.find((d) => {
+            const cd = d.data();
+            if (!cd.patientName || !appointment.patientName) return false;
+            if (!arePatientNamesMatching(cd.patientName, appointment.patientName)) return false;
+            if (appointment.patientBirthDate && cd.patientBirthDate && !areBirthDatesMatching(appointment.patientBirthDate, cd.patientBirthDate)) {
+              return false;
+            }
+            return true;
+          });
+          if (matchedPhoneDoc) {
+            freshSnap = matchedPhoneDoc;
+            recordId = freshSnap.id;
+          }
         }
       }
 
@@ -10705,6 +10951,9 @@ export default function App() {
         patientBirthDate: appointment.patientBirthDate || data?.patientBirthDate,
       });
     });
+
+    // Abort if another patient's record open was triggered while fetching
+    if (openMedicalRecordRequestIdRef.current !== reqId) return;
 
     const latestDoc = patientDocs.sort(
       (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
@@ -10854,6 +11103,10 @@ export default function App() {
         contrastSensitivity: isBrandNewConsultationForVisit ? "" : (targetPrescription?.contrastSensitivity || data.contrastSensitivity || ""),
         colorVision: isBrandNewConsultationForVisit ? "" : (targetPrescription?.colorVision || data.colorVision || ""),
         binocularVision: isBrandNewConsultationForVisit ? "" : (targetPrescription?.binocularVision || data.binocularVision || ""),
+        worthTest: isBrandNewConsultationForVisit ? "" : (targetPrescription?.worthTest || data.worthTest || ""),
+        coverTest: isBrandNewConsultationForVisit ? "" : (targetPrescription?.coverTest || data.coverTest || ""),
+        ocularMotility: isBrandNewConsultationForVisit ? "" : (targetPrescription?.ocularMotility || data.ocularMotility || ""),
+        stereoscopicVision: isBrandNewConsultationForVisit ? "" : (targetPrescription?.stereoscopicVision || data.stereoscopicVision || ""),
         keratometry: isBrandNewConsultationForVisit ? { od: "", os: "" } : (targetPrescription?.keratometry || data.keratometry || { od: latestDoc?.formValues?.keratometryOd || "", os: latestDoc?.formValues?.keratometryOs || "" }),
         axialLength: isBrandNewConsultationForVisit ? { od: "", os: "" } : (targetPrescription?.axialLength || data.axialLength || { od: latestDoc?.formValues?.axialLengthOd || "", os: latestDoc?.formValues?.axialLengthOs || "" }),
         prescriptionHistory: history,
@@ -11043,9 +11296,11 @@ export default function App() {
         updatedAt: new Date().toISOString(),
       } as MedicalRecord;
 
+      originalPatientNameRef.current = newRec.patientName;
       setCurrentMedicalRecord(checkAndRestoreDraftForRecord(newRec, false));
       setActivePrescriptionIndex(null);
     }
+    if (openMedicalRecordRequestIdRef.current !== reqId) return;
     setActiveOrderIndex(null);
     setIsMedicalRecordModalOpen(true);
   };
@@ -11054,10 +11309,18 @@ export default function App() {
     appointment: Appointment,
     docType: "adeverinta" | "referat" | "raport" | "certificat" | "expertiza",
   ) => {
+    if (closeModalTimeoutRef.current) {
+      clearTimeout(closeModalTimeoutRef.current);
+      closeModalTimeoutRef.current = null;
+    }
+    openMedicalRecordRequestIdRef.current += 1;
     setBookingError(null);
     setActiveMedicalTab("ochelari");
     setActivePrescriptionIndex(null);
+    activePrescriptionIndexRef.current = null;
     setIsEditingPatientName(false);
+    setTempPatientName("");
+    originalPatientNameRef.current = (appointment.patientName || "").trim();
     setActiveAppointment(appointment);
     const appSymptoms = [
       (appointment as any).patientSymptomSelect,
@@ -11431,9 +11694,11 @@ export default function App() {
       return;
     }
 
+    originalPatientNameRef.current = (record.patientName || "").trim();
     setCurrentMedicalRecord(record);
     setActiveAppointment(appointment);
     setActivePrescriptionIndex(null);
+    activePrescriptionIndexRef.current = null;
     setActiveOrderIndex(null);
     setIsOrderTypeSelectionModalOpen(true);
   };
@@ -11459,7 +11724,7 @@ export default function App() {
     setIsNewAppointmentConfirmModalOpen(false);
     setIsSearchModalOpen(false);
     setIsOmniboxOpen(false);
-    setIsMedicalRecordModalOpen(false);
+    closeMedicalRecordModal();
     setIsOrdersModalOpen(false);
   };
 
@@ -11486,7 +11751,7 @@ export default function App() {
     setIsNewAppointmentConfirmModalOpen(false);
     setIsSearchModalOpen(false);
     setIsOmniboxOpen(false);
-    setIsMedicalRecordModalOpen(false);
+    closeMedicalRecordModal();
     setIsOrdersModalOpen(false);
   };
 
@@ -11524,7 +11789,7 @@ export default function App() {
     setIsNewAppointmentConfirmModalOpen(false);
     setIsSearchModalOpen(false);
     setIsOmniboxOpen(false);
-    setIsMedicalRecordModalOpen(false);
+    closeMedicalRecordModal();
     setIsOrdersModalOpen(false);
     setIsPatientSelectedFromSearch(false);
     setIsBookingModalOpen(true);
@@ -11631,6 +11896,10 @@ export default function App() {
       contrastSensitivity: activeRecord.contrastSensitivity,
       colorVision: activeRecord.colorVision,
       binocularVision: activeRecord.binocularVision,
+      worthTest: activeRecord.worthTest,
+      coverTest: activeRecord.coverTest,
+      ocularMotility: activeRecord.ocularMotility,
+      stereoscopicVision: activeRecord.stereoscopicVision,
       otherEyeDiseases: activeRecord.otherEyeDiseases,
       scutire: activeRecord.scutire,
       examinations: activeRecord.examinations
@@ -11706,6 +11975,10 @@ export default function App() {
         activeRecord.contrastSensitivity ||
         activeRecord.colorVision ||
         activeRecord.binocularVision ||
+        activeRecord.worthTest ||
+        activeRecord.coverTest ||
+        activeRecord.ocularMotility ||
+        activeRecord.stereoscopicVision ||
         activeRecord.otherEyeDiseases ||
         activeRecord.isConsultComplet ||
         activeRecord.isControl ||
@@ -11933,16 +12206,19 @@ export default function App() {
           activeRecord.patientPhone,
           activeRecord.patientCnp,
           medicalRecords,
+          activeRecord.patientBirthDate,
         ) ||
         medicalRecords.find(
           (r) =>
             r.id === activeRecord.id ||
             (r.patientName &&
               activeRecord.patientName &&
-              r.patientName.toLowerCase().trim() ===
-                activeRecord.patientName.toLowerCase().trim() &&
+              arePatientNamesMatching(r.patientName, activeRecord.patientName) &&
               (r.patientPhone || "").trim() ===
-                (activeRecord.patientPhone || "").trim()),
+                (activeRecord.patientPhone || "").trim() &&
+              (!activeRecord.patientBirthDate ||
+                !r.patientBirthDate ||
+                areBirthDatesMatching(activeRecord.patientBirthDate, r.patientBirthDate))),
         );
 
       // Merge any existing history entries from existingRec that might not be in newHistory
@@ -11959,28 +12235,30 @@ export default function App() {
         );
       }
 
-      const oldPatientName = (
+      const rawOldPatientName = (
         (!isExternalOverride ? originalPatientNameRef.current : "") ||
         existingRec?.patientName ||
         activeRecord.patientName ||
         ""
       ).trim();
-      const oldRecordId = activeRecord.id;
+      const rawOldRecordId = activeRecord.id;
       const phone = (activeRecord.patientPhone || "").trim();
       const newPatientName = (activeRecord.patientName || "").trim();
-      const newRecordId = `${newPatientName}_${phone}`
+      const isIsolatedRecord = !!(rawOldRecordId && rawOldRecordId.startsWith("rec_"));
+      const computedStandardId = `${newPatientName}_${phone}`
         .replace(/\s+/g, "_")
         .toLowerCase();
+      const newRecordId = isIsolatedRecord ? rawOldRecordId : computedStandardId;
 
-      if (oldPatientName && newPatientName && oldPatientName !== newPatientName) {
-        renamePatientEverywhere(
-          oldPatientName,
-          newPatientName,
-          phone,
-          activeRecord.patientCnp,
-          oldRecordId,
-        ).catch(() => {});
-      }
+      // Never trigger automatic cross-patient renames or deletions inside saveMedicalRecord:
+      // explicit patient renames happen ONLY through the Pencil button -> renamePatientEverywhere.
+      const isSamePatientAsOld =
+        !!rawOldPatientName &&
+        !!newPatientName &&
+        arePatientNamesMatching(rawOldPatientName, newPatientName);
+
+      const oldPatientName = isSamePatientAsOld ? rawOldPatientName : newPatientName;
+      const oldRecordId = isSamePatientAsOld ? (rawOldRecordId || newRecordId) : newRecordId;
 
       // Curățare câmpuri semidistanță dacă butonul a fost deselectat
       const isInterActive = !!activeRecord.intermediate_enabled;
@@ -12061,6 +12339,10 @@ export default function App() {
           contrastSensitivity: updatedRecord.contrastSensitivity,
           colorVision: updatedRecord.colorVision,
           binocularVision: updatedRecord.binocularVision,
+          worthTest: updatedRecord.worthTest,
+          coverTest: updatedRecord.coverTest,
+          ocularMotility: updatedRecord.ocularMotility,
+          stereoscopicVision: updatedRecord.stereoscopicVision,
           otherEyeDiseases: updatedRecord.otherEyeDiseases,
           scutire: updatedRecord.scutire,
           iop: updatedRecord.iop,
@@ -12103,21 +12385,28 @@ export default function App() {
         });
 
         try {
-          if (oldRecordId !== newRecordId) {
-            // Patient identity or phone changed, transfer full record to new doc ID
+          if (oldRecordId !== newRecordId && isSamePatientAsOld && !isIsolatedRecord) {
+            // Same patient added/updated phone: transfer record to standardized doc ID
             await setDoc(doc(db, "medicalRecords", newRecordId), updatedRecord, { merge: true });
             try {
-              await deleteDoc(doc(db, "medicalRecords", oldRecordId));
+              const oldSnap = await getDoc(doc(db, "medicalRecords", oldRecordId));
+              const oldData = oldSnap.exists() ? oldSnap.data() : null;
+              if (
+                oldData &&
+                (!oldData.patientName || arePatientNamesMatching(oldData.patientName, newPatientName))
+              ) {
+                await deleteDoc(doc(db, "medicalRecords", oldRecordId));
+              }
             } catch (delErr) {
               console.warn("Could not delete old medicalRecord doc:", delErr);
             }
           } else {
             // Target existing doc: use updateDoc to preserve reception edits (orders, contacts, GDPR)
             try {
-              await updateDoc(doc(db, "medicalRecords", oldRecordId), granularMedicalPayload);
+              await updateDoc(doc(db, "medicalRecords", newRecordId), granularMedicalPayload);
             } catch (upErr: any) {
               // If document does not exist yet, fallback to setDoc with merge
-              await setDoc(doc(db, "medicalRecords", oldRecordId), updatedRecord, { merge: true });
+              await setDoc(doc(db, "medicalRecords", newRecordId), updatedRecord, { merge: true });
             }
           }
           setLastServerSavedAt(new Date());
@@ -12147,6 +12436,36 @@ export default function App() {
             uniqueAppDocs.set(effectiveAppointment.id, effectiveAppointment);
           }
 
+          const isSamePatientAppointment = (appData: any, docId?: string) => {
+            if (!appData) return false;
+            if (effectiveAppointment?.id && docId === effectiveAppointment.id) return true;
+            const appName = (appData.patientName || "").trim();
+            if (!appName) return false;
+            const matchesOldName =
+              !!oldPatientName &&
+              (appName.toLowerCase() === oldPatientName.toLowerCase() ||
+                normalizePatientName(appName) === normalizePatientName(oldPatientName) ||
+                arePatientNamesMatching(appName, oldPatientName));
+            const matchesNewName =
+              !!newPatientName &&
+              (appName.toLowerCase() === newPatientName.toLowerCase() ||
+                normalizePatientName(appName) === normalizePatientName(newPatientName) ||
+                arePatientNamesMatching(appName, newPatientName));
+            if (!matchesOldName && !matchesNewName) return false;
+            const cleanRecPhone = normalizePhone(phone);
+            const appPhone = normalizePhone(appData.patientPhone);
+            if (!cleanRecPhone && appPhone) return false;
+            if (cleanRecPhone && appPhone && cleanRecPhone !== appPhone) return false;
+            if (
+              updatedRecord.patientBirthDate &&
+              appData.patientBirthDate &&
+              !areBirthDatesMatching(updatedRecord.patientBirthDate, appData.patientBirthDate)
+            ) {
+              return false;
+            }
+            return true;
+          };
+
           if (identityChanged) {
             const appQueries = [];
             if (oldPatientName && oldPatientName.trim() !== "") {
@@ -12155,14 +12474,19 @@ export default function App() {
             if (newPatientName && newPatientName !== oldPatientName) {
               appQueries.push(query(appointmentsRef, where("patientName", "==", newPatientName)));
             }
-            if (phone && phone.trim() !== "") {
-              appQueries.push(query(appointmentsRef, where("patientPhone", "==", phone.trim())));
+            if (updatedRecord.patientCnp && updatedRecord.patientCnp.trim() !== "") {
+              appQueries.push(query(appointmentsRef, where("patientCnp", "==", updatedRecord.patientCnp.trim())));
             }
 
             if (appQueries.length > 0) {
               const appSnaps = await Promise.all(appQueries.map((q) => getDocs(q)));
               appSnaps.forEach((snap) => {
-                snap.docs.forEach((d) => uniqueAppDocs.set(d.id, d.data()));
+                snap.docs.forEach((d) => {
+                  const dData = d.data();
+                  if (isSamePatientAppointment(dData, d.id)) {
+                    uniqueAppDocs.set(d.id, dData);
+                  }
+                });
               });
             }
           }
@@ -12171,13 +12495,15 @@ export default function App() {
           Array.from(uniqueAppDocs.keys()).forEach((docId) => {
             const isCurrentActive = effectiveAppointment?.id === docId;
             if (!identityChanged && !isCurrentActive) return;
+            const existingDocData = uniqueAppDocs.get(docId);
+            if (!isCurrentActive && !isSamePatientAppointment(existingDocData, docId)) return;
 
             const payload: Record<string, any> = {};
             if (identityChanged) {
               payload.patientName = newPatientName;
               payload.patientPhone = phone || undefined;
               payload.patientCnp = activeRecord.patientCnp || undefined;
-              payload.patientAge = finalAge !== undefined ? finalAge : uniqueAppDocs.get(docId)?.patientAge;
+              payload.patientAge = finalAge !== undefined ? finalAge : existingDocData?.patientAge;
               payload.patientBirthDate = activeRecord.patientBirthDate || "";
               payload.patientSex = activeRecord.patientSex || "";
               payload.medicalRecordId = newRecordId;
@@ -12201,20 +12527,10 @@ export default function App() {
           setAppointments((prev) =>
             prev.map((app) => {
               const isCurrentActive = !!(effectiveAppointment && app.id === effectiveAppointment.id);
-              const isOldNameMatch =
-                identityChanged &&
-                oldPatientName &&
-                app.patientName?.toLowerCase().trim() === oldPatientName.toLowerCase().trim();
-              const isNewNameMatch =
-                identityChanged &&
-                newPatientName &&
-                app.patientName?.toLowerCase().trim() === newPatientName.toLowerCase().trim();
-              const isPhoneMatch =
-                identityChanged &&
-                phone &&
-                (app.patientPhone || "").replace(/\D/g, "") === phone.replace(/\D/g, "");
+              const isSamePatientOtherApp =
+                identityChanged && isSamePatientAppointment(app, app.id);
 
-              if (isCurrentActive || isOldNameMatch || isNewNameMatch || isPhoneMatch) {
+              if (isCurrentActive || isSamePatientOtherApp) {
                 return {
                   ...app,
                   ...(identityChanged
@@ -12280,10 +12596,19 @@ export default function App() {
         setDraftRestoredNotice(null);
       } catch (e) {}
 
-      setTimeout(() => {
+      if (closeModalTimeoutRef.current) {
+        clearTimeout(closeModalTimeoutRef.current);
+        closeModalTimeoutRef.current = null;
+      }
+      const savedTargetId = newRecordId;
+      closeModalTimeoutRef.current = setTimeout(() => {
+        closeModalTimeoutRef.current = null;
         setShowSavedAnimation(false);
         if (shouldClose) {
-          setIsMedicalRecordModalOpen(false);
+          const activeCur = currentMedicalRecordRef.current;
+          if (!activeCur || activeCur.id === savedTargetId) {
+            closeMedicalRecordModal();
+          }
         }
       }, 1200);
 
@@ -15508,7 +15833,7 @@ export default function App() {
         if (cleanBirth && nsBirth) {
           return areBirthDatesMatching(cleanBirth, nsBirth);
         }
-        const pPhoneClean = (valPhone || "").replace(/\D/g, "");
+        const pPhoneClean = (faraTelefon ? "" : patientPhone || "").replace(/\D/g, "");
         const nsPhoneClean = (ns.patientPhone || "").replace(/\D/g, "");
         if (pPhoneClean && nsPhoneClean) {
           return pPhoneClean === nsPhoneClean;
@@ -15611,6 +15936,7 @@ export default function App() {
     if (calculatedAge > 110) {
       setBookingError("Vârsta nu poate fi mai mare de 110 ani!");
       setLoading(false);
+      setIsBookingSubmitting(false);
       return;
     }
 
@@ -15697,20 +16023,35 @@ export default function App() {
 
         const oldCalendarName = (reschedulingAppointment?.patientName || "").trim();
         const newCalendarName = patientName.trim();
-        if (oldCalendarName && newCalendarName && oldCalendarName !== newCalendarName) {
+        const oldCalendarBirth = (reschedulingAppointment?.patientBirthDate || "").trim();
+        const newCalendarBirth = patientBirthDate.trim();
+        const sameBirthOrMissing =
+          !oldCalendarBirth || !newCalendarBirth || areBirthDatesMatching(oldCalendarBirth, newCalendarBirth);
+
+        if (
+          !rescheduleAsControl &&
+          oldCalendarName &&
+          newCalendarName &&
+          oldCalendarName !== newCalendarName &&
+          sameBirthOrMissing
+        ) {
           await renamePatientEverywhere(
             oldCalendarName,
             newCalendarName,
             valPhone,
             reschedulingAppointment?.patientCnp,
+            reschedulingAppointment?.medicalRecordId,
+            newCalendarBirth || oldCalendarBirth,
           );
-        } else {
+        } else if (rescheduleAsControl || (oldCalendarName && newCalendarName && arePatientNamesMatching(oldCalendarName, newCalendarName) && sameBirthOrMissing)) {
           await syncPatientUniversal(
             {
               patientName: reschedulingAppointment?.patientName || patientName,
               patientPhone: reschedulingAppointment?.patientPhone || valPhone,
               patientCnp: reschedulingAppointment?.patientCnp || patientCnp.trim() || undefined,
-              recordId: reschedulingAppointment?.id,
+              patientBirthDate: oldCalendarBirth || newCalendarBirth,
+              recordId: reschedulingAppointment?.medicalRecordId,
+              appointmentId: reschedulingAppointment?.id,
             },
             {
               patientName,
@@ -15725,6 +16066,10 @@ export default function App() {
       } else if (editingAppointment) {
         const oldCalendarName = (editingAppointment.patientName || "").trim();
         const newCalendarName = patientName.trim();
+        const oldCalendarBirth = (editingAppointment.patientBirthDate || "").trim();
+        const newCalendarBirth = patientBirthDate.trim();
+        const sameBirthOrMissing =
+          !oldCalendarBirth || !newCalendarBirth || areBirthDatesMatching(oldCalendarBirth, newCalendarBirth);
         await updateDoc(
           doc(db, "appointments", editingAppointment.id),
           removeUndefined({
@@ -15745,20 +16090,29 @@ export default function App() {
             isGratis: bookingConsultType === "gratis",
           }),
         );
-        if (oldCalendarName && newCalendarName && oldCalendarName !== newCalendarName) {
+        if (
+          oldCalendarName &&
+          newCalendarName &&
+          oldCalendarName !== newCalendarName &&
+          sameBirthOrMissing
+        ) {
           await renamePatientEverywhere(
             oldCalendarName,
             newCalendarName,
             valPhone,
             patientCnp.trim() || editingAppointment.patientCnp,
+            editingAppointment.medicalRecordId,
+            newCalendarBirth || oldCalendarBirth,
           );
-        } else {
+        } else if (oldCalendarName && newCalendarName && arePatientNamesMatching(oldCalendarName, newCalendarName) && sameBirthOrMissing) {
           await syncPatientUniversal(
             {
               patientName: editingAppointment?.patientName || patientName,
               patientPhone: editingAppointment?.patientPhone || valPhone,
               patientCnp: editingAppointment?.patientCnp || patientCnp.trim() || undefined,
-              recordId: editingAppointment?.id,
+              patientBirthDate: oldCalendarBirth || newCalendarBirth,
+              recordId: editingAppointment?.medicalRecordId,
+              appointmentId: editingAppointment?.id,
             },
             {
               patientName,
@@ -15833,6 +16187,9 @@ export default function App() {
       setIsBookingModalOpen(false);
       setEditingAppointment(null);
       setReschedulingAppointment(null); // Clear rescheduling mode
+      setRescheduleAsControl(false);
+      setIsPatientSelectedFromSearch(false);
+      setModalSearchResults([]);
       setPatientName("");
       setPatientAge("");
       setPatientBirthDate("");
@@ -16099,7 +16456,7 @@ export default function App() {
     setIsDeleteConfirmModalOpen(false);
     setAppointmentToCancel(null);
     setIsBookingModalOpen(false);
-    setIsMedicalRecordModalOpen(false);
+    closeMedicalRecordModal();
     setIsRescheduleInfoModalOpen(false);
     setReschedulingAppointment(null);
   };
@@ -16433,8 +16790,7 @@ export default function App() {
       setSearchResults((prev) => prev.filter((item) => !isPatientMatch(item)));
 
       if (currentMedicalRecord && isPatientMatch(currentMedicalRecord)) {
-        setCurrentMedicalRecord(null);
-        setIsMedicalRecordModalOpen(false);
+        closeMedicalRecordModal();
       }
 
       await logActivity(
@@ -16547,6 +16903,10 @@ export default function App() {
       contrastSensitivity: currentMedicalRecord.contrastSensitivity,
       colorVision: currentMedicalRecord.colorVision,
       binocularVision: currentMedicalRecord.binocularVision,
+      worthTest: currentMedicalRecord.worthTest,
+      coverTest: currentMedicalRecord.coverTest,
+      ocularMotility: currentMedicalRecord.ocularMotility,
+      stereoscopicVision: currentMedicalRecord.stereoscopicVision,
       examinations: currentMedicalRecord.examinations
         ? { ...currentMedicalRecord.examinations }
         : { ...DEFAULT_EXAMINATIONS },
@@ -16628,6 +16988,13 @@ export default function App() {
         currentMedicalRecord.lensTreatment ||
         (currentMedicalRecord as any).lensHeliomat ||
         currentMedicalRecord.examinationInterpretation ||
+        currentMedicalRecord.contrastSensitivity ||
+        currentMedicalRecord.colorVision ||
+        currentMedicalRecord.binocularVision ||
+        currentMedicalRecord.worthTest ||
+        currentMedicalRecord.coverTest ||
+        currentMedicalRecord.ocularMotility ||
+        currentMedicalRecord.stereoscopicVision ||
         currentMedicalRecord.isConsultComplet ||
         currentMedicalRecord.isControl ||
         currentMedicalRecord.isGratis;
@@ -16687,6 +17054,13 @@ export default function App() {
         keratometry: { od: "", os: "", od_k1: "", od_k2: "", os_k1: "", os_k2: "" },
         anteriorSegment: { od: "", os: "" },
         posteriorSegment: { od: "", os: "" },
+        contrastSensitivity: "",
+        colorVision: "",
+        binocularVision: "",
+        worthTest: "",
+        coverTest: "",
+        ocularMotility: "",
+        stereoscopicVision: "",
         examinations: { ...DEFAULT_EXAMINATIONS },
         examinationInterpretation: "",
         otherEyeDiseases: "",
@@ -16748,6 +17122,13 @@ export default function App() {
         keratometry: { od: "", os: "", od_k1: "", od_k2: "", os_k1: "", os_k2: "" },
         anteriorSegment: { od: "", os: "" },
         posteriorSegment: { od: "", os: "" },
+        contrastSensitivity: "",
+        colorVision: "",
+        binocularVision: "",
+        worthTest: "",
+        coverTest: "",
+        ocularMotility: "",
+        stereoscopicVision: "",
         examinations: { ...DEFAULT_EXAMINATIONS },
         examinationInterpretation: "",
         otherEyeDiseases: "",
@@ -16844,6 +17225,10 @@ export default function App() {
         contrastSensitivity: targetItem.contrastSensitivity || "",
         colorVision: targetItem.colorVision || "",
         binocularVision: targetItem.binocularVision || "",
+        worthTest: targetItem.worthTest || "",
+        coverTest: targetItem.coverTest || "",
+        ocularMotility: targetItem.ocularMotility || "",
+        stereoscopicVision: targetItem.stereoscopicVision || "",
         keratometry: targetItem.keratometry
           ? { ...targetItem.keratometry }
           : { od: "", os: "" },
@@ -18586,40 +18971,89 @@ export default function App() {
       finalY = (doc as any).lastAutoTable.finalY;
     }
 
-    // Funcții Vizuale Speciale (Sensibilitate contrast, Simț cromatic, Vedere binoculară) - afișare după diagnostic
+    // Funcții Vizuale Speciale - afișare după diagnostic (sau sub coloana dreaptă AV/IOP dacă este cazul)
     const hasContrast = !!currentMedicalRecord.contrastSensitivity;
     const hasColorVision = !!currentMedicalRecord.colorVision;
     const hasBinocularVision = !!currentMedicalRecord.binocularVision;
+    const hasWorthTest = !!currentMedicalRecord.worthTest;
+    const hasCoverTest = !!currentMedicalRecord.coverTest;
+    const hasOcularMotility = !!currentMedicalRecord.ocularMotility;
+    const hasStereoscopicVision = !!currentMedicalRecord.stereoscopicVision;
 
-    if (hasContrast || hasColorVision || hasBinocularVision) {
-      if (finalY + 18 > pageHeight - 15) {
-        doc.addPage();
-        finalY = 14;
+    if (
+      hasContrast ||
+      hasColorVision ||
+      hasBinocularVision ||
+      hasWorthTest ||
+      hasCoverTest ||
+      hasOcularMotility ||
+      hasStereoscopicVision
+    ) {
+      if ((doc as any).internal.getNumberOfPages() === 1 && finalY < avCurrentY) {
+        finalY = avCurrentY + 1;
       }
+
+      const vfTableWidth = pageWidth - 28;
+      const vfLabelWidth = 56;
+      const vfValueWidth = vfTableWidth - vfLabelWidth;
+
       const visualFuncRows: any[] = [];
       if (hasContrast) {
         visualFuncRows.push([
-          { content: normalizeForPDF("Sensibilitate la contrast:"), styles: { fontStyle: "bold" as const, halign: "left" as const, cellWidth: 55 } },
+          { content: normalizeForPDF("Sensibilitate la contrast:"), styles: { fontStyle: "bold" as const, halign: "left" as const } },
           { content: normalizeForPDF(currentMedicalRecord.contrastSensitivity || ""), styles: { fontStyle: "bold" as const, halign: "left" as const } }
         ]);
       }
       if (hasColorVision) {
         visualFuncRows.push([
-          { content: normalizeForPDF("Simț cromatic:"), styles: { fontStyle: "bold" as const, halign: "left" as const, cellWidth: 55 } },
+          { content: normalizeForPDF("Simț cromatic:"), styles: { fontStyle: "bold" as const, halign: "left" as const } },
           { content: normalizeForPDF(currentMedicalRecord.colorVision || ""), styles: { fontStyle: "bold" as const, halign: "left" as const } }
         ]);
       }
       if (hasBinocularVision) {
         visualFuncRows.push([
-          { content: normalizeForPDF("Vedere binoculară:"), styles: { fontStyle: "bold" as const, halign: "left" as const, cellWidth: 55 } },
+          { content: normalizeForPDF("Vedere binoculară:"), styles: { fontStyle: "bold" as const, halign: "left" as const } },
           { content: normalizeForPDF(currentMedicalRecord.binocularVision || ""), styles: { fontStyle: "bold" as const, halign: "left" as const } }
         ]);
+      }
+      if (hasWorthTest) {
+        visualFuncRows.push([
+          { content: normalizeForPDF("Testul Worth:"), styles: { fontStyle: "bold" as const, halign: "left" as const } },
+          { content: normalizeForPDF(currentMedicalRecord.worthTest || ""), styles: { fontStyle: "bold" as const, halign: "left" as const } }
+        ]);
+      }
+      if (hasCoverTest) {
+        visualFuncRows.push([
+          { content: normalizeForPDF("Cover test (de acoperire):"), styles: { fontStyle: "bold" as const, halign: "left" as const } },
+          { content: normalizeForPDF(currentMedicalRecord.coverTest || ""), styles: { fontStyle: "bold" as const, halign: "left" as const } }
+        ]);
+      }
+      if (hasOcularMotility) {
+        visualFuncRows.push([
+          { content: normalizeForPDF("Testul motilității oculare:"), styles: { fontStyle: "bold" as const, halign: "left" as const } },
+          { content: normalizeForPDF(currentMedicalRecord.ocularMotility || ""), styles: { fontStyle: "bold" as const, halign: "left" as const } }
+        ]);
+      }
+      if (hasStereoscopicVision) {
+        visualFuncRows.push([
+          { content: normalizeForPDF("Testul de vedere stereoscopică:"), styles: { fontStyle: "bold" as const, halign: "left" as const } },
+          { content: normalizeForPDF(currentMedicalRecord.stereoscopicVision || ""), styles: { fontStyle: "bold" as const, halign: "left" as const } }
+        ]);
+      }
+
+      const minVfHeaderHeight = 14 + Math.min(visualFuncRows.length, 2) * 6;
+      if (finalY + minVfHeaderHeight > pageHeight - 15) {
+        doc.addPage();
+        finalY = 14;
       }
 
       autoTable(doc, {
         startY: finalY + 1.5,
-        margin: { left: 14 },
-        tableWidth: pageWidth - 28,
+        margin: { left: 14, right: 14, top: 14, bottom: 15 },
+        tableWidth: vfTableWidth,
+        pageBreak: "auto",
+        showHead: "everyPage",
+        rowPageBreak: "avoid",
         head: [
           [
             {
@@ -18641,13 +19075,22 @@ export default function App() {
           fontSize: 8.5,
           cellPadding: 1.2,
           font: "helvetica",
+          overflow: "linebreak",
+        },
+        columnStyles: {
+          0: { cellWidth: vfLabelWidth },
+          1: { cellWidth: vfValueWidth },
         },
       });
 
       finalY = (doc as any).lastAutoTable.finalY;
     }
 
-    finalY = Math.max(finalY + 2, avCurrentY + 2);
+    if ((doc as any).internal.getNumberOfPages() === 1) {
+      finalY = Math.max(finalY + 2, avCurrentY + 2);
+    } else {
+      finalY = finalY + 2;
+    }
 
     const antOd = currentMedicalRecord.anteriorSegment?.od?.trim() || "";
     const antOs = currentMedicalRecord.anteriorSegment?.os?.trim() || "";
@@ -20287,6 +20730,10 @@ export default function App() {
         contrastSensitivity: currentMedicalRecord.contrastSensitivity || (isSamePrescription ? prevForm?.contrastSensitivity : "") || "",
         colorVision: currentMedicalRecord.colorVision || (isSamePrescription ? prevForm?.colorVision : "") || "",
         binocularVision: currentMedicalRecord.binocularVision || (isSamePrescription ? prevForm?.binocularVision : "") || "",
+        worthTest: currentMedicalRecord.worthTest || (isSamePrescription ? prevForm?.worthTest : "") || "",
+        coverTest: currentMedicalRecord.coverTest || (isSamePrescription ? prevForm?.coverTest : "") || "",
+        ocularMotility: currentMedicalRecord.ocularMotility || (isSamePrescription ? prevForm?.ocularMotility : "") || "",
+        stereoscopicVision: currentMedicalRecord.stereoscopicVision || (isSamePrescription ? prevForm?.stereoscopicVision : "") || "",
       });
 
       setActiveDocumentModal(type);
@@ -20674,6 +21121,10 @@ export default function App() {
         contrastSensitivity: finalFormValues.contrastSensitivity || activeRec.contrastSensitivity || "",
         colorVision: finalFormValues.colorVision || activeRec.colorVision || "",
         binocularVision: finalFormValues.binocularVision || activeRec.binocularVision || "",
+        worthTest: finalFormValues.worthTest || activeRec.worthTest || "",
+        coverTest: finalFormValues.coverTest || activeRec.coverTest || "",
+        ocularMotility: finalFormValues.ocularMotility || activeRec.ocularMotility || "",
+        stereoscopicVision: finalFormValues.stereoscopicVision || activeRec.stereoscopicVision || "",
         isConsultComplet: docIsConsultComplet,
         isControl: docIsControl,
         isGratis: docIsGratis,
@@ -20720,6 +21171,10 @@ export default function App() {
         contrastSensitivity: finalFormValues.contrastSensitivity || activeRec.contrastSensitivity || "",
         colorVision: finalFormValues.colorVision || activeRec.colorVision || "",
         binocularVision: finalFormValues.binocularVision || activeRec.binocularVision || "",
+        worthTest: finalFormValues.worthTest || activeRec.worthTest || "",
+        coverTest: finalFormValues.coverTest || activeRec.coverTest || "",
+        ocularMotility: finalFormValues.ocularMotility || activeRec.ocularMotility || "",
+        stereoscopicVision: finalFormValues.stereoscopicVision || activeRec.stereoscopicVision || "",
         prescriptionHistory: updatedHistory,
         updatedAt: new Date().toISOString(),
       };
@@ -20943,9 +21398,15 @@ export default function App() {
 
     setBookingError(null);
     setModalSearchResults([]);
+    setIsPatientSelectedFromSearch(false);
     setSelectedSlot(slot);
 
-    const appToUse = reschedulingAppointment || appointment;
+    if (appointment && reschedulingAppointment) {
+      setReschedulingAppointment(null);
+      setRescheduleAsControl(false);
+    }
+
+    const appToUse = appointment || reschedulingAppointment;
 
     if (appToUse) {
       setEditingAppointment(appToUse);
@@ -27883,8 +28344,9 @@ export default function App() {
 
       {/* Medical Record Modal (For Doctors) - Etapa 3 Modularizat */}
       <MedicalRecordModal
+        key={currentMedicalRecord?.id || "closed"}
         isOpen={isMedicalRecordModalOpen}
-        onClose={() => setIsMedicalRecordModalOpen(false)}
+        onClose={closeMedicalRecordModal}
         darkMode={darkMode}
         currentMedicalRecord={currentMedicalRecord}
         setCurrentMedicalRecord={setCurrentMedicalRecord}
@@ -27988,7 +28450,10 @@ export default function App() {
         setIsPrescriptionHistoryExpanded={setIsPrescriptionHistoryExpanded}
         activeOrderIndex={activeOrderIndex}
         saveAndSwitchOrder={saveAndSwitchOrder}
-        setIsMedicalRecordModalOpen={setIsMedicalRecordModalOpen}
+        setIsMedicalRecordModalOpen={(val) => {
+          if (val) setIsMedicalRecordModalOpen(true);
+          else closeMedicalRecordModal();
+        }}
         hasOpenSubModal={Boolean(
           activeDocumentModal ||
             isGlassesOrderModalOpen ||

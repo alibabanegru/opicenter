@@ -448,7 +448,7 @@ export interface MedicalRecordModalProps {
   setIsEditingPatientName: (val: boolean) => void;
   tempPatientName: string;
   setTempPatientName: (val: string) => void;
-  renamePatientEverywhere: (oldName: string, newName: string, phone?: string, cnp?: string, oldRecordId?: string) => Promise<boolean>;
+  renamePatientEverywhere: (oldName: string, newName: string, phone?: string, cnp?: string, oldRecordId?: string, birthDate?: string) => Promise<boolean>;
   syncPatientDetailsInDB: (field: any, val: any) => Promise<void>;
   syncPatientUniversal: any;
   setIsPatientSummaryModalOpen: (val: boolean) => void;
@@ -712,6 +712,13 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
       otherEyeDiseases: rec.otherEyeDiseases || "",
       symptoms: rec.symptoms || "",
       history: rec.history || "",
+      contrastSensitivity: rec.contrastSensitivity || "",
+      colorVision: rec.colorVision || "",
+      binocularVision: rec.binocularVision || "",
+      worthTest: rec.worthTest || "",
+      coverTest: rec.coverTest || "",
+      ocularMotility: rec.ocularMotility || "",
+      stereoscopicVision: rec.stereoscopicVision || "",
       isConsultComplet: Boolean(rec.isConsultComplet),
       isControl: Boolean(rec.isControl),
       isGratis: Boolean(rec.isGratis),
@@ -990,8 +997,8 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                           const cName = cleanString(currentPatientAppointment.patientName || "");
                           const cPhone = cleanString(currentPatientAppointment.patientPhone || "");
                           const nameMatch = rName && cName && rName === cName;
-                          const phoneMatch = rPhone && cPhone && rPhone === cPhone;
-                          if (!nameMatch && !phoneMatch) return false;
+                          if (!nameMatch) return false;
+                          if (rPhone && cPhone && rPhone !== cPhone) return false;
                           if (!r.updatedAt) return false;
                           try {
                             const parsedUpdated = parseISO(r.updatedAt);
@@ -1099,6 +1106,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                   currentMedicalRecord.patientPhone,
                                   currentMedicalRecord.patientCnp,
                                   currentMedicalRecord.id,
+                                  currentMedicalRecord.patientBirthDate,
                                 );
                               }
                               setIsEditingPatientName(false);
@@ -1117,6 +1125,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 currentMedicalRecord.patientPhone,
                                 currentMedicalRecord.patientCnp,
                                 currentMedicalRecord.id,
+                                currentMedicalRecord.patientBirthDate,
                               );
                             }
                             setIsEditingPatientName(false);
@@ -7365,7 +7374,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                       );
                                     }}
                                     className={cn(
-                                      "w-full p-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-amber-500 min-h-[96px] resize-none overflow-hidden",
+                                      "w-full p-2 border rounded-lg text-[18.2px] leading-snug font-bold outline-none focus:ring-2 focus:ring-amber-500 min-h-[96px] resize-none overflow-hidden",
                                       darkMode
                                         ? "bg-slate-900 border-slate-700 text-slate-100"
                                         : "bg-white border-slate-200 text-slate-900",
@@ -7440,7 +7449,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                         );
                                       }}
                                       className={cn(
-                                        "w-full p-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-amber-500 min-h-[96px] resize-none overflow-hidden",
+                                        "w-full p-2 border rounded-lg text-[18.2px] leading-snug font-bold outline-none focus:ring-2 focus:ring-amber-500 min-h-[96px] resize-none overflow-hidden",
                                         darkMode
                                           ? "bg-slate-900 border-slate-700 text-slate-100"
                                           : "bg-white border-slate-200 text-slate-900",
@@ -7513,7 +7522,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                         );
                                       }}
                                       className={cn(
-                                        "w-full p-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-amber-500 min-h-[96px] resize-none overflow-hidden",
+                                        "w-full p-2 border rounded-lg text-[18.2px] leading-snug font-bold outline-none focus:ring-2 focus:ring-amber-500 min-h-[96px] resize-none overflow-hidden",
                                         darkMode
                                           ? "bg-slate-900 border-slate-700 text-slate-100"
                                           : "bg-white border-slate-200 text-slate-900",
@@ -7640,7 +7649,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                       );
                                     }}
                                     className={cn(
-                                      "w-full p-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-amber-500 min-h-[96px] resize-none overflow-hidden",
+                                      "w-full p-2 border rounded-lg text-[18.2px] leading-snug font-bold outline-none focus:ring-2 focus:ring-amber-500 min-h-[96px] resize-none overflow-hidden",
                                       darkMode
                                         ? "bg-slate-900 border-slate-700 text-slate-100"
                                         : "bg-white border-slate-200 text-slate-900",
@@ -7715,7 +7724,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                         );
                                       }}
                                       className={cn(
-                                        "w-full p-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-amber-500 min-h-[96px] resize-none overflow-hidden",
+                                        "w-full p-2 border rounded-lg text-[18.2px] leading-snug font-bold outline-none focus:ring-2 focus:ring-amber-500 min-h-[96px] resize-none overflow-hidden",
                                         darkMode
                                           ? "bg-slate-900 border-slate-700 text-slate-100"
                                           : "bg-white border-slate-200 text-slate-900",
@@ -7788,7 +7797,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                         );
                                       }}
                                       className={cn(
-                                        "w-full p-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-amber-500 min-h-[96px] resize-none overflow-hidden",
+                                        "w-full p-2 border rounded-lg text-[18.2px] leading-snug font-bold outline-none focus:ring-2 focus:ring-amber-500 min-h-[96px] resize-none overflow-hidden",
                                         darkMode
                                           ? "bg-slate-900 border-slate-700 text-slate-100"
                                           : "bg-white border-slate-200 text-slate-900",
@@ -8013,7 +8022,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 </span>
                               </div>
 
-                              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                                 {/* 1. Sensibilitate contrast */}
                                 <div className="space-y-1">
                                   <label
@@ -8125,6 +8134,156 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                     <option value="Slabă (Probleme de convergență)">Slabă (Probleme de convergență)</option>
                                     <option value="Slabă (Probleme de divergență)">Slabă (Probleme de divergență)</option>
                                     <option value="Slabă (Ambliopie)">Slabă (Ambliopie)</option>
+                                  </select>
+                                </div>
+
+                                {/* 4. Testul Worth */}
+                                <div className="space-y-1">
+                                  <label
+                                    className={cn(
+                                      "block text-[9px] font-bold uppercase",
+                                      darkMode ? "text-slate-300" : "text-slate-600",
+                                    )}
+                                  >
+                                    4. Testul Worth
+                                  </label>
+                                  <select
+                                    value={currentMedicalRecord.worthTest || ""}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setCurrentMedicalRecord((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              worthTest: val,
+                                            }
+                                          : prev,
+                                      );
+                                    }}
+                                    className={cn(
+                                      "w-full p-2 border rounded-lg text-xs font-semibold outline-none focus:ring-2 focus:ring-amber-500 transition-all",
+                                      darkMode
+                                        ? "bg-slate-900 border-slate-700 text-slate-100"
+                                        : "bg-white border-slate-200 text-slate-900",
+                                    )}
+                                  >
+                                    <option value="">-- Neselectat --</option>
+                                    <option value="4 lumini (rezultat normal)">4 lumini (rezultat normal)</option>
+                                    <option value="2 lumini roșii sau 3 lumini verzi: Indică supresia unui ochi">2 lumini roșii sau 3 lumini verzi: Indică supresia unui ochi</option>
+                                    <option value="5 lumini (2 roșii și 3 verzi) (diplopie)">5 lumini (2 roșii și 3 verzi) (diplopie)</option>
+                                    <option value="Când 2, când 3 lumini (Alternanța)">Când 2, când 3 lumini (Alternanța)</option>
+                                  </select>
+                                </div>
+
+                                {/* 5. Cover test (de acoperire) */}
+                                <div className="space-y-1">
+                                  <label
+                                    className={cn(
+                                      "block text-[9px] font-bold uppercase",
+                                      darkMode ? "text-slate-300" : "text-slate-600",
+                                    )}
+                                  >
+                                    5. Cover test (de acoperire)
+                                  </label>
+                                  <select
+                                    value={currentMedicalRecord.coverTest || ""}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setCurrentMedicalRecord((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              coverTest: val,
+                                            }
+                                          : prev,
+                                      );
+                                    }}
+                                    className={cn(
+                                      "w-full p-2 border rounded-lg text-xs font-semibold outline-none focus:ring-2 focus:ring-amber-500 transition-all",
+                                      darkMode
+                                        ? "bg-slate-900 border-slate-700 text-slate-100"
+                                        : "bg-white border-slate-200 text-slate-900",
+                                    )}
+                                  >
+                                    <option value="">-- Neselectat --</option>
+                                    <option value="Ortoforie (rezultat normal)">Ortoforie (rezultat normal)</option>
+                                    <option value="Forie (heteroforie / strabism latent)">Forie (heteroforie / strabism latent)</option>
+                                    <option value="Tropie (heterotropie / strabism manifest)">Tropie (heterotropie / strabism manifest)</option>
+                                  </select>
+                                </div>
+
+                                {/* 6. Testul motilității oculare */}
+                                <div className="space-y-1">
+                                  <label
+                                    className={cn(
+                                      "block text-[9px] font-bold uppercase",
+                                      darkMode ? "text-slate-300" : "text-slate-600",
+                                    )}
+                                  >
+                                    6. Testul motilității oculare
+                                  </label>
+                                  <select
+                                    value={currentMedicalRecord.ocularMotility || ""}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setCurrentMedicalRecord((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              ocularMotility: val,
+                                            }
+                                          : prev,
+                                      );
+                                    }}
+                                    className={cn(
+                                      "w-full p-2 border rounded-lg text-xs font-semibold outline-none focus:ring-2 focus:ring-amber-500 transition-all",
+                                      darkMode
+                                        ? "bg-slate-900 border-slate-700 text-slate-100"
+                                        : "bg-white border-slate-200 text-slate-900",
+                                    )}
+                                  >
+                                    <option value="">-- Neselectat --</option>
+                                    <option value="Rezultat normal (motilitate completă și simetrică)">Rezultat normal (motilitate completă și simetrică)</option>
+                                    <option value="Hiperfuncție sau hipofuncție musculară">Hiperfuncție sau hipofuncție musculară</option>
+                                    <option value="Limitare de mișcare (pareză/paralizie sau restricție mecanică)">Limitare de mișcare (pareză/paralizie sau restricție mecanică)</option>
+                                    <option value="Nistagmus">Nistagmus</option>
+                                  </select>
+                                </div>
+
+                                {/* 7. Testul de vedere stereoscopică */}
+                                <div className="space-y-1 md:col-span-2 lg:col-span-3">
+                                  <label
+                                    className={cn(
+                                      "block text-[9px] font-bold uppercase",
+                                      darkMode ? "text-slate-300" : "text-slate-600",
+                                    )}
+                                  >
+                                    7. Testul de vedere stereoscopică
+                                  </label>
+                                  <select
+                                    value={currentMedicalRecord.stereoscopicVision || ""}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setCurrentMedicalRecord((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              stereoscopicVision: val,
+                                            }
+                                          : prev,
+                                      );
+                                    }}
+                                    className={cn(
+                                      "w-full p-2 border rounded-lg text-xs font-semibold outline-none focus:ring-2 focus:ring-amber-500 transition-all",
+                                      darkMode
+                                        ? "bg-slate-900 border-slate-700 text-slate-100"
+                                        : "bg-white border-slate-200 text-slate-900",
+                                    )}
+                                  >
+                                    <option value="">-- Neselectat --</option>
+                                    <option value="40–60 secunde de arc (rezultat normal): Vedere stereoscopică fină, complet dezvoltată.">40–60 secunde de arc (rezultat normal): Vedere stereoscopică fină, complet dezvoltată.</option>
+                                    <option value="100–400+ secunde de arc: Stereopsie grosieră sau redusă">100–400+ secunde de arc: Stereopsie grosieră sau redusă</option>
+                                    <option value="Lipsa stereopsiei (negativ)">Lipsa stereopsiei (negativ)</option>
                                   </select>
                                 </div>
                               </div>
@@ -9178,7 +9337,9 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                       patientName: currentMedicalRecord.patientName,
                                       patientPhone: currentMedicalRecord.patientPhone,
                                       patientCnp: currentMedicalRecord.patientCnp,
+                                      patientBirthDate: currentMedicalRecord.patientBirthDate,
                                       recordId: currentMedicalRecord.id,
+                                      appointmentId: activeAppointment?.id,
                                     },
                                     {
                                       patientCnp: newCnp.trim(),
@@ -9195,7 +9356,9 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                       patientName: currentMedicalRecord.patientName,
                                       patientPhone: currentMedicalRecord.patientPhone,
                                       patientCnp: currentMedicalRecord.patientCnp,
+                                      patientBirthDate: currentMedicalRecord.patientBirthDate,
                                       recordId: currentMedicalRecord.id,
+                                      appointmentId: activeAppointment?.id,
                                     },
                                     {
                                       patientCnp: cnpVal,

@@ -2463,15 +2463,15 @@ const DocumentConfiguratorModal = React.memo(function DocumentConfiguratorModal(
                             4. Diagnostic, Plan & Recuperare
                           </p>
     
-                          {/* 3 Rubrici Speciale: Sensibilitate Contrast, Simt Cromatic, Vedere Binoculara */}
+                          {/* Rubrici Speciale: Funcții Vizuale Speciale */}
                           <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-2">
                             <label className="block text-[10px] font-black text-amber-600 dark:text-amber-400 uppercase tracking-wider">
                               Funcții Vizuale Speciale (Opțional — apar după diagnostic în raport)
                             </label>
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
                               <div>
                                 <label className="block text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">
-                                  Sensibilitate contrast
+                                  1. Sensibilitate contrast
                                 </label>
                                 <select
                                   value={documentForm.contrastSensitivity || ""}
@@ -2490,7 +2490,7 @@ const DocumentConfiguratorModal = React.memo(function DocumentConfiguratorModal(
                               </div>
                               <div>
                                 <label className="block text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">
-                                  Simț cromatic
+                                  2. Simț cromatic
                                 </label>
                                 <select
                                   value={documentForm.colorVision || ""}
@@ -2512,7 +2512,7 @@ const DocumentConfiguratorModal = React.memo(function DocumentConfiguratorModal(
                               </div>
                               <div>
                                 <label className="block text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">
-                                  Vedere binoculară
+                                  3. Vedere binoculară
                                 </label>
                                 <select
                                   value={documentForm.binocularVision || ""}
@@ -2530,6 +2530,88 @@ const DocumentConfiguratorModal = React.memo(function DocumentConfiguratorModal(
                                   <option value="Slabă (Probleme de convergență)">Slabă (Probleme de convergență)</option>
                                   <option value="Slabă (Probleme de divergență)">Slabă (Probleme de divergență)</option>
                                   <option value="Slabă (Ambliopie)">Slabă (Ambliopie)</option>
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                                  4. Testul Worth
+                                </label>
+                                <select
+                                  value={documentForm.worthTest || ""}
+                                  onChange={(e) =>
+                                    setDocumentForm({
+                                      ...documentForm,
+                                      worthTest: e.target.value,
+                                    })
+                                  }
+                                  className="w-full p-2 border rounded-xl text-xs font-semibold dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                                >
+                                  <option value="">-- Neselectat --</option>
+                                  <option value="4 lumini (rezultat normal)">4 lumini (rezultat normal)</option>
+                                  <option value="2 lumini roșii sau 3 lumini verzi: Indică supresia unui ochi">2 lumini roșii sau 3 lumini verzi: Indică supresia unui ochi</option>
+                                  <option value="5 lumini (2 roșii și 3 verzi) (diplopie)">5 lumini (2 roșii și 3 verzi) (diplopie)</option>
+                                  <option value="Când 2, când 3 lumini (Alternanța)">Când 2, când 3 lumini (Alternanța)</option>
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                                  5. Cover test (de acoperire)
+                                </label>
+                                <select
+                                  value={documentForm.coverTest || ""}
+                                  onChange={(e) =>
+                                    setDocumentForm({
+                                      ...documentForm,
+                                      coverTest: e.target.value,
+                                    })
+                                  }
+                                  className="w-full p-2 border rounded-xl text-xs font-semibold dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                                >
+                                  <option value="">-- Neselectat --</option>
+                                  <option value="Ortoforie (rezultat normal)">Ortoforie (rezultat normal)</option>
+                                  <option value="Forie (heteroforie / strabism latent)">Forie (heteroforie / strabism latent)</option>
+                                  <option value="Tropie (heterotropie / strabism manifest)">Tropie (heterotropie / strabism manifest)</option>
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                                  6. Testul motilității oculare
+                                </label>
+                                <select
+                                  value={documentForm.ocularMotility || ""}
+                                  onChange={(e) =>
+                                    setDocumentForm({
+                                      ...documentForm,
+                                      ocularMotility: e.target.value,
+                                    })
+                                  }
+                                  className="w-full p-2 border rounded-xl text-xs font-semibold dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                                >
+                                  <option value="">-- Neselectat --</option>
+                                  <option value="Rezultat normal (motilitate completă și simetrică)">Rezultat normal (motilitate completă și simetrică)</option>
+                                  <option value="Hiperfuncție sau hipofuncție musculară">Hiperfuncție sau hipofuncție musculară</option>
+                                  <option value="Limitare de mișcare (pareză/paralizie sau restricție mecanică)">Limitare de mișcare (pareză/paralizie sau restricție mecanică)</option>
+                                  <option value="Nistagmus">Nistagmus</option>
+                                </select>
+                              </div>
+                              <div className="md:col-span-2 lg:col-span-3">
+                                <label className="block text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                                  7. Testul de vedere stereoscopică
+                                </label>
+                                <select
+                                  value={documentForm.stereoscopicVision || ""}
+                                  onChange={(e) =>
+                                    setDocumentForm({
+                                      ...documentForm,
+                                      stereoscopicVision: e.target.value,
+                                    })
+                                  }
+                                  className="w-full p-2 border rounded-xl text-xs font-semibold dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                                >
+                                  <option value="">-- Neselectat --</option>
+                                  <option value="40–60 secunde de arc (rezultat normal): Vedere stereoscopică fină, complet dezvoltată.">40–60 secunde de arc (rezultat normal): Vedere stereoscopică fină, complet dezvoltată.</option>
+                                  <option value="100–400+ secunde de arc: Stereopsie grosieră sau redusă">100–400+ secunde de arc: Stereopsie grosieră sau redusă</option>
+                                  <option value="Lipsa stereopsiei (negativ)">Lipsa stereopsiei (negativ)</option>
                                 </select>
                               </div>
                             </div>

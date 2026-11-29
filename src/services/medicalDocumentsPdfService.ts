@@ -1153,6 +1153,46 @@ export const generateRaportMedicalPdf = (
         ]
       },
       {
+        include: !!(documentForm.worthTest || currentMedicalRecord?.worthTest),
+        data: [
+          { content: "TESTUL WORTH", styles: { fontStyle: "bold" as const, fontSize: 11 } },
+          {
+            content: cleanStr(documentForm.worthTest || currentMedicalRecord?.worthTest || ""),
+            colSpan: 2,
+          },
+        ]
+      },
+      {
+        include: !!(documentForm.coverTest || currentMedicalRecord?.coverTest),
+        data: [
+          { content: "COVER TEST", styles: { fontStyle: "bold" as const, fontSize: 11 } },
+          {
+            content: cleanStr(documentForm.coverTest || currentMedicalRecord?.coverTest || ""),
+            colSpan: 2,
+          },
+        ]
+      },
+      {
+        include: !!(documentForm.ocularMotility || currentMedicalRecord?.ocularMotility),
+        data: [
+          { content: "MOTILITATE OCULARA", styles: { fontStyle: "bold" as const, fontSize: 11 } },
+          {
+            content: cleanStr(documentForm.ocularMotility || currentMedicalRecord?.ocularMotility || ""),
+            colSpan: 2,
+          },
+        ]
+      },
+      {
+        include: !!(documentForm.stereoscopicVision || currentMedicalRecord?.stereoscopicVision),
+        data: [
+          { content: "VEDERE STEREOSCOPICA", styles: { fontStyle: "bold" as const, fontSize: 11 } },
+          {
+            content: cleanStr(documentForm.stereoscopicVision || currentMedicalRecord?.stereoscopicVision || ""),
+            colSpan: 2,
+          },
+        ]
+      },
+      {
         include: !!(documentForm.treatment),
         data: [
           { content: "TRATAMENT", styles: { fontStyle: "bold" as const, fontSize: 12.3 } },

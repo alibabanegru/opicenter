@@ -71,6 +71,7 @@ export const cleanStr = (str: any): string => {
     .replace(/Ț/g, "T")
     .replace(/ţ/g, "t")
     .replace(/Ţ/g, "T")
+    .replace(/–|—/g, "-")
     .replace(/♂/g, "(M)")
     .replace(/♀/g, "(F)");
 };
@@ -102,6 +103,7 @@ export const normalizeForPDF = (text: string | undefined | null): string => {
     .replace(/î/gi, "i")
     .replace(/ș|ş/gi, "s")
     .replace(/ț|ţ/gi, "t")
+    .replace(/–|—/g, "-")
     .replace(/♂/g, "(M)")
     .replace(/♀/g, "(F)")
     .replace(/°/g, "")

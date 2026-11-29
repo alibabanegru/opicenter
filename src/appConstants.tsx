@@ -376,6 +376,7 @@ export interface Appointment {
   isOnline?: boolean;
   ignoreSeen?: boolean;
   forceSeen?: boolean;
+  medicalRecordId?: string;
 }
 
 export interface SlotLock {
@@ -623,6 +624,10 @@ export interface PrescriptionHistoryItem {
   contrastSensitivity?: "Normală" | "Scăzută" | "";
   colorVision?: "Normală (Tricromatică)" | "Dicromatism (Protanopie)" | "Discromatism (Deuteranopie)" | "Discromatism (Tritanopie)" | "Monocromatism" | "";
   binocularVision?: "Normală" | "Slabă (diplopie)" | "Slabă (Probleme de convergență)" | "Slabă (Probleme de divergență)" | "Slabă (Ambliopie)" | "";
+  worthTest?: string;
+  coverTest?: string;
+  ocularMotility?: string;
+  stereoscopicVision?: string;
   anteriorSegment?: { od: string; os: string };
   anteriorSegmentAo?: boolean;
   posteriorSegment?: { od: string; os: string };
@@ -748,6 +753,10 @@ export interface MedicalRecord {
   contrastSensitivity?: "Normală" | "Scăzută" | "";
   colorVision?: "Normală (Tricromatică)" | "Dicromatism (Protanopie)" | "Discromatism (Deuteranopie)" | "Discromatism (Tritanopie)" | "Monocromatism" | "";
   binocularVision?: "Normală" | "Slabă (diplopie)" | "Slabă (Probleme de convergență)" | "Slabă (Probleme de divergență)" | "Slabă (Ambliopie)" | "";
+  worthTest?: string;
+  coverTest?: string;
+  ocularMotility?: string;
+  stereoscopicVision?: string;
   examinations?: Examinations;
   examinationInterpretation?: string;
   otherEyeDiseases?: string;
