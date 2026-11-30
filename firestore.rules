@@ -1,16 +1,27 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // ===============================================================
-    // SECURITY NOTICE:
-    // This application uses a custom password-based login system
-    // (hashed passwords in Firestore) plus TV and Patient Portal modes.
-    // Every collection enforces strict schema, field-type, and size
-    // validation rules at the database boundary.
-    // ===============================================================
+
+    // Default deny at root level
+    match /{document=**} {
+      allow read, write: if false;
+    }
 
     // Helper Functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isClinicStaff() {
+      return request.auth != null &&
+             request.auth.token.email == 'alibabamosu@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
     function isNonEmptyString(val, maxLen) {
       return val is string && val.size() > 0 && val.size() <= maxLen;
     }
@@ -34,6 +45,11 @@ service cloud.firestore {
              (!('patientPhone' in data) || isValidPhone(data.patientPhone)) &&
              (!('patientEmail' in data) || (data.patientEmail is string && data.patientEmail.size() <= 200)) &&
              (!('patientAge' in data) || data.patientAge is number || (data.patientAge is string && data.patientAge.size() <= 10)) &&
+             (!('patientCnp' in data) || (data.patientCnp is string && data.patientCnp.size() <= 30)) &&
+             (!('gdprSigned' in data) || data.gdprSigned is bool) &&
+             (!('gdprSignature' in data) || (data.gdprSignature is string && data.gdprSignature.size() <= 300000)) &&
+             (!('gdprSignedAt' in data) || (data.gdprSignedAt is string && data.gdprSignedAt.size() <= 60)) &&
+             (!('bookedByUid' in data) || (data.bookedByUid is string && data.bookedByUid.size() <= 128)) &&
              (!('doctorId' in data) || (data.doctorId is string && data.doctorId.size() <= 60)) &&
              (!('startTime' in data) || (data.startTime is string && data.startTime.size() <= 60)) &&
              (!('endTime' in data) || (data.endTime is string && data.endTime.size() <= 60)) &&
@@ -87,7 +103,7 @@ service cloud.firestore {
 
     function isValidGlassesOrder(data) {
       return data is map &&
-             data.keys().size() <= 60 &&
+             data.keys().size() <= 100 &&
              (!('orderNumber' in data) || (data.orderNumber is string && data.orderNumber.size() <= 60)) &&
              (!('total' in data) || data.total is number);
     }
@@ -157,116 +173,132 @@ service cloud.firestore {
              (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 60));
     }
 
-    // Appointments Collection
+    // Appointments Collection (Patients can read slot availability & create their own pending booking; only Clinic Staff can update/delete)
     match /appointments/{appointmentId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(appointmentId) && isValidAppointment(request.resource.data);
-      allow delete: if isValidDocId(appointmentId);
+      allow read: if isSignedIn();
+      allow create: if isValidDocId(appointmentId) &&
+                       isValidAppointment(request.resource.data) &&
+                       (isClinicStaff() ||
+                        (isVerifiedSignedIn() &&
+                         request.resource.data.status == 'pending_validation' &&
+                         request.resource.data.bookedByUid == request.auth.uid));
+      allow update: if isClinicStaff() && isValidDocId(appointmentId) && isValidAppointment(request.resource.data);
+      allow delete: if isClinicStaff() && isValidDocId(appointmentId);
     }
 
-    // Medical Records Collection
+    // Medical Records Collection (Clinic Staff ONLY)
     match /medicalRecords/{recordId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(recordId) && isValidMedicalRecord(request.resource.data);
-      allow delete: if isValidDocId(recordId);
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidDocId(recordId) && isValidMedicalRecord(request.resource.data);
+      allow delete: if isClinicStaff() && isValidDocId(recordId);
     }
 
-    // Medical Documents Collection
+    // Medical Documents Collection (Clinic Staff ONLY)
     match /medicalDocuments/{documentId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(documentId) && isValidMedicalDocument(request.resource.data);
-      allow delete: if isValidDocId(documentId);
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidDocId(documentId) && isValidMedicalDocument(request.resource.data);
+      allow delete: if isClinicStaff() && isValidDocId(documentId);
     }
 
-    // Configs Collection
+    // Configs Collection (Schedules readable for Patient Portal; writable ONLY by Clinic Staff)
     match /configs/{configId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(configId) && isValidConfig(request.resource.data);
-      allow delete: if isValidDocId(configId);
+      allow read: if isSignedIn();
+      allow create, update: if isClinicStaff() && isValidDocId(configId) && isValidConfig(request.resource.data);
+      allow delete: if isClinicStaff() && isValidDocId(configId);
     }
 
-    // Clinic Config (Internal counters, migration flags & logos)
+    // Clinic Config (Public get ONLY for 'main' login branding; counters & writes ONLY by Clinic Staff)
     match /clinic_config/{configId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(configId) && isValidClinicConfig(request.resource.data);
+      allow get: if configId == 'main' || isClinicStaff();
+      allow list: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidDocId(configId) && isValidClinicConfig(request.resource.data);
       allow delete: if false;
     }
 
-    // Settings Collection
+    // Settings Collection (Public get ONLY for branding & patient symptom/role labels; staff configs & writes ONLY by Clinic Staff)
     match /settings/{settingId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(settingId) && isValidClinicSettings(request.resource.data);
+      allow get: if settingId in ['clinic', 'symptomOptions', 'roleLabels'] || isClinicStaff();
+      allow list: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidDocId(settingId) && isValidClinicSettings(request.resource.data);
       allow delete: if false;
     }
 
-    // Glasses Orders Collection
+    // Glasses Orders Collection (Clinic Staff ONLY)
     match /glasses_orders/{orderId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(orderId) && isValidGlassesOrder(request.resource.data);
-      allow delete: if isValidDocId(orderId);
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidDocId(orderId) && isValidGlassesOrder(request.resource.data);
+      allow delete: if isClinicStaff() && isValidDocId(orderId);
     }
 
-    // Reception Alerts Collection
+    // Reception Alerts Collection (Clinic Staff ONLY)
     match /reception_alerts/{alertId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(alertId) && isValidReceptionAlert(request.resource.data);
-      allow delete: if isValidDocId(alertId);
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidDocId(alertId) && isValidReceptionAlert(request.resource.data);
+      allow delete: if isClinicStaff() && isValidDocId(alertId);
     }
 
-    // Frame Stock Collection
+    // Frame Stock Collection (Clinic Staff ONLY)
     match /frame_stock/{frameId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(frameId) && isValidFrameStock(request.resource.data);
-      allow delete: if isValidDocId(frameId);
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidDocId(frameId) && isValidFrameStock(request.resource.data);
+      allow delete: if isClinicStaff() && isValidDocId(frameId);
     }
 
-    // Users Collection
+    // Users Collection (Clinic Staff ONLY)
     match /users/{userId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(userId) && isValidUser(request.resource.data, userId);
-      allow delete: if userId != 'admin' && (!('role' in resource.data) || resource.data.role != 'admin');
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidDocId(userId) && isValidUser(request.resource.data, userId);
+      allow delete: if isClinicStaff() && userId != 'admin' && (!('role' in resource.data) || resource.data.role != 'admin');
     }
 
-    // Connection Logs Collection
+    // Connection Logs Collection (Clinic Staff read/manage; patients can log their own sign-in)
     match /connection_logs/{logId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(logId) && isValidConnectionLog(request.resource.data);
-      allow delete: if isValidDocId(logId);
+      allow read: if isClinicStaff();
+      allow create: if isValidDocId(logId) &&
+                       isValidConnectionLog(request.resource.data) &&
+                       (isClinicStaff() ||
+                        (isVerifiedSignedIn() &&
+                         request.resource.data.userRole == 'patient' &&
+                         request.resource.data.googleEmail == request.auth.token.email));
+      allow update, delete: if isClinicStaff() && isValidDocId(logId);
     }
 
-    // Banned Emails Collection
+    // Banned Emails Collection (Clinic Staff full access; users can check only their own email)
     match /banned_emails/{bannedId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(bannedId) && isValidBannedEmail(request.resource.data);
-      allow delete: if isValidDocId(bannedId);
+      allow read: if isClinicStaff() || (isVerifiedSignedIn() && resource.data.email == request.auth.token.email);
+      allow create, update: if isClinicStaff() && isValidDocId(bannedId) && isValidBannedEmail(request.resource.data);
+      allow delete: if isClinicStaff() && isValidDocId(bannedId);
     }
 
-    // Activity Logs Collection
+    // Activity Logs Collection (Clinic Staff ONLY)
     match /activityLogs/{logId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(logId) && isValidActivityLog(request.resource.data);
-      allow delete: if isValidDocId(logId);
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidDocId(logId) && isValidActivityLog(request.resource.data);
+      allow delete: if isClinicStaff() && isValidDocId(logId);
     }
 
-    // User Credentials (Legacy/Optional)
+    // User Credentials (Clinic Staff ONLY)
     match /user_credentials/{userId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(userId) && isValidCredential(request.resource.data);
-      allow delete: if userId != 'admin';
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidDocId(userId) && isValidCredential(request.resource.data);
+      allow delete: if isClinicStaff() && userId != 'admin';
     }
 
-    // Slot Locks Collection (Real-time slot reservation)
+    // Slot Locks Collection (Real-time slot reservation for Clinic Staff & verified Patients)
     match /slot_locks/{lockId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(lockId) && isValidSlotLock(request.resource.data);
-      allow delete: if isValidDocId(lockId);
+      allow read: if isSignedIn();
+      allow create, update: if isValidDocId(lockId) &&
+                               isValidSlotLock(request.resource.data) &&
+                               (isClinicStaff() || (isVerifiedSignedIn() && request.resource.data.lockedByUid == request.auth.uid));
+      allow delete: if isValidDocId(lockId) &&
+                       (isClinicStaff() || (isVerifiedSignedIn() && resource.data.lockedByUid == request.auth.uid));
     }
 
-    // Persoană Non Grata Collection (Staff-only registry, never shown on TV or Patient Portal)
+    // Persoană Non Grata Collection (Clinic Staff ONLY, never shown on TV or Patient Portal)
     match /non_grata_patients/{entryId} {
-      allow read: if true;
-      allow create, update: if isValidDocId(entryId) && isValidNonGrataPatient(request.resource.data);
-      allow delete: if isValidDocId(entryId);
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidDocId(entryId) && isValidNonGrataPatient(request.resource.data);
+      allow delete: if isClinicStaff() && isValidDocId(entryId);
     }
   }
 }

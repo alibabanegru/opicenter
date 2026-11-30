@@ -329,7 +329,7 @@ export const FrameConfigurator: React.FC<FrameConfiguratorProps> = React.memo(({
           : "bg-white border-slate-200 shadow-md"
       )}
     >
-      <div className="flex items-center gap-2 border-b pb-2 border-slate-150 dark:border-slate-800">
+      <div className="flex items-center gap-2 border-b pb-2 border-slate-200 dark:border-slate-800">
         <Settings2 className={cn("w-4 h-4", prefix === "near" ? "text-emerald-500" : "text-blue-500")} />
         <h5 className="text-[11px] font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
           Configurator Formă & Parametri Montaj {prefix === "near" ? "(Pachet 2 - Aproape)" : "(Pachet 1 - Distanță)"}
@@ -977,7 +977,7 @@ export const FrameConfigurator: React.FC<FrameConfiguratorProps> = React.memo(({
 
             {render1to1 && (
               <div className="space-y-3 animate-in fade-in-50 slide-in-from-top-2 duration-200">
-                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/40 text-[9px] font-medium border border-slate-150 dark:border-slate-800/80">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/40 text-[9px] font-medium border border-slate-200 dark:border-slate-800/80">
                   <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
                     <Info className="w-3.5 h-3.5 shrink-0 text-amber-500" />
                     <span>

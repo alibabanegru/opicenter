@@ -168,16 +168,19 @@ export const PatientRecallPanel: React.FC<PatientRecallPanelProps> = ({
       const pPhone = (record.patientPhone || "").trim();
       if (!pName) continue;
 
-      const nameLower = pName.toLowerCase();
+      const nameLower = pName.toLowerCase().replace(/\s+/g, " ");
       const phoneDigits = pPhone.replace(/\D/g, "");
-      const patientKey = phoneDigits.length >= 6 ? `tel:${phoneDigits}` : `name:${nameLower}`;
+      const patientKey =
+        phoneDigits.length >= 6
+          ? `name:${nameLower}__tel:${phoneDigits}`
+          : `name:${nameLower}`;
 
-      // Determine most accurate latest visit date
+      // Determine most accurate latest visit date (prefer exact name match before phone fallback so shared family phones don't mix visit dates)
       let lastVisit: Date | null = null;
-      if (phoneDigits && latestPastAppointmentMap.has(phoneDigits)) {
-        lastVisit = latestPastAppointmentMap.get(phoneDigits)!;
-      } else if (latestPastAppointmentMap.has(nameLower)) {
+      if (latestPastAppointmentMap.has(nameLower)) {
         lastVisit = latestPastAppointmentMap.get(nameLower)!;
+      } else if (phoneDigits && latestPastAppointmentMap.has(phoneDigits)) {
+        lastVisit = latestPastAppointmentMap.get(phoneDigits)!;
       }
 
       if (!lastVisit) {

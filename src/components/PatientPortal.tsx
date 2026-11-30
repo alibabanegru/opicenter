@@ -26,10 +26,11 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { collection, addDoc, doc, getDoc, setDoc } from "firebase/firestore";
+import { collection, doc, getDocs, query, where, runTransaction } from "firebase/firestore";
 import SignaturePad from "signature_pad";
 import { compressSignatureCanvas } from "../lib/signatureUtils";
 import { validateCNP } from "../appConstants";
+import { auth } from "../firebase";
 
 interface PatientPortalProps {
   db: any;
@@ -358,99 +359,69 @@ export function PatientPortal({
     setIsSubmitting(true);
 
     try {
-      // 1. Silent Check for the 1-hour cooldown condition
+      // 1. Check 1-hour cooldown condition against Firestore + local appointments
       const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+      const emailSnap = await getDocs(
+        query(collection(db, "appointments"), where("patientEmail", "==", finalEmail)),
+      ).catch(() => null);
 
-      const hasRecentBooking = appointments.some(app => {
-        if (!app.createdAt) return false;
+      const remoteEmailApps = emailSnap ? emailSnap.docs.map((d) => d.data()) : [];
+      const hasRecentBooking = [...appointments, ...remoteEmailApps].some((app) => {
+        if (!app?.createdAt) return false;
         const appEmail = (app.patientEmail || "").toLowerCase().trim();
         const isEmailMatch = appEmail === finalEmail;
         const createdDate = new Date(app.createdAt);
-        return isEmailMatch && createdDate > oneHourAgo;
+        return isEmailMatch && !isNaN(createdDate.getTime()) && createdDate > oneHourAgo;
       });
 
       if (hasRecentBooking) {
-        // Enforce the rule SILENTLY - do NOT output "Error: One booking per hour limit!"
-        // Provide normal successful registration screen with "În așteptarea validării" message:
-        setBookingSuccess(true);
-        setBookingMessage("Solicitarea dumneavoastră de programare a fost salvată în sistem ca fiind în curs de procesare și validare de către clinica noastră. Un operator de la recepție vă va contacta în scurt timp telefonic pentru confirmare!");
+        setFormError("Ați înregistrat deja o solicitare de programare în ultima oră. Vă rugăm să așteptați validarea sau să contactați recepția telefonic.");
         setIsSubmitting(false);
         return;
       }
 
-      // 2. Normal Booking logic
+      // 2. Check Firestore overlap for target doctor and reserve slot atomically via transaction
       const calculatedAge = calculateAge(patientBirthDate);
       const appDuration = slotIntervalMinutes || 30;
       const endTime = addMinutes(selectedSlotTime, appDuration);
+      const slotStartMs = selectedSlotTime.getTime();
+      const slotEndMs = endTime.getTime();
 
-      // Save/Merge GDPR data to medicalRecords without creating incomplete docs or overwriting existing prescriptions
+      const docAppsSnap = await getDocs(
+        query(collection(db, "appointments"), where("doctorId", "==", selectedDoctorId)),
+      );
+      const hasOverlap = docAppsSnap.docs.some((d) => {
+        const data = d.data();
+        if (data.status !== "scheduled" && data.status !== "pending_validation") return false;
+        const appStart = new Date(data.startTime).getTime();
+        if (isNaN(appStart)) return false;
+        const rawEnd = data.endTime ? new Date(data.endTime).getTime() : NaN;
+        const appEnd = !isNaN(rawEnd) && rawEnd > appStart ? rawEnd : appStart + 30 * 60_000;
+        return slotStartMs < appEnd && slotEndMs > appStart;
+      });
+      if (hasOverlap) {
+        setFormError("Acest interval orar a fost deja rezervat. Vă rugăm să alegeți o altă oră.");
+        setIsSubmitting(false);
+        return;
+      }
+
       const nowIso = new Date().toISOString();
-      const recordId = `${patientName.trim()}_${patientPhone.trim()}`.replace(/\s+/g, "_").toLowerCase();
       const normalizedSex =
         patientSex === "Masculin" ? "M" :
         patientSex === "Feminin" ? "F" :
         patientSex;
-      const medRecordRef = doc(db, "medicalRecords", recordId);
-      const existingMedSnap = await getDoc(medRecordRef);
-      const emptyEye = {
-        sph: "",
-        cyl: "",
-        axis: "",
-        add: "",
-        pd: "",
-        prism: "",
-        base: "",
-        va_without: "",
-        va_with: "",
-      };
-
-      const medRecordData = existingMedSnap.exists()
-        ? {
-            id: recordId,
-            patientName: patientName.trim(),
-            patientPhone: patientPhone.trim(),
-            ...(patientCnp.trim() ? { patientCnp: patientCnp.trim() } : {}),
-            ...(patientBirthDate ? { patientBirthDate } : {}),
-            ...(normalizedSex ? { patientSex: normalizedSex } : {}),
-            gdprSigned: true,
-            gdprSignature: signature,
-            gdprSignedAt: nowIso,
-            updatedAt: nowIso,
-          }
-        : {
-            id: recordId,
-            patientName: patientName.trim(),
-            patientPhone: patientPhone.trim(),
-            patientAge: calculatedAge ? Number(calculatedAge) : 0,
-            patientCnp: patientCnp.trim(),
-            patientBirthDate: patientBirthDate || "",
-            patientSex: normalizedSex || "",
-            symptoms: patientSymptomSelect || "",
-            history: "",
-            diagnostic: "",
-            treatment: "",
-            recomandari: "",
-            notes: patientNotes.trim(),
-            dp: "",
-            od: { ...emptyEye },
-            os: { ...emptyEye },
-            orderHistory: [],
-            prescriptionHistory: [],
-            gdprSigned: true,
-            gdprSignature: signature,
-            gdprSignedAt: nowIso,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          };
-
-      await setDoc(medRecordRef, medRecordData, { merge: true });
+      const currentUid = auth.currentUser?.uid || profile?.uid || "patient_portal";
 
       const appData = {
         patientName: patientName.trim(),
         patientAge: calculatedAge ? Number(calculatedAge) : 0,
-        patientBirthDate,
+        patientBirthDate: patientBirthDate || "",
         patientPhone: patientPhone.trim(),
-        patientSex,
+        patientSex: normalizedSex || "",
+        patientCnp: patientCnp.trim(),
+        gdprSigned: true,
+        gdprSignature: signature,
+        gdprSignedAt: nowIso,
         patientNotes: `[Programare Portal Pacient] ${patientNotes.trim()}`,
         patientSymptomSelect: patientSymptomSelect || "",
         patientSymptomText: "",
@@ -460,18 +431,44 @@ export function PatientPortal({
         endTime: endTime.toISOString(),
         status: "pending_validation",
         isOnline: true,
-        createdAt: new Date().toISOString(),
+        bookedByUid: currentUid,
+        createdAt: nowIso,
       };
 
-      await addDoc(collection(db, "appointments"), appData);
+      const slotLockId = `${selectedDoctorId}_${format(selectedSlotTime, "yyyy-MM-dd_HH-mm")}`;
+      const lockRef = doc(db, "slot_locks", slotLockId);
+
+      await runTransaction(db, async (tx) => {
+        const lockSnap = await tx.get(lockRef);
+        if (lockSnap.exists()) {
+          const existingLock = lockSnap.data() as any;
+          const lockAgeMs = existingLock.lockedAt
+            ? Date.now() - new Date(existingLock.lockedAt).getTime()
+            : Infinity;
+          if (lockAgeMs < 5 * 60_000 && existingLock.lockedByUid !== currentUid) {
+            throw new Error("SLOT_LOCKED");
+          }
+        }
+        const newAppRef = doc(collection(db, "appointments"));
+        tx.set(newAppRef, appData);
+        tx.set(lockRef, {
+          doctorId: selectedDoctorId,
+          slotTime: selectedSlotTime.toISOString(),
+          lockedByName: patientName.trim(),
+          lockedByUid: currentUid,
+          lockedAt: nowIso,
+        });
+      });
 
       // Trimite email de notificare catre pacient
       try {
+        const idToken = await auth.currentUser?.getIdToken().catch(() => "");
         fetch("/api/notify-booking", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             "X-Clinic-App": "1",
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
           },
           body: JSON.stringify({
             patientName: appData.patientName,
@@ -496,7 +493,12 @@ export function PatientPortal({
 
       setBookingSuccess(true);
       setBookingMessage("Solicitarea dumneavoastră de programare online a fost înregistrată cu succes! Aceasta este în curs de validare de către un administrator al clinicii pentru a fi adăugată în calendar. Veți primi confirmarea în cel mai scurt timp.");
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.message === "SLOT_LOCKED") {
+        setFormError("Acest interval orar este în curs de rezervare de către un alt pacient. Vă rugăm să alegeți o altă oră.");
+        setIsSubmitting(false);
+        return;
+      }
       console.error("Booking portal error:", err);
       // Fallback
       setBookingSuccess(false);
@@ -552,7 +554,7 @@ export function PatientPortal({
             {/* Dark mode switcher toggle */}
             <button
               onClick={() => setDarkMode(!darkMode)}
-              className={`p-2 rounded-xl transition-all border ${darkMode ? "bg-slate-800 border-slate-700 hover:bg-slate-700 text-amber-400" : "bg-slate-50 border-slate-200 hover:bg-slate-130 text-slate-500"}`}
+              className={`p-2 rounded-xl transition-all border ${darkMode ? "bg-slate-800 border-slate-700 hover:bg-slate-700 text-amber-400" : "bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-500"}`}
               title={darkMode ? "Activare Lumină" : "Activare Întuneric"}
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -620,7 +622,7 @@ export function PatientPortal({
                   <button
                     key={docObj.role}
                     onClick={() => setSelectedDoctorId(docObj.role)}
-                    className={`w-full p-4 rounded-2xl border text-left flex items-center justify-between transition-all outline-none ${selectedDoctorId === docObj.role ? "bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-600/10" : darkMode ? "bg-slate-850/50 border-slate-800 text-slate-300 hover:border-slate-700" : "bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-350"}`}
+                    className={`w-full p-4 rounded-2xl border text-left flex items-center justify-between transition-all outline-none ${selectedDoctorId === docObj.role ? "bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-600/10" : darkMode ? "bg-slate-800/50 border-slate-800 text-slate-300 hover:border-slate-700" : "bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300"}`}
                   >
                     <div className="flex items-center gap-3">
                       <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${selectedDoctorId === docObj.role ? "bg-white/20" : "bg-slate-500/10 text-slate-400"}`}>
@@ -661,7 +663,7 @@ export function PatientPortal({
                     <button
                       key={day.toISOString()}
                       onClick={() => setSelectedDate(day)}
-                      className={`min-w-[70px] py-3.5 px-3.5 rounded-2xl border flex flex-col items-center justify-center gap-1 transition-all scroll-mx-4 snap-start cursor-pointer outline-none ${isCurSelected ? "bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-600/10" : darkMode ? "bg-slate-850/60 border-slate-800 text-slate-300 hover:border-slate-700" : "bg-slate-50 border-slate-205 text-slate-600 hover:bg-slate-100"}`}
+                      className={`min-w-[70px] py-3.5 px-3.5 rounded-2xl border flex flex-col items-center justify-center gap-1 transition-all scroll-mx-4 snap-start cursor-pointer outline-none ${isCurSelected ? "bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-600/10" : darkMode ? "bg-slate-800/60 border-slate-800 text-slate-300 hover:border-slate-700" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"}`}
                     >
                       <span className={`text-[9px] font-black uppercase tracking-wider ${isCurSelected ? "text-white/80" : "text-slate-400"}`}>
                         {format(day, "eee")}
@@ -679,7 +681,7 @@ export function PatientPortal({
             <div className={`p-6 rounded-3xl border transition-all ${darkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200/80 shadow-sm"}`}>
               <div className="flex items-center gap-2 mb-6">
                 <Clock className="w-4 h-4 text-blue-500" />
-                <h3 className={`text-sm font-black uppercase tracking-wider ${darkMode ? "text-slate-200" : "text-slate-850"}`}>
+                <h3 className={`text-sm font-black uppercase tracking-wider ${darkMode ? "text-slate-200" : "text-slate-800"}`}>
                   Intervalul Orar Disponibil la {getDoctorName(selectedDoctorId)}
                 </h3>
               </div>
@@ -703,7 +705,7 @@ export function PatientPortal({
                         key={slot.toISOString()}
                         disabled={booked}
                         onClick={() => setSelectedSlotTime(slot)}
-                        className={`p-4 rounded-2xl border text-center transition-all outline-none flex flex-col items-center justify-center gap-1 relative overflow-hidden ${booked ? "bg-slate-100/40 border-slate-200 dark:bg-slate-950/20 dark:border-slate-850 text-slate-400 dark:text-slate-500" : "cursor-pointer hover:scale-[1.02] border-emerald-500/50 hover:border-emerald-500 hover:shadow-md hover:shadow-emerald-500/5 text-emerald-600 dark:text-emerald-400 bg-emerald-500/5"}`}
+                        className={`p-4 rounded-2xl border text-center transition-all outline-none flex flex-col items-center justify-center gap-1 relative overflow-hidden ${booked ? "bg-slate-100/40 border-slate-200 dark:bg-slate-950/20 dark:border-slate-800 text-slate-400 dark:text-slate-500" : "cursor-pointer hover:scale-[1.02] border-emerald-500/50 hover:border-emerald-500 hover:shadow-md hover:shadow-emerald-500/5 text-emerald-600 dark:text-emerald-400 bg-emerald-500/5"}`}
                       >
                         <span className="text-xs font-black block tracking-tight">
                           {format(slot, "HH:mm")}
@@ -765,7 +767,7 @@ export function PatientPortal({
 
                   <form onSubmit={handleConfirmBooking} className="flex-1 flex flex-col min-h-0 space-y-4">
                     <div className="overflow-y-auto flex-1 pr-1.5 space-y-4 scrollbar-thin">
-                      <div className={`p-4 rounded-2xl space-y-2 border ${darkMode ? "bg-slate-950/40 border-slate-800/60" : "bg-slate-50 border-slate-150"} shrink-0`}>
+                      <div className={`p-4 rounded-2xl space-y-2 border ${darkMode ? "bg-slate-950/40 border-slate-800/60" : "bg-slate-50 border-slate-200"} shrink-0`}>
                         <div className="flex items-center justify-between text-xs font-bold">
                           <span className={darkMode ? "text-slate-400" : "text-slate-500"}>Medic Specialist:</span>
                           <span className="font-extrabold">{getDoctorName(selectedDoctorId)}</span>
@@ -788,7 +790,7 @@ export function PatientPortal({
                           placeholder="Numele dumneavoastră"
                           value={patientName}
                           onChange={(e) => setPatientName(e.target.value)}
-                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-850" : "bg-white border-slate-200"}`}
+                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-800" : "bg-white border-slate-200"}`}
                         />
                       </div>
 
@@ -800,7 +802,7 @@ export function PatientPortal({
                           placeholder="Ex: 0722 123 456"
                           value={formatPhoneNumber(patientPhone)}
                           onChange={(e) => setPatientPhone(e.target.value.replace(/\D/g, ""))}
-                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-850" : "bg-white border-slate-200"}`}
+                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-800" : "bg-white border-slate-200"}`}
                         />
                       </div>
 
@@ -812,7 +814,7 @@ export function PatientPortal({
                           placeholder="nume@exemplu.com"
                           value={patientConfirmEmail}
                           onChange={(e) => setPatientConfirmEmail(e.target.value)}
-                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-850" : "bg-white border-slate-200"}`}
+                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-800" : "bg-white border-slate-200"}`}
                         />
                       </div>
 
@@ -823,7 +825,7 @@ export function PatientPortal({
                             type="date"
                             value={patientBirthDate}
                             onChange={(e) => setPatientBirthDate(e.target.value)}
-                            className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-850 text-slate-300" : "bg-white border-slate-200"}`}
+                            className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-800 text-slate-300" : "bg-white border-slate-200"}`}
                           />
                         </div>
 
@@ -832,7 +834,7 @@ export function PatientPortal({
                           <select
                             value={patientSex}
                             onChange={(e) => setPatientSex(e.target.value)}
-                            className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-850 text-slate-300" : "bg-white border-slate-200"}`}
+                            className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-800 text-slate-300" : "bg-white border-slate-200"}`}
                           >
                             <option value="">Alegeți...</option>
                             <option value="M">Masculin</option>
@@ -846,7 +848,7 @@ export function PatientPortal({
                         <select
                           value={patientSymptomSelect}
                           onChange={(e) => setPatientSymptomSelect(e.target.value)}
-                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-850 text-slate-300" : "bg-white border-slate-200"}`}
+                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-800 text-slate-300" : "bg-white border-slate-200"}`}
                         >
                           <option value="">Alegeți un motiv din listă...</option>
                           {(symptomOptions || [
@@ -889,7 +891,7 @@ export function PatientPortal({
                           placeholder="Ex: Consult periodic ochelari sau trimitere medicală"
                           value={patientNotes}
                           onChange={(e) => setPatientNotes(e.target.value)}
-                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all resize-none ${darkMode ? "bg-slate-950 border-slate-850" : "bg-white border-slate-200"}`}
+                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all resize-none ${darkMode ? "bg-slate-950 border-slate-800" : "bg-white border-slate-200"}`}
                         />
                       </div>
 
@@ -919,7 +921,7 @@ export function PatientPortal({
                               }
                             }}
                             maxLength={13}
-                            className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-250"}`}
+                            className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-300"}`}
                           />
                         </div>
 
@@ -948,7 +950,7 @@ export function PatientPortal({
                               Șterge semnătura
                             </button>
                           </div>
-                          <div className="border-2 border-dashed border-slate-355 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 overflow-hidden h-28 relative">
+                          <div className="border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 overflow-hidden h-28 relative">
                             <canvas
                               ref={canvasRef}
                               className="w-full h-full cursor-crosshair touch-none"
@@ -961,7 +963,7 @@ export function PatientPortal({
                             id="gdprAgreeCheckbox"
                             required
                             type="checkbox"
-                            className="mt-0.5 rounded border-slate-350 text-blue-600 focus:ring-blue-500 shrink-0 cursor-pointer"
+                            className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0 cursor-pointer"
                           />
                           <label htmlFor="gdprAgreeCheckbox" className={`text-[10px] font-black leading-normal cursor-pointer select-none ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
                             Sunt de acord cu prelucrarea datelor cu caracter personal conform GDPR și declar că datele introduse sunt corecte și complete. *

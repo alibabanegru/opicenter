@@ -109,6 +109,7 @@ export const AdminStatsPanel: React.FC<AdminStatsPanelProps> = ({
                           )}
                         >
                           <option value="all">Toți Medicii</option>
+                          <option value="admin">{getRoleLabel("admin")}</option>
                           {activeDoctorRoles.map((role) => (
                             <option key={role} value={role}>
                               {getRoleLabel(role)}
@@ -275,7 +276,7 @@ export const AdminStatsPanel: React.FC<AdminStatsPanelProps> = ({
                                 count: statsData.doarTratamentCount,
                                 colorBg: darkMode ? "bg-amber-950/20" : "bg-amber-50",
                                 border: "border-amber-500/20",
-                                text: "text-amber-550 dark:text-amber-400",
+                                text: "text-amber-600 dark:text-amber-400",
                                 dotBg: "bg-amber-500"
                               },
                               {
@@ -301,7 +302,7 @@ export const AdminStatsPanel: React.FC<AdminStatsPanelProps> = ({
                                 >
                                   <div className="flex items-center gap-2">
                                     <span className={cn("w-2 h-2 rounded-full shrink-0", cat.dotBg)} />
-                                    <span className={darkMode ? "text-slate-200" : "text-slate-705"}>
+                                    <span className={darkMode ? "text-slate-200" : "text-slate-700"}>
                                       {cat.name}
                                     </span>
                                   </div>
@@ -321,10 +322,10 @@ export const AdminStatsPanel: React.FC<AdminStatsPanelProps> = ({
                       </div>
 
                       {/* Right: Pie chart */}
-                      <div className="lg:col-span-3 flex flex-col items-center justify-center p-4 rounded-3xl border border-slate-150 dark:border-slate-800 bg-slate-500/5 min-h-[285px]">
+                      <div className="lg:col-span-3 flex flex-col items-center justify-center p-4 rounded-3xl border border-slate-200 dark:border-slate-800 bg-slate-500/5 min-h-[285px]">
                         {statsData.totalPatients === 0 ? (
-                          <div className="text-center text-slate-450 italic py-12 flex flex-col items-center gap-2">
-                            <TrendingUp className="w-10 h-10 text-slate-350 shrink-0" />
+                          <div className="text-center text-slate-400 italic py-12 flex flex-col items-center gap-2">
+                            <TrendingUp className="w-10 h-10 text-slate-300 shrink-0" />
                             <p className="text-xs font-bold">Nu există consultații înregistrate conform filtrelor.</p>
                             <p className="text-[10px]">Selectați alt medic, an sau lună.</p>
                           </div>

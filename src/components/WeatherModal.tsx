@@ -66,7 +66,7 @@ export const WeatherModal = React.memo(function WeatherModal({
             <p
               className={cn(
                 "text-sm font-bold opacity-60 uppercase tracking-widest",
-                darkMode ? "text-slate-400" : "text-slate-505",
+                darkMode ? "text-slate-400" : "text-slate-500",
               )}
             >
               Argeș, România
@@ -93,7 +93,7 @@ export const WeatherModal = React.memo(function WeatherModal({
                 "p-3 rounded-2xl transition-all cursor-pointer",
                 darkMode
                   ? "bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-white"
-                  : "bg-slate-100 text-slate-505 hover:bg-slate-200 hover:text-slate-900",
+                  : "bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-900",
               )}
             >
               <X className="w-6 h-6" />
@@ -118,7 +118,7 @@ export const WeatherModal = React.memo(function WeatherModal({
                 <p className="text-sm font-extrabold uppercase tracking-wider text-rose-500">
                   Eroare de Conectare Meteo
                 </p>
-                <p className="text-xs text-slate-505 dark:text-slate-400 max-w-md font-semibold leading-relaxed">
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md font-semibold leading-relaxed">
                   {weatherError || "Nu s-au putut prelua datele despre vreme de la serverul Open-Meteo."}
                 </p>
               </div>
@@ -258,7 +258,7 @@ export const WeatherModal = React.memo(function WeatherModal({
                 <h4
                   className={cn(
                     "text-xs font-black uppercase tracking-widest mb-4 opacity-70",
-                    darkMode ? "text-slate-400" : "text-slate-505",
+                    darkMode ? "text-slate-400" : "text-slate-500",
                   )}
                 >
                   Următoarele 7 zile

@@ -1,6 +1,7 @@
 import express from "express";
 import fs from "fs";
 import path from "path";
+import crypto from "crypto";
 import nodemailer from "nodemailer";
 import dotenv from "dotenv";
 
@@ -21,6 +22,129 @@ try {
   }
 } catch {
   // Ignore config read errors; environment variables still apply
+}
+
+const RESOLVED_FIREBASE_PROJECT_ID =
+  CONFIGURED_FIREBASE_PROJECT_ID ||
+  process.env.GOOGLE_CLOUD_PROJECT ||
+  process.env.GCP_PROJECT ||
+  "gen-lang-client-0828267581";
+
+// Cache Google X.509 certificates for verifying Firebase Auth ID tokens
+let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedFirebaseCerts && now < cachedFirebaseCerts.expiresAt) {
+    return cachedFirebaseCerts.certs;
+  }
+  const resp = await fetch(
+    "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com",
+  );
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch Google X.509 certs: ${resp.status}`);
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cacheControl = resp.headers.get("cache-control") || "";
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeMs = maxAgeMatch ? Math.max(60, parseInt(maxAgeMatch[1], 10)) * 1000 : 3600_000;
+  cachedFirebaseCerts = { certs, expiresAt: now + maxAgeMs };
+  return certs;
+}
+
+function decodeBase64UrlJson(segment: string): any {
+  const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4));
+  return JSON.parse(Buffer.from(normalized + pad, "base64").toString("utf8"));
+}
+
+async function verifyFirebaseIdToken(
+  req: express.Request,
+): Promise<{ uid: string; email?: string; claims: Record<string, any> } | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
+    return null;
+  }
+  const token = authHeader.slice(7).trim();
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+
+  try {
+    const header = decodeBase64UrlJson(parts[0]);
+    const payload = decodeBase64UrlJson(parts[1]);
+    if (header?.alg !== "RS256" || typeof header?.kid !== "string" || !header.kid) {
+      return null;
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof payload?.exp !== "number" || payload.exp <= nowSec) return null;
+    if (typeof payload?.iat !== "number" || payload.iat > nowSec + 300) return null;
+    if (payload?.aud !== RESOLVED_FIREBASE_PROJECT_ID) return null;
+    if (payload?.iss !== `https://securetoken.google.com/${RESOLVED_FIREBASE_PROJECT_ID}`) return null;
+    if (typeof payload?.sub !== "string" || !payload.sub || payload.sub.length > 128) return null;
+
+    let certs = await getFirebasePublicCerts();
+    let pem = certs[header.kid];
+    if (!pem) {
+      // Key rotation fallback: force refresh once
+      cachedFirebaseCerts = null;
+      certs = await getFirebasePublicCerts();
+      pem = certs[header.kid];
+    }
+    if (!pem) return null;
+
+    const verifier = crypto.createVerify("RSA-SHA256");
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const signatureNormalized = parts[2].replace(/-/g, "+").replace(/_/g, "/");
+    const sigPad =
+      signatureNormalized.length % 4 === 0
+        ? ""
+        : "=".repeat(4 - (signatureNormalized.length % 4));
+    const isValidSig = verifier.verify(pem, Buffer.from(signatureNormalized + sigPad, "base64"));
+    if (!isValidSig) return null;
+
+    return {
+      uid: payload.sub,
+      email: typeof payload.email === "string" ? payload.email : undefined,
+      claims: payload,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function requireFirebaseAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction,
+) {
+  const verified = await verifyFirebaseIdToken(req);
+  if (!verified) {
+    return res.status(401).json({
+      success: false,
+      error: "Autentificare Firebase necesară sau sesiune expirată.",
+    });
+  }
+  (req as any).firebaseUser = verified;
+  return next();
+}
+
+function requireClinicStaffEmail(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction,
+) {
+  const user = (req as any).firebaseUser;
+  const email = typeof user?.email === "string" ? user.email.toLowerCase().trim() : "";
+  const isVerified = user?.claims?.email_verified === true;
+  if (email !== "alibabamosu@gmail.com" || !isVerified) {
+    return res.status(403).json({
+      success: false,
+      error: "Acces interzis: această acțiune este permisă exclusiv contului autorizat al clinicii.",
+    });
+  }
+  return next();
 }
 
 // Escape dynamic user-supplied strings before embedding in HTML emails
@@ -55,6 +179,13 @@ function createRateLimiter(maxRequests: number, windowMs: number) {
     const ip = forwarded || req.ip || req.socket.remoteAddress || "unknown";
     const key = `${req.path}:${ip}`;
     const now = Date.now();
+    if (rateLimitBuckets.size > 500) {
+      for (const [k, b] of rateLimitBuckets.entries()) {
+        if (now > b.resetAt) {
+          rateLimitBuckets.delete(k);
+        }
+      }
+    }
     const bucket = rateLimitBuckets.get(key);
     if (!bucket || now > bucket.resetAt) {
       rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -85,7 +216,9 @@ function requireClinicOriginAndHeader(
     });
   }
 
-  const hostHeader = (req.headers["x-forwarded-host"] || req.headers.host || "") as string;
+  const hostHeader = ((req.headers["x-forwarded-host"] || req.headers.host || "") as string)
+    .split(",")[0]
+    .trim();
   const originHeader = (req.headers.origin || req.headers.referer || "") as string;
   if (originHeader) {
     try {
@@ -102,6 +235,14 @@ function requireClinicOriginAndHeader(
       return res.status(403).json({
         success: false,
         error: "Origine invalidă.",
+      });
+    }
+  } else {
+    const secFetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+    if (secFetchSite !== "same-origin" && secFetchSite !== "same-site") {
+      return res.status(403).json({
+        success: false,
+        error: "Origine lipsă sau neautorizată.",
       });
     }
   }
@@ -379,6 +520,7 @@ async function sendBookingConfirmationEmail(details: {
 app.post(
   "/api/notify-login",
   requireClinicOriginAndHeader,
+  requireFirebaseAuth,
   createRateLimiter(30, 60_000),
   async (req, res) => {
     try {
@@ -405,6 +547,7 @@ app.post(
 app.post(
   "/api/notify-booking",
   requireClinicOriginAndHeader,
+  requireFirebaseAuth,
   createRateLimiter(20, 60_000),
   async (req, res) => {
     try {
@@ -576,6 +719,8 @@ app.post(
 app.post(
   "/api/send-sms",
   requireClinicOriginAndHeader,
+  requireFirebaseAuth,
+  requireClinicStaffEmail,
   createRateLimiter(30, 60_000),
   async (req, res) => {
     try {
@@ -689,6 +834,8 @@ app.post(
 app.get(
   "/api/sms-status",
   requireClinicOriginAndHeader,
+  requireFirebaseAuth,
+  requireClinicStaffEmail,
   createRateLimiter(60, 60_000),
   async (_req, res) => {
     try {

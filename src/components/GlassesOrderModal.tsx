@@ -154,7 +154,7 @@ export const GlassesOrderModal: React.FC<GlassesOrderModalProps> = ({
   const [whatsAppPhoneError, setWhatsAppPhoneError] = React.useState<string | null>(null);
   if (!currentMedicalRecord) return null;
 
-  const executeWhatsAppNotification = (cleanPhone: string) => {
+  const executeWhatsAppNotification = async (cleanPhone: string) => {
     const stripDiacriticsPref = localStorage.getItem("clinic_setting_whatsapp_strip_diacritics") === "true";
     const message = buildGlassesReadyMessage({
       patientName: currentMedicalRecord.patientName,
@@ -173,6 +173,66 @@ export const GlassesOrderModal: React.FC<GlassesOrderModalProps> = ({
       whatsappNotifiedAt: nowIso,
       whatsappNotifiedBy: notifierName,
     });
+
+    const targetOrder = currentMedicalRecord.glassesOrder;
+    if (currentMedicalRecord.id && targetOrder?.orderNumber) {
+      try {
+        const medRef = doc(db, "medicalRecords", currentMedicalRecord.id);
+        const medSnap = await getDoc(medRef);
+        if (medSnap.exists()) {
+          const existingData = medSnap.data() as MedicalRecord;
+          const updatedGlassesOrder =
+            existingData.glassesOrder?.orderNumber === targetOrder.orderNumber
+              ? {
+                  ...existingData.glassesOrder,
+                  whatsappNotifiedAt: nowIso,
+                  whatsappNotifiedBy: notifierName,
+                }
+              : existingData.glassesOrder;
+          const updatedHistory = (existingData.orderHistory || []).map((o) =>
+            o.orderNumber === targetOrder.orderNumber
+              ? {
+                  ...o,
+                  whatsappNotifiedAt: nowIso,
+                  whatsappNotifiedBy: notifierName,
+                }
+              : o,
+          );
+          await updateDoc(
+            medRef,
+            removeUndefined({
+              glassesOrder: updatedGlassesOrder,
+              orderHistory: updatedHistory,
+              updatedAt: nowIso,
+            }),
+          );
+        }
+
+        if (await hasLegacyGlassesOrders(db)) {
+          const qStandalone = query(
+            collection(db, "glasses_orders"),
+            where("orderNumber", "==", targetOrder.orderNumber),
+          );
+          const snapStandalone = await getDocs(qStandalone);
+          if (!snapStandalone.empty) {
+            const batch = writeBatch(db);
+            snapStandalone.docs.forEach((d) => {
+              batch.update(
+                d.ref,
+                removeUndefined({
+                  whatsappNotifiedAt: nowIso,
+                  whatsappNotifiedBy: notifierName,
+                  updatedAt: nowIso,
+                }),
+              );
+            });
+            await batch.commit();
+          }
+        }
+      } catch (err) {
+        console.warn("Could not persist WhatsApp notification timestamp:", err);
+      }
+    }
   };
 
   return (

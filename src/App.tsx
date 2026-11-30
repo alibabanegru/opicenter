@@ -197,6 +197,8 @@ import {
   escapeCsvField,
   getImageFormatForPdf,
   checkEmailPermissionForAccount,
+  AUTHORIZED_CLINIC_STAFF_EMAIL,
+  isAuthorizedClinicStaffEmail,
   matchPatientName,
   Role,
   UserProfile,
@@ -1191,30 +1193,21 @@ export default function App() {
   );
   const [loginTab, setLoginTab] = useState<"staff" | "patient">(() => {
     try {
+      if (
+        typeof window !== "undefined" &&
+        (window.location.search.includes("portal=patient") ||
+          window.location.search.includes("mode=patient-portal") ||
+          window.location.hash === "#portal")
+      ) {
+        return "patient";
+      }
       const saved = localStorage.getItem("clinic_login_type");
       return saved === "staff" || saved === "patient" ? saved : "patient";
     } catch {
       return "patient";
     }
   });
-  const [googleUser, setGoogleUser] = useState<FirebaseUser | null>(() => {
-    try {
-      const saved = sessionStorage.getItem("clinic_user") || localStorage.getItem("clinic_user");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed?.role === "patient") {
-          const email = parsed.uid.replace("patient_", "");
-          return {
-            email: email,
-            displayName: parsed.displayName,
-            uid: parsed.uid,
-            emailVerified: true,
-          } as any;
-        }
-      }
-    } catch {}
-    return null;
-  });
+  const [googleUser, setGoogleUser] = useState<FirebaseUser | null>(null);
   const [connectionLogs, setConnectionLogs] = useState<any[]>([]);
   const [bannedEmails, setBannedEmails] = useState<any[]>([]);
   const [showScreenSaver, setShowScreenSaver] = useState(false);
@@ -1268,6 +1261,7 @@ export default function App() {
 
   useEffect(() => {
     if (
+      (!googleUser && !auth.currentUser) ||
       !profile ||
       (profile.role !== "admin" &&
         profile.role !== "frontdesk" &&
@@ -1298,7 +1292,7 @@ export default function App() {
     );
 
     return () => unsubscribe();
-  }, [profile?.uid, profile?.role]);
+  }, [profile?.uid, profile?.role, googleUser?.uid]);
 
   const isGoogleUserBanned = useMemo(() => {
     if (!googleUser || !googleUser.email) return false;
@@ -1359,16 +1353,21 @@ export default function App() {
   }, [receptionAlerts, nowTick, dismissedAlertIds]);
 
   const fetchBannedEmailsOnce = useCallback(async () => {
+    const currentEmail = (auth.currentUser?.email || "").trim().toLowerCase();
+    if (!currentEmail) return;
     try {
-      const snapshot = await getDocs(collection(db, "banned_emails"));
+      const q = isAuthorizedClinicStaffEmail(currentEmail)
+        ? collection(db, "banned_emails")
+        : query(collection(db, "banned_emails"), where("email", "==", currentEmail));
+      const snapshot = await getDocs(q);
       const list = snapshot.docs.map((d) => ({
         id: d.id,
         ...d.data(),
       })) as any[];
 
-      const mainAdminBan = list.find(
-        (b) => b.email?.toLowerCase() === "alibabamosu@gmail.com",
-      );
+      const mainAdminBan = isAuthorizedClinicStaffEmail(currentEmail)
+        ? list.find((b) => b.email?.toLowerCase() === AUTHORIZED_CLINIC_STAFF_EMAIL)
+        : null;
       if (mainAdminBan) {
         deleteDoc(doc(db, "banned_emails", mainAdminBan.id)).catch((err) => {
           console.error(
@@ -1378,11 +1377,14 @@ export default function App() {
         });
       }
       const filteredList = list.filter(
-        (b) => b.email?.toLowerCase() !== "alibabamosu@gmail.com",
+        (b) => b.email?.toLowerCase() !== AUTHORIZED_CLINIC_STAFF_EMAIL,
       );
       setBannedEmails(filteredList);
     } catch (error: any) {
-      if (!error?.message?.toLowerCase().includes("quota")) {
+      if (
+        !error?.message?.toLowerCase().includes("quota") &&
+        error?.code !== "permission-denied"
+      ) {
         console.error("Error fetching banned emails:", error);
       }
     }
@@ -1533,12 +1535,23 @@ export default function App() {
           try {
             initialProfile = JSON.parse(savedProfileStr);
             if (initialProfile) {
-              try {
-                localStorage.setItem("clinic_last_interaction_ts", Date.now().toString());
-              } catch {}
-              setIsAutoClosedForInactivity(false);
-              setProfile(initialProfile);
-              return;
+              if (
+                (initialProfile.role === "patient" &&
+                  initialProfile.uid !== "patient_" + (user.email || "")) ||
+                (initialProfile.role !== "patient" &&
+                  !isAuthorizedClinicStaffEmail(user.email))
+              ) {
+                initialProfile = null;
+                sessionStorage.removeItem("clinic_user");
+                localStorage.removeItem("clinic_user");
+              } else {
+                try {
+                  localStorage.setItem("clinic_last_interaction_ts", Date.now().toString());
+                } catch {}
+                setIsAutoClosedForInactivity(false);
+                setProfile(initialProfile);
+                return;
+              }
             }
           } catch {}
         }
@@ -1575,20 +1588,6 @@ export default function App() {
           }
         }
       } else {
-        const savedProfileStr = sessionStorage.getItem("clinic_user") || localStorage.getItem("clinic_user");
-        if (savedProfileStr) {
-          try {
-            const savedProfile = JSON.parse(savedProfileStr);
-            if (savedProfile && savedProfile.role !== "patient") {
-              try {
-                localStorage.setItem("clinic_last_interaction_ts", Date.now().toString());
-              } catch {}
-              setIsAutoClosedForInactivity(false);
-              setProfile(savedProfile);
-              return;
-            }
-          } catch {}
-        }
         setGoogleUser(null);
         setProfile(null);
         sessionStorage.removeItem("clinic_user");
@@ -1601,7 +1600,7 @@ export default function App() {
   useEffect(() => {
     const currProfile = profileRef.current;
     if (googleUser && currProfile) {
-      if (currProfile.role === "patient" || currProfile.role === "tv" || currProfile.role === "frontdesk" || currProfile.uid === "tv" || currProfile.uid === "receptie") return;
+      if (currProfile.role === "patient") return;
       const userCheck = checkEmailPermissionForAccount(
         {
           role: currProfile.role,
@@ -4344,9 +4343,22 @@ export default function App() {
   ]);
 
   const [isBirthdayModalOpen, setIsBirthdayModalOpen] = useState(false);
-  const [sentBirthdayPatients, setSentBirthdayPatients] = useState<string[]>(
-    [],
-  );
+  const [sentBirthdayPatients, setSentBirthdayPatients] = useState<string[]>(() => {
+    try {
+      const todayKey = `clinic_sent_birthdays_${format(new Date(), "yyyy-MM-dd")}`;
+      const saved = localStorage.getItem(todayKey);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      const todayKey = `clinic_sent_birthdays_${format(new Date(), "yyyy-MM-dd")}`;
+      localStorage.setItem(todayKey, JSON.stringify(sentBirthdayPatients));
+    } catch {}
+  }, [sentBirthdayPatients]);
   const [birthdayTemplate] = useState<string>(() => {
     const saved = localStorage.getItem("clinic_birthday_template");
     return saved || "La mulți ani cu ocazia împlinirii frumoasei vârste de {varsta} de ani, {nume}! 🎂🥳 echipa opticii Negreanu vă dorește din tot sufletul multă sănătate, fericire, bucurii și o vedere limpede spre toate minunile vieții! Să aveți o zi minunată! 🎈🥂✨";
@@ -4498,12 +4510,15 @@ export default function App() {
     [getBirthdayStatus, birthdayTemplate],
   );
 
-  const markBirthdayAsSent = useCallback((patientId: string) => {
-    setSentBirthdayPatients((prev) =>
-      prev.includes(patientId)
+  const markBirthdayAsSent = useCallback((patientId: string, forceSent?: boolean) => {
+    setSentBirthdayPatients((prev) => {
+      if (forceSent) {
+        return prev.includes(patientId) ? prev : [...prev, patientId];
+      }
+      return prev.includes(patientId)
         ? prev.filter((id) => id !== patientId)
-        : [...prev, patientId]
-    );
+        : [...prev, patientId];
+    });
   }, []);
 
   const sendBirthdayWhatsAppMessage = useCallback((phone: string | undefined, message: string) => {
@@ -4886,6 +4901,7 @@ export default function App() {
   );
 
   const refreshUsersFromFirestore = useCallback(async () => {
+    if (!auth.currentUser || !isAuthorizedClinicStaffEmail(auth.currentUser.email)) return null;
     try {
       const snap = await getDocs(collection(db, "users")).catch(() => null);
       if (snap && !snap.empty) {
@@ -5553,6 +5569,7 @@ export default function App() {
   // Înlocuiește 9 ascultători onSnapshot permanenți cu o singură interogare pe sesiune / 30 minute
   const syncClinicSettingsFromFirebase = useCallback(async (force = false) => {
     try {
+      const isStaffUser = isAuthorizedClinicStaffEmail(auth.currentUser?.email);
       const lastSync = Number(localStorage.getItem("clinic_settings_last_sync") || 0);
       const now = Date.now();
       // Verificare cache: dacă datele au fost descărcate în ultimele 30 minute și nu s-a forțat reîmprospătarea, folosim memoria locală
@@ -5560,17 +5577,22 @@ export default function App() {
         return;
       }
 
-      const SETTING_DOC_IDS = [
-        "symptomOptions",
-        "diagnosticOptions",
-        "recommendationOptions",
-        "anteriorSegmentOptions",
-        "posteriorSegmentOptions",
-        "treatmentCategories",
-        "treatmentProtocols",
-        "whatsappTemplates",
-        "roleLabels",
-      ];
+      const SETTING_DOC_IDS = isStaffUser
+        ? [
+            "symptomOptions",
+            "diagnosticOptions",
+            "recommendationOptions",
+            "anteriorSegmentOptions",
+            "posteriorSegmentOptions",
+            "treatmentCategories",
+            "treatmentProtocols",
+            "whatsappTemplates",
+            "roleLabels",
+          ]
+        : [
+            "symptomOptions",
+            "roleLabels",
+          ];
       const settingDocSnaps = await Promise.all(
         SETTING_DOC_IDS.map((id) => getDoc(doc(db, "settings", id)).catch(() => null))
       );
@@ -5674,15 +5696,17 @@ export default function App() {
         }
       });
 
-      localStorage.setItem("clinic_settings_last_sync", String(Date.now()));
+      if (isStaffUser) {
+        localStorage.setItem("clinic_settings_last_sync", String(Date.now()));
+      }
     } catch (err) {
       console.warn("Could not sync clinic settings from Firebase:", err);
     }
   }, []);
 
   useEffect(() => {
-    syncClinicSettingsFromFirebase();
-  }, [syncClinicSettingsFromFirebase]);
+    syncClinicSettingsFromFirebase(isAuthorizedClinicStaffEmail(googleUser?.email));
+  }, [syncClinicSettingsFromFirebase, googleUser?.email]);
 
   // La deschiderea configurărilor sau gestiunii, folosim cache-ul de 30 minute dacă datele sunt deja proaspete
   useEffect(() => {
@@ -8576,165 +8600,78 @@ export default function App() {
 
   useEffect(() => {
     const seedAndCleanupUsers = async () => {
+      const activeEmail = googleUser?.email || auth.currentUser?.email;
+      if ((!googleUser && !auth.currentUser) || !isAuthorizedClinicStaffEmail(activeEmail)) return;
       try {
-        let alreadySeededLocal = false;
-        let alreadyRestoredDoctorPassesLocal = false;
         let alreadyHashedPasswordsLocal = false;
         try {
-          alreadySeededLocal = localStorage.getItem("clinic_users_seeded_v1") === "1";
-          alreadyRestoredDoctorPassesLocal =
-            localStorage.getItem("clinic_doctor_passes_restored_v1") === "1";
           alreadyHashedPasswordsLocal =
             localStorage.getItem("clinic_password_hashing_migrated_v1") === "1";
         } catch {}
 
-        if (alreadySeededLocal && alreadyRestoredDoctorPassesLocal && alreadyHashedPasswordsLocal) return;
+        if (alreadyHashedPasswordsLocal) return;
 
         const clinicDocSnap = await getDoc(doc(db, "clinic_config", "main")).catch(() => null);
         const clinicData = clinicDocSnap?.data();
 
-        if (!alreadySeededLocal) {
-          if (clinicData?.usersSeeded) {
-            try {
-              localStorage.setItem("clinic_users_seeded_v1", "1");
-            } catch {}
-          } else {
-            const existingUsersSnap = await getDocs(collection(db, "users")).catch(() => null);
-            const existingIds = new Set(existingUsersSnap ? existingUsersSnap.docs.map((d) => d.id) : []);
+        // Migrare unică (o singură dată) a parolelor plaintext existente în Firestore către hash SHA-256 cu salt
+        let hashedAny = false;
+        if (clinicData?.passwordHashingMigratedV1) {
+          try {
+            localStorage.setItem("clinic_password_hashing_migrated_v1", "1");
+          } catch {}
+        } else {
+          const usersSnap = await getDocs(collection(db, "users")).catch(() => null);
+          if (usersSnap && !usersSnap.empty) {
+            for (const uDoc of usersSnap.docs) {
+              const uData = uDoc.data();
+              const hasValidHash =
+                typeof uData.passHash === "string" && uData.passHash.startsWith("sha256$");
+              const hasPlain = typeof uData.pass === "string" && uData.pass.trim() !== "";
+              if ((hasValidHash && typeof uData.pass !== "string") || (!hasValidHash && !hasPlain)) {
+                continue;
+              }
 
-            for (const [id, data] of Object.entries(USERS_DATA)) {
-              if (existingIds.has(id)) continue;
-              const userDocRef = doc(db, "users", id);
-              const singleSnap = await getDoc(userDocRef).catch(() => null);
-              // Nu suprascrie niciodată un utilizator existent (pentru a nu reseta parola salvată)
-              if (singleSnap && singleSnap.exists()) continue;
-              const passHash = await hashPassword(data.pass);
+              const nextHash = hasValidHash
+                ? uData.passHash
+                : await hashPassword(uData.pass.trim());
+
               await setDoc(
-                userDocRef,
-                {
-                  name: data.name,
-                  role: data.role,
-                  passHash,
-                },
+                doc(db, "users", uDoc.id),
+                { passHash: nextHash, pass: deleteField() },
                 { merge: true },
               ).catch(() => {});
+              hashedAny = true;
             }
             await setDoc(
               doc(db, "clinic_config", "main"),
-              { usersSeeded: true },
+              { passwordHashingMigratedV1: true },
               { merge: true },
             ).catch(() => {});
             try {
-              localStorage.setItem("clinic_users_seeded_v1", "1");
-            } catch {}
-          }
-        }
-
-        // Recuperare unică (o singură dată) pentru parolele Dr. Zorila și Dr. Ilie dacă au fost resetate anterior la "123"
-        let restoredAny = false;
-        if (!alreadyRestoredDoctorPassesLocal) {
-          if (clinicData?.doctorPassesRestoredV1) {
-            try {
-              localStorage.setItem("clinic_doctor_passes_restored_v1", "1");
-            } catch {}
-          } else {
-            const usersSnap = await getDocs(collection(db, "users")).catch(() => null);
-            if (usersSnap && !usersSnap.empty) {
-              for (const uDoc of usersSnap.docs) {
-                const uData = uDoc.data();
-                if (typeof uData.passHash === "string" && uData.passHash.startsWith("sha256$")) {
-                  continue;
-                }
-                const currentPass = typeof uData.pass === "string" ? uData.pass.trim() : "";
-                const isOldResetDefault = currentPass === "" || currentPass === "123";
-                if (!isOldResetDefault) continue;
-
-                const nameLower = (uData.name || "").toLowerCase();
-                if (uDoc.id === "zorila" || uData.role === "doctor2" || nameLower.includes("zorila")) {
-                  const passHash = await hashPassword("Zorila123");
-                  await setDoc(doc(db, "users", uDoc.id), { passHash, pass: deleteField() }, { merge: true }).catch(() => {});
-                  restoredAny = true;
-                } else if (uDoc.id === "ilie" || uData.role === "doctor3" || nameLower.includes("ilie")) {
-                  const passHash = await hashPassword("Larisa123");
-                  await setDoc(doc(db, "users", uDoc.id), { passHash, pass: deleteField() }, { merge: true }).catch(() => {});
-                  restoredAny = true;
-                }
-              }
-              await setDoc(
-                doc(db, "clinic_config", "main"),
-                { doctorPassesRestoredV1: true },
-                { merge: true },
-              ).catch(() => {});
-              try {
-                localStorage.setItem("clinic_doctor_passes_restored_v1", "1");
-              } catch {}
-            }
-          }
-        }
-
-        // Migrare unică (o singură dată) a parolelor plaintext rămase către hash SHA-256 cu salt
-        let hashedAny = false;
-        if (!alreadyHashedPasswordsLocal) {
-          if (clinicData?.passwordHashingMigratedV1) {
-            try {
               localStorage.setItem("clinic_password_hashing_migrated_v1", "1");
             } catch {}
-          } else {
-            const usersSnap = await getDocs(collection(db, "users")).catch(() => null);
-            if (usersSnap && !usersSnap.empty) {
-              for (const uDoc of usersSnap.docs) {
-                const uData = uDoc.data();
-                const hasValidHash =
-                  typeof uData.passHash === "string" && uData.passHash.startsWith("sha256$");
-                const hasPlain = typeof uData.pass === "string";
-                if (hasValidHash && !hasPlain) continue;
-
-                let nextHash = hasValidHash ? uData.passHash : undefined;
-                if (!nextHash) {
-                  const plainSource =
-                    (typeof uData.pass === "string" && uData.pass.trim()) ||
-                    USERS_DATA[uDoc.id]?.pass ||
-                    (uDoc.id === "admin" || uData.role === "admin" ? "Popescu123" : "123");
-                  nextHash = await hashPassword(plainSource);
-                }
-
-                await setDoc(
-                  doc(db, "users", uDoc.id),
-                  { passHash: nextHash, pass: deleteField() },
-                  { merge: true },
-                ).catch(() => {});
-                hashedAny = true;
-              }
-              await setDoc(
-                doc(db, "clinic_config", "main"),
-                { passwordHashingMigratedV1: true },
-                { merge: true },
-              ).catch(() => {});
-              try {
-                localStorage.setItem("clinic_password_hashing_migrated_v1", "1");
-              } catch {}
-            }
           }
         }
 
-        if (restoredAny || hashedAny) {
+        if (hashedAny) {
           refreshUsersFromFirestore();
         }
       } catch (err: any) {
         if (!err?.message?.toLowerCase().includes("quota")) {
-          console.error("Seeding error:", err);
+          console.error("Password migration error:", err);
         }
       }
     };
     seedAndCleanupUsers();
-  }, [refreshUsersFromFirestore]);
+  }, [refreshUsersFromFirestore, googleUser?.uid]);
 
   // Sincronizare în timp real (real-time push synchronization) a datelor din Firebase
   useEffect(() => {
     // 1. Users loader
     refreshUsersFromFirestore();
 
-    if (!profile && !standalonePortalBypass) {
+    if ((!profile && !(standalonePortalBypass && (googleUser || auth.currentUser))) || (!googleUser && !auth.currentUser)) {
       setAppointments([]);
       setConfigs([]);
       setMedicalRecords([]);
@@ -8815,11 +8752,16 @@ export default function App() {
       };
     }
 
-    // 4 & 5. Medical Records + Medical Documents: nu se încarcă pe ecranul TV (0 citiri extra pe TV)
+    // 4 & 5. Medical Records + Medical Documents: exclusiv pentru personalul clinicii autorizat (nu TV și nu Portal Pacienți)
     let unsubMedicalRecords: () => void = () => {};
     let unsubMedicalDocuments: () => void = () => {};
+    const activeAuthEmail = googleUser?.email || auth.currentUser?.email;
 
-    if (profile.role === "tv") {
+    if (
+      profile.role === "tv" ||
+      profile.role === "patient" ||
+      !isAuthorizedClinicStaffEmail(activeAuthEmail)
+    ) {
       setMedicalRecords([]);
       setMedicalDocuments([]);
     } else {
@@ -8952,10 +8894,10 @@ export default function App() {
       unsubFrameStock();
       unsubNonGrata();
     };
-  }, [profile?.uid, profile?.role, standalonePortalBypass]);
+  }, [profile?.uid, profile?.role, standalonePortalBypass, googleUser?.uid]);
 
   useEffect(() => {
-    if (!googleUser || !googleUser.email) {
+    if (!googleUser || !googleUser.email || !isAuthorizedClinicStaffEmail(googleUser.email)) {
       setLoginLockData({ failedAttempts: 0, blockedUntil: 0 });
       return;
     }
@@ -9069,14 +9011,14 @@ export default function App() {
   useEffect(() => {
     const activeUid = profile?.uid;
     const activeRole = profile?.role;
-    if (!activeUid || activeRole === "patient" || activeRole === "tv") return;
+    const activeEmail = googleUser?.email || auth.currentUser?.email;
+    if ((!googleUser && !auth.currentUser) || !activeUid || activeRole === "patient" || activeRole === "tv" || !isAuthorizedClinicStaffEmail(activeEmail)) return;
 
     const unsubCurrentProfile = onSnapshot(
       doc(db, "users", activeUid),
       (snapshot) => {
         const currProfile = profileRef.current;
         if (!currProfile || currProfile.uid !== activeUid) return;
-        const isFromCache = snapshot.metadata.fromCache;
         if (snapshot.exists()) {
           const data = snapshot.data();
           if (data.name && data.name !== currProfile.displayName) {
@@ -9101,42 +9043,6 @@ export default function App() {
               ),
             );
           }
-        } else if (!isFromCache) {
-          const roleFallbackIds: Record<string, string> = {
-            tv: "tv",
-            admin: "admin",
-            frontdesk: "receptie",
-            doctor1: "turcanu",
-            doctor2: "zorila",
-            doctor3: "ilie",
-          };
-          const canonicalId = USERS_DATA[currProfile.uid]
-            ? currProfile.uid
-            : roleFallbackIds[currProfile.role] || null;
-
-          if (canonicalId && USERS_DATA[canonicalId]) {
-            (async () => {
-              try {
-                const canonRef = doc(db, "users", canonicalId);
-                const canonSnap = await getDoc(canonRef);
-                // Creează documentul implicit DOAR dacă nu există deja în Firestore (nu suprascrie parolele modificate)
-                if (!canonSnap.exists()) {
-                  const defaultHash = await hashPassword(USERS_DATA[canonicalId]?.pass || "123");
-                  await setDoc(
-                    canonRef,
-                    {
-                      name: currProfile.displayName || USERS_DATA[canonicalId]?.name || "Utilizator",
-                      role: currProfile.role,
-                      passHash: defaultHash,
-                    },
-                    { merge: true },
-                  );
-                }
-              } catch (e) {
-                console.error("Error checking/creating missing user document:", e);
-              }
-            })();
-          }
         }
       },
       (error) => {
@@ -9151,7 +9057,7 @@ export default function App() {
     return () => {
       unsubCurrentProfile();
     };
-  }, [profile?.uid, profile?.role]);
+  }, [profile?.uid, profile?.role, googleUser?.uid]);
 
   useEffect(() => {
     const currProfile = profileRef.current;
@@ -10077,12 +9983,8 @@ export default function App() {
       const storedHash = freshPassHash || user.passHash;
       const legacyPlain =
         freshPass ??
-        (!storedHash
-          ? (
-              user.pass ||
-              USERS_DATA[user.id]?.pass ||
-              (isAdminAccount ? "Popescu123" : "123")
-            ).trim()
+        (!storedHash && typeof user.pass === "string" && user.pass.trim() !== ""
+          ? user.pass.trim()
           : undefined);
 
       if (freshPassHash && freshPassHash !== user.passHash) {
@@ -10092,7 +9994,9 @@ export default function App() {
       }
 
       const isValidPassword =
-        cleanInput !== "" && (await verifyPassword(cleanInput, storedHash, legacyPlain));
+        cleanInput !== "" &&
+        Boolean(storedHash || legacyPlain) &&
+        (await verifyPassword(cleanInput, storedHash, legacyPlain));
 
       if (isValidPassword) {
         // Migrare automată în fundal dacă contul folosea încă stocare plaintext sau lipsea hash-ul
@@ -10124,8 +10028,8 @@ export default function App() {
               name: targetAdminName,
               role: "admin",
             };
-            if (!hasStoredCred) {
-              adminPayload.passHash = await hashPassword(cleanInput || "Popescu123");
+            if (!hasStoredCred && cleanInput) {
+              adminPayload.passHash = await hashPassword(cleanInput);
             }
             setDoc(doc(db, "users", resolvedDocId || "admin"), adminPayload, {
               merge: true,
@@ -10154,6 +10058,7 @@ export default function App() {
         try {
           const loginTimestamp = new Date().toISOString();
           const gEmail = auth.currentUser?.email || "Nenominalizat/Direct";
+          const idToken = await auth.currentUser?.getIdToken().catch(() => "");
 
           addDoc(collection(db, "connection_logs"), {
             userId: selectedLoginUser,
@@ -10168,6 +10073,7 @@ export default function App() {
             headers: {
               "Content-Type": "application/json",
               "X-Clinic-App": "1",
+              ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
             },
             body: JSON.stringify({
               googleEmail: gEmail,
@@ -13724,9 +13630,31 @@ export default function App() {
       }
     }
 
+    const targetCounts = new Map<string, number>();
+    for (const id of currentTargetFrameIds) {
+      targetCounts.set(id, (targetCounts.get(id) || 0) + 1);
+    }
+
     const prevDeductedFrameIds: string[] = [...(syncedOrder.stockDeductedFrames || [])];
-    // 1. Dacă rama a fost schimbată sau ștearsă din comandă, returnăm stocul (+1)
-    const framesToReturn = prevDeductedFrameIds.filter((id) => !currentTargetFrameIds.includes(id));
+    const prevCounts = new Map<string, number>();
+    for (const id of prevDeductedFrameIds) {
+      prevCounts.set(id, (prevCounts.get(id) || 0) + 1);
+    }
+
+    // 1. Dacă rama a fost schimbată, ștearsă sau redusă cantitativ din comandă, returnăm excedentul în stoc (+1 per unitate)
+    const framesToReturn: string[] = [];
+    const activeDeductedFrameIds: string[] = [];
+    for (const [id, prevCount] of prevCounts.entries()) {
+      const desiredCount = targetCounts.get(id) || 0;
+      const keepCount = Math.min(prevCount, desiredCount);
+      for (let i = 0; i < keepCount; i++) {
+        activeDeductedFrameIds.push(id);
+      }
+      const excessCount = prevCount - keepCount;
+      for (let i = 0; i < excessCount; i++) {
+        framesToReturn.push(id);
+      }
+    }
     if (framesToReturn.length > 0) {
       await returnFrameStockHelper(
         framesToReturn,
@@ -13734,10 +13662,11 @@ export default function App() {
       );
     }
 
-    // 2. Pentru ramele noi care nu au fost încă scăzute, scădem 1 buc din stoc atomic
-    const activeDeductedFrameIds = prevDeductedFrameIds.filter((id) => currentTargetFrameIds.includes(id));
-    for (const targetId of currentTargetFrameIds) {
-      if (!activeDeductedFrameIds.includes(targetId)) {
+    // 2. Pentru ramele noi care nu au fost încă scăzute, scădem 1 buc din stoc atomic per unitate necesară
+    for (const [targetId, desiredCount] of targetCounts.entries()) {
+      const alreadyCount = activeDeductedFrameIds.filter((id) => id === targetId).length;
+      const toDeductCount = desiredCount - alreadyCount;
+      for (let i = 0; i < toDeductCount; i++) {
         try {
           let finalQty = 0;
           let frameBrand = "";
@@ -13803,8 +13732,13 @@ export default function App() {
       if (activeOrderIndex === null) {
         const hasData =
           currentOrder.frameCode ||
+          currentOrder.nearFrameCode ||
           currentOrder.lensRightName ||
-          currentOrder.lensLeftName;
+          currentOrder.lensLeftName ||
+          currentOrder.lensType ||
+          currentOrder.diverseName ||
+          (currentOrder.laborPrice && currentOrder.laborPrice > 0) ||
+          (currentOrder.total && currentOrder.total > 0);
         if (
           hasData &&
           !newHistory.some((o) => o.orderNumber === currentOrder.orderNumber)
@@ -21001,14 +20935,13 @@ export default function App() {
       return [docWithId, ...filtered];
     });
 
-    // 2. Cloud persistence for medicalDocuments (non-blocking, full overwrite so deleted/cleared fields are accurately saved)
-    (async () => {
-      try {
-        await setDoc(doc(db, "medicalDocuments", savedDocId), documentRecord);
-      } catch (err) {
-        console.warn("Cloud save error for medicalDocuments:", err);
-      }
-    })();
+    // 2. Cloud persistence for medicalDocuments (full overwrite so deleted/cleared fields are accurately saved)
+    try {
+      await setDoc(doc(db, "medicalDocuments", savedDocId), removeUndefined(documentRecord));
+    } catch (err) {
+      console.warn("Cloud save error for medicalDocuments:", err);
+      alert("Atenție: Documentul a fost salvat local, însă salvarea în cloud a eșuat. Verificați conexiunea!");
+    }
 
     // 3. Sync clinical CNP & birthDate changes only if actually modified compared to activeRec
     const normalizeBirthInput = (raw: string): string => {
@@ -22377,7 +22310,7 @@ export default function App() {
     e.target.value = "";
   };
 
-  if (standalonePortalBypass && (!profile || profile.role === "patient")) {
+  if (standalonePortalBypass && googleUser && (!profile || profile.role === "patient")) {
     const activePatientProfile: UserProfile = profile || {
       uid: googleUser?.uid || "patient_portal",
       displayName: googleUser?.email || "Portal Pacienți",
@@ -22574,7 +22507,7 @@ export default function App() {
                 <p
                   className={cn(
                     "text-xs leading-relaxed text-center px-4 mt-6",
-                    darkMode ? "text-slate-400" : "text-slate-550",
+                    darkMode ? "text-slate-400" : "text-slate-500",
                   )}
                 >
                   🔒 Din motive de securitate și protecție a datelor personale,
@@ -22600,8 +22533,8 @@ export default function App() {
                   className={cn(
                     "text-xs py-2 px-3 rounded-xl leading-relaxed text-left border mb-2",
                     darkMode
-                      ? "bg-slate-950/40 border-slate-850 text-slate-400"
-                      : "bg-slate-50 border-slate-150 text-slate-600",
+                      ? "bg-slate-950/40 border-slate-800 text-slate-400"
+                      : "bg-slate-50 border-slate-200 text-slate-600",
                   )}
                 >
                   💡 Această secțiune este destinată medicilor și asistenților
@@ -22646,7 +22579,7 @@ export default function App() {
             </div>
           )}
 
-          <div className="mt-6 flex flex-col items-center gap-1 bg-slate-50 border border-slate-200/60 dark:bg-slate-950/40 dark:border-slate-850/50 py-2 px-3 rounded-xl">
+          <div className="mt-6 flex flex-col items-center gap-1 bg-slate-50 border border-slate-200/60 dark:bg-slate-950/40 dark:border-slate-800/50 py-2 px-3 rounded-xl">
             <div className="flex items-center gap-1.5">
               <Shield className="w-3.5 h-3.5 text-blue-500 shrink-0" />
               <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -22725,6 +22658,93 @@ export default function App() {
   }
 
   if (!profile) {
+    if (!isAuthorizedClinicStaffEmail(googleUser?.email)) {
+      return (
+        <div
+          className={cn(
+            "min-h-screen flex flex-col items-center justify-center p-6",
+            darkMode ? "bg-[#0B1120]" : "bg-[#F8FAFC]",
+          )}
+        >
+          <div
+            className={cn(
+              "p-8 rounded-3xl shadow-2xl max-w-md w-full border text-center",
+              darkMode
+                ? "bg-[#111827] border-slate-800 shadow-black/50"
+                : "bg-[#FFFFFF] border-slate-200 shadow-slate-200",
+            )}
+          >
+            <div className="flex flex-col items-center mb-6 text-center">
+              <div className="w-16 h-16 bg-amber-500/15 border border-amber-500/30 rounded-2xl flex items-center justify-center mb-4">
+                <Shield className="w-8 h-8 text-amber-500" />
+              </div>
+              <h1
+                className={cn(
+                  "text-xl font-extrabold mb-2",
+                  darkMode ? "text-slate-100" : "text-slate-900",
+                )}
+              >
+                Acces Restricționat — Personal Clinic
+              </h1>
+              <p
+                className={cn(
+                  "text-xs px-2 leading-relaxed mb-4",
+                  darkMode ? "text-slate-300" : "text-slate-600",
+                )}
+              >
+                Secțiunea <strong>Personal Clinic</strong> este accesibilă exclusiv contului autorizat{" "}
+                <strong className="font-mono text-blue-500">{AUTHORIZED_CLINIC_STAFF_EMAIL}</strong>.
+                <br />
+                Contul curent (<strong className="font-mono">{googleUser?.email}</strong>) nu are acces la administrarea clinicii.
+              </p>
+            </div>
+
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={() => {
+                  const email = googleUser?.email || "pacient@opticenter.ro";
+                  const newProfile: UserProfile = {
+                    uid: "patient_" + email,
+                    displayName: googleUser?.displayName || email,
+                    role: "patient" as Role,
+                    color: "bg-blue-600",
+                    email: email,
+                  };
+                  try {
+                    localStorage.setItem("clinic_login_type", "patient");
+                    localStorage.setItem("clinic_last_interaction_ts", Date.now().toString());
+                  } catch {}
+                  setIsAutoClosedForInactivity(false);
+                  setProfile(newProfile);
+                  sessionStorage.setItem("clinic_user", JSON.stringify(newProfile));
+                  localStorage.setItem("clinic_user", JSON.stringify(newProfile));
+                }}
+                className="w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 px-4 rounded-xl transition-all shadow-md active:scale-[0.98] cursor-pointer text-xs"
+              >
+                <User className="w-4 h-4" />
+                <span>Continuă în Portal Pacienți</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={fullLogout}
+                className={cn(
+                  "w-full flex items-center justify-center gap-2 font-bold py-3 px-4 rounded-xl border transition-all cursor-pointer text-xs",
+                  darkMode
+                    ? "bg-slate-800/80 border-slate-700 text-slate-200 hover:bg-slate-800"
+                    : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100",
+                )}
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Deconectare / Schimbă contul Google</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     const { admins, doctors, reception, tvs } = loginUserCategorized;
 
     const renderCompactUserItem = (userData: typeof availableUsers[0]) => {
@@ -23078,7 +23098,7 @@ export default function App() {
                 <p
                   className={cn(
                     "text-[11px] leading-relaxed font-bold",
-                    darkMode ? "text-red-300" : "text-red-750"
+                    darkMode ? "text-red-300" : "text-red-700"
                   )}
                 >
                   Ai introdus parola greșită și ești blocat!
@@ -23273,7 +23293,7 @@ export default function App() {
                   setIsAutoClosedForInactivity(false);
                   window.location.reload();
                 }}
-                className="w-full py-3.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-200 border border-slate-700 font-bold text-sm transition-all cursor-pointer active:scale-98 flex items-center justify-center gap-2"
+                className="w-full py-3.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-sm transition-all cursor-pointer active:scale-98 flex items-center justify-center gap-2"
               >
                 <RefreshCw className="w-4 h-4" />
                 Reconectare / Deschide din nou
@@ -23475,7 +23495,7 @@ export default function App() {
                   className={cn(
                     "flex-1 py-4 px-5 rounded-2xl font-black text-sm uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] border",
                     darkMode
-                      ? "bg-slate-800 hover:bg-slate-750 text-slate-300 border-slate-700"
+                      ? "bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700"
                       : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300"
                   )}
                 >
@@ -23601,7 +23621,7 @@ export default function App() {
                           "pl-8.5 pr-14 py-1.5 border rounded-lg text-xs outline-none transition-all duration-300 w-56 lg:w-72 xl:w-80 focus:w-88 shadow-sm font-semibold",
                           darkMode
                             ? "bg-slate-800 border-slate-700 text-slate-100 placeholder-slate-400 focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-                            : "bg-white border-slate-200 text-slate-900 placeholder-slate-450 focus:border-blue-500 focus:ring-1 focus:ring-blue-500",
+                            : "bg-white border-slate-200 text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:ring-1 focus:ring-blue-500",
                         )}
                       />
                       <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
@@ -24793,7 +24813,7 @@ export default function App() {
                     "inset-x-4 top-[15%] mx-auto md:inset-x-auto md:top-full md:mt-2 md:right-0 md:translate-x-0 md:mx-0",
                     darkMode
                       ? "bg-slate-950 border-slate-800 text-slate-100 shadow-slate-950/80"
-                      : "bg-white border-slate-200 text-slate-850 shadow-slate-200/50"
+                      : "bg-white border-slate-200 text-slate-800 shadow-slate-200/50"
                   )}
                   style={{ width: "380px", maxWidth: "calc(100vw - 2rem)" }}
                 >
@@ -24959,14 +24979,14 @@ export default function App() {
                                   : saturdayDocRole === "doctor2" // Zorila Cristina -> purple/mov
                                   ? (darkMode
                                     ? "bg-purple-950/70 text-purple-300 border border-purple-800 hover:bg-purple-900/50"
-                                    : "bg-purple-100 text-purple-850 border border-purple-200 hover:bg-purple-200")
+                                    : "bg-purple-100 text-purple-800 border border-purple-200 hover:bg-purple-200")
                                   : (darkMode // unallocated Saturday -> gray
-                                    ? "bg-slate-950 text-slate-500 hover:bg-slate-900 hover:text-slate-350"
+                                    ? "bg-slate-950 text-slate-500 hover:bg-slate-900 hover:text-slate-300"
                                     : "bg-slate-50/90 text-slate-400 hover:bg-slate-100/85 hover:text-slate-600")
                                 )
                                 : dayOfWeek === 0 // Sunday -> gray
                                 ? (darkMode
-                                  ? "bg-slate-950 text-slate-500 hover:bg-slate-900 hover:text-slate-350"
+                                  ? "bg-slate-950 text-slate-500 hover:bg-slate-900 hover:text-slate-300"
                                   : "bg-slate-50/90 text-slate-400 hover:bg-slate-100/85 hover:text-slate-600")
                                 : (darkMode // regular weekdays (Luni-Vineri) -> gray (gri)
                                   ? "bg-slate-900/50 text-slate-300 hover:bg-slate-800 hover:text-slate-100"
@@ -24976,12 +24996,12 @@ export default function App() {
                           >
                             <span>{format(day, "d")}</span>
                             {holidayName && (
-                              <span className="absolute bottom-0.5 text-red-650 dark:text-red-400 font-black text-[9px]">
+                              <span className="absolute bottom-0.5 text-red-600 dark:text-red-400 font-black text-[9px]">
                                 ★
                               </span>
                             )}
                             {saturdayDocInitials && (
-                              <span className="absolute top-0.5 right-1 text-red-650 dark:text-red-400 font-black text-[9px]">
+                              <span className="absolute top-0.5 right-1 text-red-600 dark:text-red-400 font-black text-[9px]">
                                 {saturdayDocInitials}
                               </span>
                             )}
@@ -26375,7 +26395,7 @@ export default function App() {
                                       "p-1.5 rounded-lg transition-all border",
                                       darkMode
                                         ? "bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700 hover:text-blue-400"
-                                        : "bg-slate-50 hover:bg-slate-100 text-slate-650 border-slate-200 hover:text-blue-600",
+                                        : "bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200 hover:text-blue-600",
                                     )}
                                     title="Editează programarea"
                                   >
@@ -26764,7 +26784,7 @@ export default function App() {
                             className={cn(
                               "mt-3 p-3.5 rounded-xl border space-y-2.5 animate-fade-in",
                               darkMode
-                                ? "bg-slate-900/60 border-slate-850"
+                                ? "bg-slate-900/60 border-slate-800"
                                 : "bg-amber-50/20 border-amber-200/50"
                             )}
                           >
@@ -26834,7 +26854,7 @@ export default function App() {
                                           </span>
                                         </div>
                                         {item.diagnostic && (
-                                          <div className="text-[10px] text-slate-450 line-clamp-1">
+                                          <div className="text-[10px] text-slate-400 line-clamp-1">
                                             <span className="font-extrabold text-red-400">Diag:</span> {item.diagnostic}
                                           </div>
                                         )}
@@ -26850,7 +26870,7 @@ export default function App() {
                                         className={cn(
                                           "flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all border self-start sm:self-auto shrink-0 cursor-pointer shadow-xs",
                                           darkMode
-                                            ? "bg-indigo-600 hover:bg-indigo-550 border-indigo-550 text-white shadow-indigo-950/20"
+                                            ? "bg-indigo-600 hover:bg-indigo-500 border-indigo-500 text-white shadow-indigo-950/20"
                                             : "bg-indigo-100 hover:bg-indigo-200 border-indigo-200 text-indigo-700"
                                         )}
                                         title="Deschide Fișa de la această dată"
@@ -27409,7 +27429,7 @@ export default function App() {
                   className={cn(
                     "w-full py-3 px-4 rounded-2xl border text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer",
                     darkMode
-                      ? "bg-slate-800 hover:bg-slate-750 border-slate-700 text-slate-200"
+                      ? "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
                       : "bg-white hover:bg-slate-50 border-slate-300 text-slate-700 shadow-xs"
                   )}
                 >
@@ -27779,7 +27799,7 @@ export default function App() {
             {/* Elegant Floating Red Close Button outside the modal box, fixed in the viewport */}
             <button
                onClick={closeBookingModal}
-               className="fixed top-4 right-4 md:top-8 md:right-8 z-[60] p-3 rounded-full shadow-[0_8px_30px_rgb(239,68,68,0.4)] transition-all hover:scale-115 active:scale-95 bg-red-650 hover:bg-red-700 text-white border border-red-500"
+               className="fixed top-4 right-4 md:top-8 md:right-8 z-[60] p-3 rounded-full shadow-[0_8px_30px_rgb(239,68,68,0.4)] transition-all hover:scale-115 active:scale-95 bg-red-600 hover:bg-red-700 text-white border border-red-500"
                title="Închide fereastra (Mereu vizibil)"
              >
                <X className="w-6.5 h-6.5" />
@@ -28165,7 +28185,7 @@ export default function App() {
                         bookingConsultType === "consult"
                           ? "bg-blue-600 border-blue-700 text-white shadow-blue-500/25 ring-2 ring-blue-500/30 font-black"
                           : darkMode
-                            ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-750"
+                            ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
                             : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
                       )}
                     >
@@ -28184,7 +28204,7 @@ export default function App() {
                         bookingConsultType === "control"
                           ? "bg-amber-500 border-amber-600 text-white shadow-amber-500/25 ring-2 ring-amber-500/30 font-black"
                           : darkMode
-                            ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-750"
+                            ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
                             : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
                       )}
                     >
@@ -28203,7 +28223,7 @@ export default function App() {
                         bookingConsultType === "gratis"
                           ? "bg-emerald-600 border-emerald-700 text-white shadow-emerald-500/25 ring-2 ring-emerald-500/30 font-black"
                           : darkMode
-                            ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-750"
+                            ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
                             : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
                       )}
                     >
@@ -30255,7 +30275,7 @@ export default function App() {
                         className={cn(
                           "text-xs px-3 py-1.5 font-bold focus:outline-none focus:ring-1 focus:ring-blue-500 rounded-lg",
                           darkMode
-                            ? "bg-slate-850 border-slate-700 text-slate-200"
+                            ? "bg-slate-800 border-slate-700 text-slate-200"
                             : "bg-white border-slate-300 text-slate-800 shadow-sm",
                         )}
                       />
@@ -30291,7 +30311,7 @@ export default function App() {
                         .
                       </p>
                     ) : (
-                      <div className="max-h-64 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-250 dark:divide-slate-800/80">
+                      <div className="max-h-64 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200 dark:divide-slate-800/80">
                         {filteredLogs.map((log) => {
                           const isEmailBanned = bannedEmails.some(
                             (b) =>
@@ -30301,7 +30321,7 @@ export default function App() {
                           return (
                             <div
                               key={log.id}
-                              className="p-6 md:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6 hover:bg-slate-100/30 dark:hover:bg-slate-800/20 transition-all border-b last:border-0 border-slate-150 dark:border-slate-800/60"
+                              className="p-6 md:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6 hover:bg-slate-100/30 dark:hover:bg-slate-800/20 transition-all border-b last:border-0 border-slate-200 dark:border-slate-800/60"
                             >
                               <div className="flex items-center gap-4">
                                 <span
@@ -30390,7 +30410,7 @@ export default function App() {
                     )}
 
                     {/* Blocked/Banned Gmail Emails List Section */}
-                    <div className="mt-6 border-t border-slate-205 dark:border-slate-800/80 pt-5">
+                    <div className="mt-6 border-t border-slate-200 dark:border-slate-800/80 pt-5">
                       <div className="flex items-center justify-between mb-3">
                         <h4
                           className={cn(
@@ -31363,7 +31383,7 @@ export default function App() {
 
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-200 dark:border-slate-800">
                             {/* Rubrica 1: Ștergere Comenzi Ochelari */}
-                            <div className="p-4 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-850 flex flex-col justify-between space-y-4">
+                            <div className="p-4 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col justify-between space-y-4">
                               <div>
                                 <h4 className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-widest mb-1.5 flex items-center gap-1.5">
                                   <Glasses className="w-4 h-4 text-rose-500" />
@@ -31436,7 +31456,7 @@ export default function App() {
                             </div>
 
                             {/* Rubrica 2: Ștergere Pacienți */}
-                            <div className="p-4 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-850 flex flex-col justify-between space-y-4">
+                            <div className="p-4 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col justify-between space-y-4">
                               <div>
                                 <h4 className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-widest mb-1.5 flex items-center gap-1.5">
                                   <Users className="w-4 h-4 text-rose-500" />
@@ -31524,7 +31544,7 @@ export default function App() {
                   className={cn(
                     "p-6 rounded-2xl border transition-all mt-6",
                     darkMode
-                      ? "bg-slate-850 border-slate-700 bg-emerald-950/10 border-emerald-900/40"
+                      ? "bg-slate-800 border-slate-700 bg-emerald-950/10 border-emerald-900/40"
                       : "bg-emerald-50/50 border-emerald-100 shadow-sm",
                   )}
                 >
@@ -31573,7 +31593,7 @@ export default function App() {
                         transition={{ duration: 0.15 }}
                         className="overflow-hidden mt-4 pt-4 border-t border-emerald-100/30 dark:border-emerald-900/10"
                       >
-                        <p className="text-xs text-slate-550 mb-4 font-semibold leading-relaxed">
+                        <p className="text-xs text-slate-500 mb-4 font-semibold leading-relaxed">
                           Adăugați rubrici noi, introduceți medicamente,
                           activați sau dezactivați anumite medicamente pentru a
                           le ascunde/afișa din selectorii rapizi de sub rubrica
@@ -31657,7 +31677,7 @@ export default function App() {
                                                   ? "bg-emerald-950/50 border-emerald-500 text-emerald-300 shadow-sm"
                                                   : "bg-emerald-100/85 border-emerald-300 text-emerald-800 shadow-sm"
                                                 : darkMode
-                                                  ? "bg-slate-950/40 border-slate-850 text-slate-300 hover:bg-slate-800/30"
+                                                  ? "bg-slate-950/40 border-slate-800 text-slate-300 hover:bg-slate-800/30"
                                                   : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-white",
                                           )}
                                         >
@@ -31878,7 +31898,7 @@ export default function App() {
                                           "p-2.5 rounded-xl border flex flex-col gap-2.5 transition-all",
                                           editingMedIndex === mIdx
                                             ? darkMode
-                                              ? "bg-slate-905 border-emerald-500/50 text-slate-100"
+                                              ? "bg-slate-900 border-emerald-500/50 text-slate-100"
                                               : "bg-emerald-50/20 border-emerald-500/50 text-slate-900 shadow-md"
                                             : med.active === false
                                               ? "opacity-55 bg-slate-100/30 dark:bg-slate-950/20 border-slate-300/40 sm:flex-row items-start justify-between"
@@ -31889,7 +31909,7 @@ export default function App() {
                                       >
                                         {editingMedIndex === mIdx ? (
                                           <div className="w-full space-y-2.5">
-                                            <div className="flex items-center justify-between border-b border-slate-200/50 dark:border-slate-855 pb-1.5">
+                                            <div className="flex items-center justify-between border-b border-slate-200/50 dark:border-slate-800 pb-1.5">
                                               <span className="text-[10px] uppercase font-black tracking-widest text-emerald-500">
                                                 Editează Medicament
                                               </span>
@@ -31937,7 +31957,7 @@ export default function App() {
                                                 )}
                                               />
                                             </div>
-                                            <div className="flex justify-end gap-2 pt-1 border-t border-slate-200/50 dark:border-slate-855">
+                                            <div className="flex justify-end gap-2 pt-1 border-t border-slate-200/50 dark:border-slate-800">
                                               <button
                                                 onClick={
                                                   handleCancelEditMedication
@@ -31969,17 +31989,17 @@ export default function App() {
                                                   {med.name}
                                                 </span>
                                                 {med.active === false ? (
-                                                  <span className="text-[9px] tracking-wider uppercase font-black bg-slate-500/10 text-slate-450 dark:text-slate-400 px-1.5 py-0.5 rounded">
+                                                  <span className="text-[9px] tracking-wider uppercase font-black bg-slate-500/10 text-slate-400 dark:text-slate-400 px-1.5 py-0.5 rounded">
                                                     Status: Inactiv
                                                   </span>
                                                 ) : (
-                                                  <span className="text-[9px] tracking-wider uppercase font-black bg-emerald-500/10 text-emerald-600 dark:text-emerald-450 px-1.5 py-0.5 rounded">
+                                                  <span className="text-[9px] tracking-wider uppercase font-black bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-1.5 py-0.5 rounded">
                                                     Status: Activ
                                                   </span>
                                                 )}
                                               </div>
                                               <p
-                                                className="text-[10px] text-slate-450 dark:text-slate-400 mt-1 truncate leading-tight"
+                                                className="text-[10px] text-slate-400 dark:text-slate-400 mt-1 truncate leading-tight"
                                                 title={med.full}
                                               >
                                                 {med.full}
@@ -32050,8 +32070,8 @@ export default function App() {
                                                 className={cn(
                                                   "px-2 py-1 rounded text-[8px] font-black uppercase tracking-wider transition-colors shrink-0",
                                                   med.active === false
-                                                    ? "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-405"
-                                                    : "bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-405",
+                                                    ? "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400"
+                                                    : "bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400",
                                                 )}
                                                 title={
                                                   med.active === false
@@ -32075,7 +32095,7 @@ export default function App() {
                                                 className="p-1 hover:bg-rose-500/10 text-slate-400 hover:text-rose-500 rounded transition-colors"
                                                 title="Șterge"
                                               >
-                                                <Trash2 className="w-3.5 h-3.5 text-rose-550" />
+                                                <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                                               </button>
                                             </div>
                                           </>
@@ -32091,7 +32111,7 @@ export default function App() {
                                 <h5 className="text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
                                   Nicio rubrică selectată
                                 </h5>
-                                <p className="text-[11px] text-slate-450 max-w-xs">
+                                <p className="text-[11px] text-slate-400 max-w-xs">
                                   Selectați o rubrică din lista din stânga
                                   pentru a-i gestiona medicamentele sau a adăuga
                                   altele noi.
@@ -32130,7 +32150,7 @@ export default function App() {
                   className={cn(
                     "p-6 rounded-2xl border transition-all mt-6",
                     darkMode
-                      ? "bg-slate-850 border-slate-700 bg-blue-950/10 border-blue-900/40"
+                      ? "bg-slate-800 border-slate-700 bg-blue-950/10 border-blue-900/40"
                       : "bg-blue-50/30 border-blue-100 shadow-sm",
                   )}
                 >
@@ -32179,7 +32199,7 @@ export default function App() {
                         transition={{ duration: 0.15 }}
                         className="overflow-hidden mt-4 pt-4 border-t border-blue-100/30 dark:border-blue-900/10"
                       >
-                        <p className="text-xs text-slate-550 mb-4 font-semibold leading-relaxed">
+                        <p className="text-xs text-slate-500 mb-4 font-semibold leading-relaxed">
                           Personalizați lista de protocoale pentru diagnostice
                           frecvente. Adăugați protocoale noi, definiți pașii și
                           tratamentele asociate și ordonați-le pentru a fi
@@ -32241,7 +32261,7 @@ export default function App() {
                                           "p-2 rounded-xl flex items-center justify-between cursor-pointer transition-all border text-xs font-bold group",
                                           gestiuneSelectedProtocol === protoName
                                             ? "bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400 shadow-sm"
-                                            : "border-slate-100 dark:border-slate-855 text-slate-700 dark:text-slate-300 hover:bg-slate-500/5",
+                                            : "border-slate-100 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-500/5",
                                         )}
                                       >
                                         <span className="truncate flex-1 pr-2">
@@ -32266,7 +32286,7 @@ export default function App() {
                                             className="p-1 hover:bg-red-500/10 hover:text-red-500 text-slate-400 transition-colors rounded-lg"
                                             title="Șterge protocolul complet"
                                           >
-                                            <Trash2 className="w-3.5 h-3.5 text-rose-550" />
+                                            <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                                           </button>
                                         </div>
                                       </div>
@@ -32403,7 +32423,7 @@ export default function App() {
                                             className="p-1 hover:bg-rose-500/10 text-slate-400 hover:text-rose-500 rounded transition-colors"
                                             title="Șterge rând"
                                           >
-                                            <Trash2 className="w-3.5 h-3.5 text-rose-550" />
+                                            <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                                           </button>
                                         </div>
                                       </div>
@@ -32417,7 +32437,7 @@ export default function App() {
                                 <h5 className="text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
                                   Niciun protocol selectat
                                 </h5>
-                                <p className="text-[11px] text-slate-450 max-w-xs">
+                                <p className="text-[11px] text-slate-400 max-w-xs">
                                   Selectați un protocol din lista din stânga
                                   pentru a-i gestiona tratamentele sau a adăuga
                                   altele noi.
@@ -32455,7 +32475,7 @@ export default function App() {
                   className={cn(
                     "p-6 rounded-2xl border transition-all mt-6",
                     darkMode
-                      ? "bg-slate-850 border-slate-700 bg-emerald-950/10 border-emerald-900/40"
+                      ? "bg-slate-800 border-slate-700 bg-emerald-950/10 border-emerald-900/40"
                       : "bg-emerald-50/10 border-emerald-100 shadow-sm",
                   )}
                 >
@@ -32632,7 +32652,7 @@ export default function App() {
                   className={cn(
                     "p-6 rounded-2xl border transition-all mt-6",
                     darkMode
-                      ? "bg-slate-850 border-slate-700 bg-purple-950/10 border-purple-900/40"
+                      ? "bg-slate-800 border-slate-700 bg-purple-950/10 border-purple-900/40"
                       : "bg-purple-50/10 border-purple-100 shadow-sm",
                   )}
                 >
@@ -32681,7 +32701,7 @@ export default function App() {
                         transition={{ duration: 0.15 }}
                         className="overflow-hidden mt-4 pt-4 border-t border-purple-100/30 dark:border-purple-900/10"
                       >
-                        <p className="text-xs text-slate-550 mb-4 font-semibold leading-relaxed">
+                        <p className="text-xs text-slate-500 mb-4 font-semibold leading-relaxed">
                           Personalizați lista de diagnostice standard care se pot selecta rapid în fișa de consultație sau în scrisorile medicale. Modificările sunt persistate în baza de date la salvarea generală.
                         </p>
 
@@ -32809,7 +32829,7 @@ export default function App() {
                   className={cn(
                     "p-6 rounded-2xl border transition-all mt-6",
                     darkMode
-                      ? "bg-slate-850 border-slate-700 bg-sky-950/10 border-sky-900/40"
+                      ? "bg-slate-800 border-slate-700 bg-sky-950/10 border-sky-900/40"
                       : "bg-sky-50/10 border-sky-100 shadow-sm",
                   )}
                 >
@@ -32858,7 +32878,7 @@ export default function App() {
                         transition={{ duration: 0.15 }}
                         className="overflow-hidden mt-4 pt-4 border-t border-sky-100/30 dark:border-sky-900/10"
                       >
-                        <p className="text-xs text-slate-550 mb-4 font-semibold leading-relaxed">
+                        <p className="text-xs text-slate-500 mb-4 font-semibold leading-relaxed">
                           Personalizați lista de recomandări standard care se pot asocia rapid în fișa de consultație. Modificările sunt salvate definitiv la salvarea setărilor generale.
                         </p>
 
@@ -32987,7 +33007,7 @@ export default function App() {
                   className={cn(
                     "p-6 rounded-2xl border transition-all mt-6",
                     darkMode
-                      ? "bg-slate-850 border-slate-700 bg-amber-950/10 border-amber-900/40"
+                      ? "bg-slate-800 border-slate-700 bg-amber-950/10 border-amber-900/40"
                       : "bg-amber-50/10 border-amber-100 shadow-sm",
                   )}
                 >
@@ -33002,7 +33022,7 @@ export default function App() {
                       <h3
                         className={cn(
                           "text-lg font-bold flex items-center gap-2 group-hover:opacity-85 transition-opacity",
-                          darkMode ? "text-amber-300" : "text-amber-850",
+                          darkMode ? "text-amber-300" : "text-amber-800",
                         )}
                       >
                         Gestiune Pol Anterior Predefinit
@@ -33165,7 +33185,7 @@ export default function App() {
                   className={cn(
                     "p-6 rounded-2xl border transition-all mt-6",
                     darkMode
-                      ? "bg-slate-850 border-slate-700 bg-teal-950/10 border-teal-900/40"
+                      ? "bg-slate-800 border-slate-700 bg-teal-950/10 border-teal-900/40"
                       : "bg-teal-50/10 border-teal-100 shadow-sm",
                   )}
                 >
@@ -33180,7 +33200,7 @@ export default function App() {
                       <h3
                         className={cn(
                           "text-lg font-bold flex items-center gap-2 group-hover:opacity-85 transition-opacity",
-                          darkMode ? "text-teal-300" : "text-teal-850",
+                          darkMode ? "text-teal-300" : "text-teal-800",
                         )}
                       >
                         Gestiune Pol Posterior Predefinit
@@ -33214,7 +33234,7 @@ export default function App() {
                         transition={{ duration: 0.15 }}
                         className="overflow-hidden mt-4 pt-4 border-t border-teal-100/30 dark:border-teal-900/10"
                       >
-                        <p className="text-xs text-slate-550 mb-4 font-semibold leading-relaxed">
+                        <p className="text-xs text-slate-500 mb-4 font-semibold leading-relaxed">
                           Personalizați lista de valori predefinite pentru Pol Posterior care apar în lista derulantă în fișele pacienților. Modificările sunt salvate definitiv la salvarea setărilor generale.
                         </p>
 
@@ -33524,7 +33544,7 @@ export default function App() {
                     <Activity className="w-5 h-5 text-rose-500" />
                     Jurnal Monitorizare Activitate (Audit Clinică)
                   </h4>
-                  <p className="text-xs text-slate-550 dark:text-slate-400 font-semibold leading-relaxed">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 font-semibold leading-relaxed">
                     Sunt înregistrate în timp real acțiunile critice realizate de personal (modificări fișe, ștergeri comenzi, semnări de consimțământ GDPR).
                   </p>
                 </div>
@@ -33535,7 +33555,7 @@ export default function App() {
                       <span className="block text-[10px] uppercase font-black tracking-wider text-slate-400">Total Înregistrări</span>
                       <span className="text-lg font-black font-mono text-blue-500">{activityLogs.length}</span>
                     </div>
-                    <div className="border-r border-slate-250 dark:border-slate-800"></div>
+                    <div className="border-r border-slate-200 dark:border-slate-800"></div>
                     <div className="text-center px-3">
                       <span className="block text-[10px] uppercase font-black tracking-wider text-slate-400">Filtrare Curente</span>
                       <span className="text-lg font-black font-mono text-emerald-500">{auditFilteredLogs.length}</span>
@@ -33572,9 +33592,9 @@ export default function App() {
                     value={auditSearch}
                     onChange={(e) => setAuditSearch(e.target.value)}
                     className={cn(
-                      "w-full pl-10 pr-4 py-2.5 text-xs font-bold rounded-xl border outline-none focus:ring-2 focus:ring-blue-505 transition-all",
+                      "w-full pl-10 pr-4 py-2.5 text-xs font-bold rounded-xl border outline-none focus:ring-2 focus:ring-blue-500 transition-all",
                       darkMode
-                        ? "bg-slate-850 border-slate-700 text-slate-100 placeholder-slate-550"
+                        ? "bg-slate-800 border-slate-700 text-slate-100 placeholder-slate-500"
                         : "bg-white border-slate-200 text-slate-900 placeholder-slate-400 shadow-sm"
                     )}
                   />
@@ -33594,9 +33614,9 @@ export default function App() {
                     value={auditActionFilter}
                     onChange={(e) => setAuditActionFilter(e.target.value)}
                     className={cn(
-                      "w-full px-4 py-2.5 text-xs font-bold rounded-xl border outline-none focus:ring-2 focus:ring-blue-505 transition-all cursor-pointer",
+                      "w-full px-4 py-2.5 text-xs font-bold rounded-xl border outline-none focus:ring-2 focus:ring-blue-500 transition-all cursor-pointer",
                       darkMode
-                        ? "bg-slate-850 border-slate-700 text-slate-100"
+                        ? "bg-slate-800 border-slate-700 text-slate-100"
                         : "bg-white border-slate-200 text-slate-900 shadow-sm"
                     )}
                   >
@@ -33619,8 +33639,8 @@ export default function App() {
                         className={cn(
                           "border-b uppercase font-black text-[9px] tracking-widest",
                           darkMode
-                            ? "bg-slate-850 text-slate-400 border-slate-800"
-                            : "bg-slate-50 text-slate-550 border-slate-200"
+                            ? "bg-slate-800 text-slate-400 border-slate-800"
+                            : "bg-slate-50 text-slate-500 border-slate-200"
                         )}
                       >
                         <th className="p-4 w-[160px]">Dată & Oră</th>
@@ -33629,10 +33649,10 @@ export default function App() {
                         <th className="p-4">Detalii Modificare</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-150 dark:divide-slate-800">
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                       {auditFilteredLogs.length === 0 ? (
                         <tr>
-                          <td colSpan={4} className="p-8 text-center text-slate-450 italic font-semibold">
+                          <td colSpan={4} className="p-8 text-center text-slate-400 italic font-semibold">
                             Nu s-au găsit înregistrări care să corespundă criteriilor de filtrare selectate.
                           </td>
                         </tr>
@@ -33673,8 +33693,8 @@ export default function App() {
                               className={cn(
                                 "transition-colors",
                                 darkMode
-                                  ? "hover:bg-slate-900/40 text-slate-350"
-                                  : "hover:bg-slate-50 text-slate-750"
+                                  ? "hover:bg-slate-900/40 text-slate-300"
+                                  : "hover:bg-slate-50 text-slate-700"
                               )}
                             >
                               <td className="p-4 font-mono text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap font-semibold">
@@ -33688,7 +33708,7 @@ export default function App() {
                                   {log.action}
                                 </span>
                               </td>
-                              <td className="p-4 text-xs font-semibold leading-relaxed text-slate-850 dark:text-slate-200">
+                              <td className="p-4 text-xs font-semibold leading-relaxed text-slate-800 dark:text-slate-200">
                                 {log.details}
                               </td>
                             </tr>
@@ -33701,10 +33721,10 @@ export default function App() {
 
                 {/* Pagination control "Show More" */}
                 {auditFilteredLogs.length > auditLimit && (
-                  <div className="p-4 border-t border-slate-150 dark:border-slate-800 text-center bg-slate-500/5">
+                  <div className="p-4 border-t border-slate-200 dark:border-slate-800 text-center bg-slate-500/5">
                     <button
                       onClick={() => setAuditLimit((prev) => prev + 35)}
-                      className="px-5 py-2 hover:scale-[1.02] active:scale-[0.98] outline-none text-xs text-blue-500 font-extrabold transition-all uppercase tracking-wider hover:text-blue-600 bg-white dark:bg-slate-900 border border-slate-250 dark:border-slate-800 rounded-xl shadow-sm cursor-pointer"
+                      className="px-5 py-2 hover:scale-[1.02] active:scale-[0.98] outline-none text-xs text-blue-500 font-extrabold transition-all uppercase tracking-wider hover:text-blue-600 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm cursor-pointer"
                     >
                       Arată mai multe înregistrări (+35)
                     </button>
@@ -34315,10 +34335,7 @@ export default function App() {
                             (u) => u.id === "admin" || u.role === "admin",
                           );
                           let adminHash = localAdmin?.passHash;
-                          let adminPlain =
-                            localAdmin?.pass?.trim() ||
-                            USERS_DATA.admin?.pass ||
-                            "Popescu123";
+                          let adminPlain = localAdmin?.pass?.trim() || undefined;
                           try {
                             const adminSnap = await getDoc(doc(db, "users", "admin"));
                             if (adminSnap.exists()) {
@@ -34333,6 +34350,7 @@ export default function App() {
                           } catch {}
                           const isPassOk =
                             p !== "" &&
+                            Boolean(adminHash || adminPlain) &&
                             (await verifyPassword(p, adminHash, adminPlain));
                           if (isPassOk) {
                             setIsBackupUnlocked(true);
@@ -34362,10 +34380,7 @@ export default function App() {
                           (u) => u.id === "admin" || u.role === "admin",
                         );
                         let adminHash = localAdmin?.passHash;
-                        let adminPlain =
-                          localAdmin?.pass?.trim() ||
-                          USERS_DATA.admin?.pass ||
-                          "Popescu123";
+                        let adminPlain = localAdmin?.pass?.trim() || undefined;
                         try {
                           const adminSnap = await getDoc(doc(db, "users", "admin"));
                           if (adminSnap.exists()) {
@@ -34380,6 +34395,7 @@ export default function App() {
                         } catch {}
                         const isPassOk =
                           p !== "" &&
+                          Boolean(adminHash || adminPlain) &&
                           (await verifyPassword(p, adminHash, adminPlain));
                         if (isPassOk) {
                           setIsBackupUnlocked(true);

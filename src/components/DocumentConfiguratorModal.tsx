@@ -3497,7 +3497,7 @@ const DocumentConfiguratorModal = React.memo(function DocumentConfiguratorModal(
                           </p>
     
                           <div className="border border-slate-200 dark:border-slate-700 rounded-2xl overflow-hidden text-xs shadow-sm">
-                            <div className="grid grid-cols-3 bg-slate-150 dark:bg-slate-800/80 p-3 font-black uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700 items-center">
+                            <div className="grid grid-cols-3 bg-slate-100 dark:bg-slate-800/80 p-3 font-black uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700 items-center">
                               <div className="text-slate-500 dark:text-slate-400 pl-1">Examinare / Rubrică</div>
                               <div className="flex items-center justify-center gap-1.5 py-1 px-2.5 rounded-lg bg-cyan-100/65 dark:bg-cyan-950/45 text-cyan-700 dark:text-cyan-300 border border-cyan-200/60 dark:border-cyan-900/40 font-black">
                                 <span className="w-2 h-2 rounded-full bg-cyan-500 animate-pulse"></span>

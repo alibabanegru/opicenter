@@ -536,11 +536,11 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
             if (!updatedOrder) updatedOrder = updatedMainGlasses;
           }
 
-          await updateDoc(docRef, {
+          await updateDoc(docRef, removeUndefined({
             orderHistory: history,
             ...(isMainOrder ? { glassesOrder: updatedMainGlasses } : {}),
             updatedAt: nowIso,
-          });
+          }));
 
           setMedicalRecords((prev) =>
             prev.map((r) =>
@@ -1991,7 +1991,7 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
                                 className={cn(
                                   "p-4 rounded-2xl border flex flex-col items-center justify-center text-center cursor-pointer hover:border-amber-500 group",
                                   darkMode
-                                    ? "bg-slate-800 border-slate-700 hover:bg-slate-750"
+                                    ? "bg-slate-800 border-slate-700 hover:bg-slate-700"
                                     : "bg-white border-slate-200 shadow-sm hover:bg-amber-50/40",
                                 )}
                                 title="Click pentru a filtra direct comenzile cu rest de plată"
@@ -2420,7 +2420,7 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
                                             : isStatsDueToday
                                               ? "animate-pulse-soft-orange border-amber-300 dark:border-amber-600/80"
                                               : darkMode
-                                              ? (oIdx % 2 === 1 ? "bg-slate-850/80 border-slate-700/80" : "bg-slate-800 border-slate-700")
+                                              ? (oIdx % 2 === 1 ? "bg-slate-800/80 border-slate-700/80" : "bg-slate-800 border-slate-700")
                                               : (oIdx % 2 === 1 ? "bg-slate-50/90 border-slate-200/80 shadow-xs" : "bg-white border-slate-100 shadow-sm"),
                                         )}
                                       >
@@ -3114,7 +3114,7 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
 
                                         if (modified) {
                                           updatePayload.updatedAt = new Date().toISOString();
-                                          await updateDoc(docRef, updatePayload);
+                                          await updateDoc(docRef, removeUndefined(updatePayload));
                                           setMedicalRecords((prev) =>
                                             prev.map((r) =>
                                               r.id === order.patientId

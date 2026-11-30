@@ -159,98 +159,31 @@ export const capitalizeWords = (str: string) => {
 // Unified helper for Romanian characters and other PDF-safe normalization
 
 
+export const AUTHORIZED_CLINIC_STAFF_EMAIL = "alibabamosu@gmail.com";
+
+export const isAuthorizedClinicStaffEmail = (
+  googleEmail: string | null | undefined,
+): boolean => {
+  if (!googleEmail) return false;
+  return googleEmail.toLowerCase().trim() === AUTHORIZED_CLINIC_STAFF_EMAIL;
+};
+
 export const checkEmailPermissionForAccount = (
-  user: any,
+  _user: any,
   googleEmail: string | null | undefined,
 ): { allowed: boolean; message?: string } => {
-  const role: string = user?.role || "";
-  const id: string = user?.id || "";
-  const name: string = user?.name || "";
-
-  // TV display and Reception staff can log in directly with account password
-  if (role === "tv" || id === "tv" || role === "frontdesk" || id === "receptie") {
-    return { allowed: true };
-  }
-
   if (!googleEmail) {
     return {
       allowed: false,
-      message: "Trebuie să fiți în prealabil conectat cu un cont Google.",
+      message: "Trebuie să fiți în prealabil conectat cu contul Google autorizat.",
     };
   }
-  const email = googleEmail.toLowerCase().trim();
 
-  // alibabamosu@gmail.com has total access to everything
-  if (email === "alibabamosu@gmail.com") {
-    return { allowed: true };
-  }
-
-  if (role === "admin" || id === "admin") {
-    const allowedAdmins = [
-      "optinoemaster@yahoo.com",
-      "optinoemaster@gmail.com",
-      "negreanuovidiu@gmail.com",
-      "lil_liviaa@yahoo.com",
-      "electrioad@gmail.com",
-      "alibabamosu@gmail.com",
-      "puliverzilamuje@gmail.com",
-      "spiderboy011985@gmail.com",
-    ];
-    if (!allowedAdmins.includes(email)) {
-      return {
-        allowed: false,
-        message: `Adresa de email (${googleEmail}) cu care v-ați conectat nu are acces la acest cont.`,
-      };
-    }
-  }
-
-  if (
-    role === "doctor1" ||
-    id === "turcanu" ||
-    name.toLowerCase().includes("turcanu")
-  ) {
-    const allowedTurcanu = [
-      "irina.turcanu.dr@gmail.com",
-      "alibabamosu@gmail.com",
-    ];
-    if (!allowedTurcanu.includes(email)) {
-      return {
-        allowed: false,
-        message: `Adresa de email (${googleEmail}) cu care v-ați conectat nu are acces la acest cont.`,
-      };
-    }
-  }
-
-  if (
-    role === "doctor2" ||
-    id === "zorila" ||
-    name.toLowerCase().includes("zorila")
-  ) {
-    const allowedZorila = [
-      "cristina_zorila@yahoo.com",
-      "alibabamosu@gmail.com",
-    ];
-    if (!allowedZorila.includes(email)) {
-      return {
-        allowed: false,
-        message: `Adresa de email (${googleEmail}) cu care v-ați conectat nu are acces la acest cont.`,
-      };
-    }
-  }
-
-  if (
-    role === "doctor3" ||
-    id === "ilie" ||
-    name.toLowerCase().includes("larisa") ||
-    name.toLowerCase().includes("ilie")
-  ) {
-    const allowedIlie = ["laryssa1907@yahoo.com", "alibabamosu@gmail.com"];
-    if (!allowedIlie.includes(email)) {
-      return {
-        allowed: false,
-        message: `Adresa de email (${googleEmail}) cu care v-ați conectat nu are acces la acest cont.`,
-      };
-    }
+  if (!isAuthorizedClinicStaffEmail(googleEmail)) {
+    return {
+      allowed: false,
+      message: `Acces refuzat: doar contul ${AUTHORIZED_CLINIC_STAFF_EMAIL} are acces la secțiunea Personal Clinic (adresa ${googleEmail} are acces doar în Portalul Pacienți).`,
+    };
   }
 
   return { allowed: true };
@@ -1849,13 +1782,13 @@ export const BOYS_RISK: Record<string, string> = {
   p2: "Risc de miopie 2%, fără risc de miopie forte",
 };
 
-export const USERS_DATA: Record<string, { name: string; role: Role; pass: string }> = {
-  admin: { name: "Administrator Sistem", role: "admin", pass: "Popescu123" },
-  turcanu: { name: "Dr. Turcanu Irina", role: "doctor1", pass: "123" },
-  zorila: { name: "Dr. Zorila Cristina", role: "doctor2", pass: "Zorila123" },
-  ilie: { name: "Dr. Ilie Larisa", role: "doctor3", pass: "Larisa123" },
-  receptie: { name: "Personal Recepție", role: "frontdesk", pass: "123" },
-  tv: { name: "TV", role: "tv", pass: "123" },
+export const USERS_DATA: Record<string, { name: string; role: Role; pass?: string }> = {
+  admin: { name: "Administrator Sistem", role: "admin" },
+  turcanu: { name: "Dr. Turcanu Irina", role: "doctor1" },
+  zorila: { name: "Dr. Zorila Cristina", role: "doctor2" },
+  ilie: { name: "Dr. Ilie Larisa", role: "doctor3" },
+  receptie: { name: "Personal Recepție", role: "frontdesk" },
+  tv: { name: "TV", role: "tv" },
 };
 
 export const getDoctorDisplayName = (docRole: string) => {

@@ -448,7 +448,7 @@ const MyopiaChart: React.FC<MyopiaChartProps> = ({
               </div>
             </div>
 
-            <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-col gap-1 border-t border-slate-100 dark:border-slate-850/60 pt-2">
+            <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-col gap-1 border-t border-slate-100 dark:border-slate-800/60 pt-2">
               <div className="flex justify-between">
                 <span>Data măsurată:</span>
                 <span className="font-extrabold text-slate-800 dark:text-slate-200">

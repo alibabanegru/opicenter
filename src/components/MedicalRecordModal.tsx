@@ -1694,7 +1694,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                     className={cn(
                       "px-2.5 py-2 rounded-xl text-[10px] font-bold border flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap self-stretch",
                       darkMode
-                        ? "bg-slate-800 hover:bg-slate-750 border-slate-700 text-slate-300"
+                        ? "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300"
                         : "bg-white hover:bg-slate-50 border-slate-200 text-slate-700 shadow-xs"
                     )}
                     title="Verifică și recuperează ciorne de consult salvate pe acest calculator"
@@ -1709,7 +1709,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                     className={cn(
                       "p-2 rounded-xl transition-colors border self-stretch flex items-center justify-center min-w-[36px] cursor-pointer",
                       darkMode
-                        ? "bg-slate-800 hover:bg-slate-750 border-slate-700 text-slate-400 hover:text-slate-200"
+                        ? "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-400 hover:text-slate-200"
                         : "bg-white hover:bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-700 shadow-sm",
                     )}
                     title="Închide fișa"
@@ -5520,7 +5520,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                   currentMedicalRecord.intermediate_enabled
                                     ? "bg-purple-600 hover:bg-purple-700 text-white shadow-purple-900/20"
                                     : darkMode
-                                      ? "bg-slate-700 hover:bg-slate-650 text-slate-200"
+                                      ? "bg-slate-700 hover:bg-slate-600 text-slate-200"
                                       : "bg-white hover:bg-slate-100 text-slate-800 border border-slate-300"
                                 )}
                               >
@@ -8433,7 +8433,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                               "text-[10px] font-bold border rounded-lg p-1 outline-none transition-all",
                               darkMode
                                 ? "bg-slate-800 border-slate-700 text-purple-400"
-                                : "bg-purple-50 border-purple-200 text-purple-750 font-black",
+                                : "bg-purple-50 border-purple-200 text-purple-700 font-black",
                             )}
                           >
                             <option value="">Alege diagnostic rapid...</option>
@@ -9837,7 +9837,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                               "w-full text-left px-4 py-3 rounded-xl font-bold text-xs flex items-center gap-2 border transition-all",
                               darkMode
                                 ? "bg-amber-950/40 border-amber-900/50 text-amber-400 hover:bg-amber-950/60"
-                                : "bg-amber-50 border-amber-100 text-amber-750 hover:bg-amber-100",
+                                : "bg-amber-50 border-amber-100 text-amber-700 hover:bg-amber-100",
                             )}
                           >
                             <FileText className="w-4 h-4 text-amber-500" />

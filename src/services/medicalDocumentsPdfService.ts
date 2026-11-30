@@ -470,11 +470,19 @@ export const generateReferatPdf = (
     doc.line(14, y + 1, 70, y + 1);
     y += lineSpacing;
     doc.setFont("helvetica", "normal");
-    const history = cleanStr(documentForm.history) || "";
-    const splitHistory = doc.splitTextToSize(history, pageWidth - 28);
-    checkY(splitHistory.length * 5);
-    doc.text(splitHistory, 14, y);
-    y += Math.max(splitHistory.length * 5, 8);
+    const historyRaw = String(documentForm.history || "").trim();
+    const splitHistory = historyRaw ? doc.splitTextToSize(cleanStr(historyRaw), pageWidth - 32) : [];
+    const historyLines = historyRaw ? doc.splitTextToSize(historyRaw, pageWidth - 32) : [];
+    if (historyLines.length > 0) {
+      for (const line of historyLines) {
+        checkY(6);
+        drawPdfTextWithDiacritics(doc, line, 14, y);
+        y += 5;
+      }
+      y = Math.max(y, 5);
+    } else if (splitHistory.length === 0) {
+      y += 8;
+    }
 
     checkY(20);
     doc.setFont("helvetica", "bold");
@@ -482,12 +490,15 @@ export const generateReferatPdf = (
     doc.line(14, y + 1, 58, y + 1);
     y += lineSpacing;
     doc.setFont("helvetica", "normal");
-    const onsetVal = cleanStr(documentForm.onsetAndEvolution || "");
+    const onsetVal = String(documentForm.onsetAndEvolution || "").trim();
     if (onsetVal) {
-      const splitOnset = doc.splitTextToSize(onsetVal, pageWidth - 28);
-      checkY(splitOnset.length * 5);
-      doc.text(splitOnset, 14, y);
-      y += Math.max(splitOnset.length * 5, 8);
+      const splitOnset = doc.splitTextToSize(onsetVal, pageWidth - 32);
+      for (const line of splitOnset) {
+        checkY(6);
+        drawPdfTextWithDiacritics(doc, line, 14, y);
+        y += 5;
+      }
+      if (splitOnset.length === 1) y += 3;
     } else {
       checkY(lineSpacing * 5);
       doc.text(
@@ -529,12 +540,15 @@ export const generateReferatPdf = (
     doc.line(14, y + 1, 62, y + 1);
     y += lineSpacing;
     doc.setFont("helvetica", "normal");
-    const hospVal = cleanStr(documentForm.recentHospitalizations || "");
+    const hospVal = String(documentForm.recentHospitalizations || "").trim();
     if (hospVal) {
-      const splitHosp = doc.splitTextToSize(hospVal, pageWidth - 28);
-      checkY(splitHosp.length * 5);
-      doc.text(splitHosp, 14, y);
-      y += Math.max(splitHosp.length * 5, 8);
+      const splitHosp = doc.splitTextToSize(hospVal, pageWidth - 32);
+      for (const line of splitHosp) {
+        checkY(6);
+        drawPdfTextWithDiacritics(doc, line, 14, y);
+        y += 5;
+      }
+      if (splitHosp.length === 1) y += 3;
     } else {
       checkY(lineSpacing * 3);
       doc.text(
@@ -564,11 +578,18 @@ export const generateReferatPdf = (
     doc.line(14, y + 1, 45, y + 1);
     y += lineSpacing;
     doc.setFont("helvetica", "normal");
-    const diagText = cleanStr(documentForm.diagnostic) || "";
-    const splitDiag = doc.splitTextToSize(diagText, pageWidth - 28);
-    checkY(splitDiag.length * 5);
-    doc.text(splitDiag, 14, y);
-    y += Math.max(splitDiag.length * 5, 10);
+    const diagText = String(documentForm.diagnostic || "").trim();
+    if (diagText) {
+      const splitDiag = doc.splitTextToSize(diagText, pageWidth - 32);
+      for (const line of splitDiag) {
+        checkY(6);
+        drawPdfTextWithDiacritics(doc, line, 14, y);
+        y += 5;
+      }
+      if (splitDiag.length <= 1) y += 5;
+    } else {
+      y += 10;
+    }
 
     checkY(25);
     y += 10;

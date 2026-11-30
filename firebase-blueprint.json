@@ -29,7 +29,16 @@
         "status": { "type": "string", "enum": ["scheduled", "cancelled", "completed", "pending_validation"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "isControl": { "type": "boolean" },
-        "isConsultComplet": { "type": "boolean" }
+        "isConsultComplet": { "type": "boolean" },
+        "patientEmail": { "type": "string" },
+        "patientCnp": { "type": "string" },
+        "patientBirthDate": { "type": "string" },
+        "patientSex": { "type": "string" },
+        "isOnline": { "type": "boolean" },
+        "gdprSigned": { "type": "boolean" },
+        "gdprSignature": { "type": "string" },
+        "gdprSignedAt": { "type": "string", "format": "date-time" },
+        "bookedByUid": { "type": "string" }
       },
       "required": ["patientName", "patientAge", "patientPhone", "doctorId", "startTime", "endTime"]
     },
@@ -268,6 +277,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["patientName", "reason", "addedBy", "createdAt", "updatedAt"]
+    },
+    "ClinicSettings": {
+      "title": "ClinicSettings",
+      "description": "Clinic branding, UI settings, and dynamic configuration options",
+      "type": "object",
+      "properties": {
+        "logoUrl": { "type": "string" },
+        "secondaryLogoUrl": { "type": "string" }
+      }
+    },
+    "ClinicConfig": {
+      "title": "ClinicConfig",
+      "description": "Internal counters, migration flags, and fallback branding",
+      "type": "object",
+      "properties": {
+        "lastNumber": { "type": "number" },
+        "logoUrl": { "type": "string" },
+        "secondaryLogoUrl": { "type": "string" }
+      }
     }
   },
   "firestore": {
@@ -322,6 +350,14 @@
     "/non_grata_patients/{entryId}": {
       "schema": "NonGrataPatient",
       "description": "Registry of Persoane Non Grata visible to clinic staff only"
+    },
+    "/settings/{settingId}": {
+      "schema": "ClinicSettings",
+      "description": "Clinic settings, branding, and lock state"
+    },
+    "/clinic_config/{configId}": {
+      "schema": "ClinicConfig",
+      "description": "Internal document counters, migration state, and branding fallback"
     }
   }
 }

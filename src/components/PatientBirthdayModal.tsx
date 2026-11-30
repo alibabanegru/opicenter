@@ -18,7 +18,7 @@ export interface PatientBirthdayModalProps {
   darkMode: boolean;
   getAllPatients: () => any[];
   sentBirthdayPatients: string[];
-  markBirthdayAsSent: (patientId: string) => void;
+  markBirthdayAsSent: (patientId: string, forceSent?: boolean) => void;
   sendBirthdayWhatsAppMessage: (phone: string, message: string) => void;
   generatePatientBirthdayMessage: (name: string, birthDate?: string) => string;
   getBirthdayStatus: (birthDateStr: string | undefined | null) => BirthdayStatus | null;
@@ -360,7 +360,7 @@ export const PatientBirthdayModal: React.FC<PatientBirthdayModalProps> = ({
                                   selectedPatient.birthDate,
                                 );
                             sendBirthdayWhatsAppMessage(selectedPatient.phone, msgToSend);
-                            markBirthdayAsSent(selectedPatient.id);
+                            markBirthdayAsSent(selectedPatient.id, true);
                           }
                         }}
                         disabled={!selectedPatient.phone}

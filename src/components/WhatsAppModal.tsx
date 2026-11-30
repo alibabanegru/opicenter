@@ -170,7 +170,7 @@ export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
                     templateType === "next_appointment"
                       ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
                       : darkMode
-                        ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-750"
+                        ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
                         : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
                   )}
                 >
@@ -184,7 +184,7 @@ export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
                     templateType === "simple_reminder"
                       ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
                       : darkMode
-                        ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-750"
+                        ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
                         : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
                   )}
                 >
@@ -198,7 +198,7 @@ export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
                     templateType === "custom"
                       ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
                       : darkMode
-                        ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-750"
+                        ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
                         : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
                   )}
                 >
@@ -247,7 +247,7 @@ export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
             </div>
 
             {/* Diacritics compatibility toggle */}
-            <div className="mb-5 flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-750">
+            <div className="mb-5 flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
               <label className="flex items-center gap-2 cursor-pointer select-none">
                 <input
                   type="checkbox"

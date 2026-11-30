@@ -126,7 +126,7 @@ export const MedicalRegistryModal: React.FC<MedicalRegistryModalProps> = ({
             </div>
 
             {/* Table rendering */}
-            <div className="overflow-x-auto overflow-y-auto flex-1 rounded-2xl border border-slate-150 dark:border-slate-800">
+            <div className="overflow-x-auto overflow-y-auto flex-1 rounded-2xl border border-slate-200 dark:border-slate-800">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr
@@ -146,7 +146,7 @@ export const MedicalRegistryModal: React.FC<MedicalRegistryModalProps> = ({
                     <th className="p-4 text-right">Acțiuni</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-150 dark:divide-slate-800">
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                   {(() => {
                     const filteredDocs = filteredRegistryDocs;
 

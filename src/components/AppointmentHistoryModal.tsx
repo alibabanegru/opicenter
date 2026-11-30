@@ -491,7 +491,7 @@ export const AppointmentHistoryModal: React.FC<
                             className={cn(
                               "border-b transition-colors group",
                               idx % 2 === 1
-                                ? (darkMode ? "bg-slate-850/40" : "bg-slate-50/75")
+                                ? (darkMode ? "bg-slate-800/40" : "bg-slate-50/75")
                                 : "",
                               darkMode
                                 ? "border-slate-800/50 hover:bg-slate-800/40"

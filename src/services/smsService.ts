@@ -140,16 +140,20 @@ export const SMS_PRESET_TEMPLATES = [
   },
 ];
 
+import { auth } from "../firebase";
+
 /**
  * Verifică starea telefonului/gateway-ului conectat
  */
 export async function checkSmsGateStatus(): Promise<SmsGateStatusResponse> {
   try {
+    const idToken = await auth.currentUser?.getIdToken().catch(() => "");
     const res = await fetch("/api/sms-status", {
       method: "GET",
       headers: {
         "Content-Type": "application/json",
         "X-Clinic-App": "1",
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
       },
     });
     const data = await res.json().catch(() => null);
@@ -175,11 +179,13 @@ export async function checkSmsGateStatus(): Promise<SmsGateStatusResponse> {
  */
 export async function sendSmsViaGateway(params: SendSmsParams): Promise<SendSmsResponse> {
   try {
+    const idToken = await auth.currentUser?.getIdToken().catch(() => "");
     const res = await fetch("/api/send-sms", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Clinic-App": "1",
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
       },
       body: JSON.stringify(params),
     });
