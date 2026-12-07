@@ -142,6 +142,7 @@ import {
   deleteDoc,
   getDocs,
   getDocFromServer,
+  getDocsFromServer,
   writeBatch,
   deleteField,
   orderBy,
@@ -4948,17 +4949,35 @@ export default function App() {
   const [newUserPass, setNewUserPass] = useState("");
   const [showUserPass, setShowUserPass] = useState(false);
 
+  const isLegacyPhantomReceptionUser = (u: any): boolean => {
+    if (!u) return false;
+    const uid = String(u.id || "").trim().toLowerCase();
+    const normalizedName = String(u.name || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim()
+      .toLowerCase();
+    const role = String(u.role || "").trim().toLowerCase();
+    if (role === "admin" || role.startsWith("doctor") || role === "tv") return false;
+    return (
+      uid === "receptie" ||
+      normalizedName === "personal receptie" ||
+      normalizedName === "receptie"
+    );
+  };
+
+  const cleanedLegacyReceptionIdsRef = useRef<Set<string>>(new Set());
+
   const deduplicateUsers = (rawUsers: any[]) => {
     const canonicalOrder: Record<string, number> = {
       admin: 1,
       turcanu: 2,
       zorila: 3,
       ilie: 4,
-      receptie: 5,
       tv: 6,
     };
 
-    const sorted = [...rawUsers].sort((a, b) => {
+    const sorted = [...rawUsers].filter((u) => !isLegacyPhantomReceptionUser(u)).sort((a, b) => {
       const rankA = canonicalOrder[a.id] ?? 100;
       const rankB = canonicalOrder[b.id] ?? 100;
       if (rankA !== rankB) return rankA - rankB;
@@ -4966,6 +4985,10 @@ export default function App() {
       const orderA = a.order ?? 999;
       const orderB = b.order ?? 999;
       if (orderA !== orderB) return orderA - orderB;
+
+      const hasCredA = Boolean(a.passHash || (typeof a.pass === "string" && a.pass.trim() !== "")) ? 0 : 1;
+      const hasCredB = Boolean(b.passHash || (typeof b.pass === "string" && b.pass.trim() !== "")) ? 0 : 1;
+      if (hasCredA !== hasCredB) return hasCredA - hasCredB;
 
       return (a.id || "").localeCompare(b.id || "");
     });
@@ -5008,23 +5031,34 @@ export default function App() {
     return result;
   };
 
+  const [usersLoadedFromDb, setUsersLoadedFromDb] = useState<boolean>(false);
+
   const [availableUsers, setAvailableUsers] = useState<
     { id: string; name: string; role: Role; pass?: string; passHash?: string; avatar?: string; email?: string; googleEmail?: string; phone?: string; patientPhone?: string; order?: number; }[]
   >(() => {
     try {
-      const cached = sessionStorage.getItem("clinic_cached_users");
+      const cached =
+        sessionStorage.getItem("clinic_cached_users") ||
+        localStorage.getItem("clinic_cached_users_v1");
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return deduplicateUsers(parsed.map(({ pass: _plainPass, ...rest }: any) => rest));
+          const sanitized = parsed
+            .filter((u: any) => !isLegacyPhantomReceptionUser(u))
+            .map(({ pass: _plainPass, ...rest }: any) => rest);
+          if (sanitized.length > 0) {
+            return deduplicateUsers(sanitized);
+          }
         }
       }
     } catch {}
-    return Object.entries(USERS_DATA).map(([id, u]) => ({
-      id,
-      name: u.name,
-      role: u.role,
-    }));
+    return [
+      {
+        id: "admin",
+        name: USERS_DATA.admin?.name || "Administrator Sistem",
+        role: "admin" as Role,
+      },
+    ];
   });
 
   const updateUsersStateAndCache = useCallback(
@@ -5044,7 +5078,9 @@ export default function App() {
         });
         try {
           const cacheSafe = cleanNext.map(({ pass: _plainPass, ...rest }) => rest);
-          sessionStorage.setItem("clinic_cached_users", JSON.stringify(cacheSafe));
+          const serialized = JSON.stringify(cacheSafe);
+          sessionStorage.setItem("clinic_cached_users", serialized);
+          localStorage.setItem("clinic_cached_users_v1", serialized);
         } catch {}
         return cleanNext;
       });
@@ -5055,14 +5091,28 @@ export default function App() {
   const refreshUsersFromFirestore = useCallback(async () => {
     if (!auth.currentUser || !isAuthorizedClinicStaffEmail(auth.currentUser.email)) return null;
     try {
-      const snap = await getDocs(collection(db, "users")).catch(() => null);
-      if (snap && !snap.empty) {
+      let snap = await getDocsFromServer(collection(db, "users")).catch(() => null);
+      if (!snap) {
+        snap = await getDocs(collection(db, "users")).catch(() => null);
+      }
+      if (snap) {
         const dbUsers = snap.docs.map((d) => ({
           id: d.id,
           ...d.data(),
         })) as any[];
         const cleanUsers = deduplicateUsers(dbUsers);
-        updateUsersStateAndCache(cleanUsers);
+        if (cleanUsers.length > 0) {
+          updateUsersStateAndCache(cleanUsers);
+        } else {
+          updateUsersStateAndCache([
+            {
+              id: "admin",
+              name: USERS_DATA.admin?.name || "Administrator Sistem",
+              role: "admin" as Role,
+            },
+          ]);
+        }
+        setUsersLoadedFromDb(true);
         return cleanUsers;
       }
     } catch (error) {
@@ -7052,7 +7102,6 @@ export default function App() {
         const canonicalIds: Record<string, string> = {
           admin: "admin",
           tv: "tv",
-          frontdesk: "receptie",
           doctor1: "turcanu",
           doctor2: "zorila",
           doctor3: "ilie",
@@ -7069,13 +7118,9 @@ export default function App() {
           const name = (u.name || "").trim().toLowerCase();
           const role = u.role;
           const isDuplicateTv = role === "tv" || name === "tv" || u.id.startsWith("tv_");
-          const isDuplicateReceptie =
-            (role === "frontdesk" && (name.includes("personal recepție") || name === "receptie")) ||
-            u.id.startsWith("receptie_") ||
-            u.id.startsWith("personal_recepție");
           const isDuplicateAdmin = (role === "admin" && name.includes("administrator")) || u.id.startsWith("admin_");
           const isDuplicateTurcanu = name.includes("turcanu") || name.includes("trucanu");
-          if (isDuplicateTv || isDuplicateReceptie || isDuplicateAdmin || isDuplicateTurcanu) {
+          if (isDuplicateTv || isDuplicateAdmin || isDuplicateTurcanu) {
             toDelete.push(u.id);
           }
         });
@@ -8818,6 +8863,56 @@ export default function App() {
     seedAndCleanupUsers();
   }, [refreshUsersFromFirestore, googleUser?.uid]);
 
+  // Sincronizare în timp real pentru lista oficială de utilizatori din Firestore (inclusiv pe ecranul de logare)
+  useEffect(() => {
+    const activeEmail = googleUser?.email || auth.currentUser?.email;
+    if ((!googleUser && !auth.currentUser) || !isAuthorizedClinicStaffEmail(activeEmail)) {
+      return;
+    }
+
+    refreshUsersFromFirestore();
+
+    const unsubUsers = onSnapshot(
+      collection(db, "users"),
+      (snapshot) => {
+        const dbUsers = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...d.data(),
+        })) as any[];
+        dbUsers.forEach((u) => {
+          if (
+            u?.id &&
+            isLegacyPhantomReceptionUser(u) &&
+            !cleanedLegacyReceptionIdsRef.current.has(u.id)
+          ) {
+            cleanedLegacyReceptionIdsRef.current.add(u.id);
+            deleteDoc(doc(db, "users", u.id)).catch(() => {});
+          }
+        });
+        const cleanUsers = deduplicateUsers(dbUsers);
+        if (cleanUsers.length > 0) {
+          updateUsersStateAndCache(cleanUsers);
+        } else {
+          updateUsersStateAndCache([
+            {
+              id: "admin",
+              name: USERS_DATA.admin?.name || "Administrator Sistem",
+              role: "admin" as Role,
+            },
+          ]);
+        }
+        setUsersLoadedFromDb(true);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, "users");
+      },
+    );
+
+    return () => {
+      unsubUsers();
+    };
+  }, [googleUser?.uid, googleUser?.email, refreshUsersFromFirestore, updateUsersStateAndCache]);
+
   // Sincronizare în timp real (real-time push synchronization) a datelor din Firebase
   useEffect(() => {
     // 1. Users loader
@@ -10046,7 +10141,6 @@ export default function App() {
       setRecaptchaVerifying(false);
       let user = availableUsers.find((u) => u.id === selectedLoginUser);
       if (!user) {
-        // Fallback for Administrator or other known clinic roles if not yet in availableUsers state
         const adminFromList = loginUserCategorized.admins.find((a) => a.id === selectedLoginUser);
         if (
           adminFromList ||
@@ -10057,12 +10151,6 @@ export default function App() {
             id: "admin",
             name: USERS_DATA.admin?.name || "Administrator",
             role: "admin" as Role,
-          };
-        } else if (selectedLoginUser && USERS_DATA[selectedLoginUser]) {
-          user = {
-            id: selectedLoginUser,
-            name: USERS_DATA[selectedLoginUser].name,
-            role: USERS_DATA[selectedLoginUser].role,
           };
         }
       }
@@ -10085,13 +10173,16 @@ export default function App() {
       }
       setLoginPermissionError(null);
 
-      // Direct fetch of user document from Firestore to guarantee freshest authoritative password/hash
+      // Direct fetch of user document from Firestore server to guarantee freshest authoritative password/hash
       let freshPass: string | undefined = undefined;
       let freshPassHash: string | undefined = undefined;
       let existingUserDocData: any = null;
       let resolvedDocId = user.id;
       try {
-        const userDocSnap = await getDoc(doc(db, "users", user.id));
+        let userDocSnap = await getDocFromServer(doc(db, "users", user.id)).catch(() => null);
+        if (!userDocSnap) {
+          userDocSnap = await getDoc(doc(db, "users", user.id));
+        }
         if (userDocSnap.exists()) {
           const uData = userDocSnap.data();
           existingUserDocData = uData;
@@ -10102,7 +10193,10 @@ export default function App() {
             freshPass = uData.pass.trim();
           }
         } else if (user.id === "admin" || user.role === "admin") {
-          const adminDocSnap = await getDoc(doc(db, "users", "admin"));
+          let adminDocSnap = await getDocFromServer(doc(db, "users", "admin")).catch(() => null);
+          if (!adminDocSnap) {
+            adminDocSnap = await getDoc(doc(db, "users", "admin"));
+          }
           if (adminDocSnap.exists()) {
             resolvedDocId = "admin";
             existingUserDocData = adminDocSnap.data();
@@ -10145,10 +10239,14 @@ export default function App() {
         );
       }
 
-      const isValidPassword =
+      let isValidPassword =
         cleanInput !== "" &&
         Boolean(storedHash || legacyPlain) &&
         (await verifyPassword(cleanInput, storedHash, legacyPlain));
+
+      if (!isValidPassword && cleanInput !== "" && freshPass && storedHash) {
+        isValidPassword = await verifyPassword(cleanInput, undefined, freshPass);
+      }
 
       if (isValidPassword) {
         // Migrare automată în fundal dacă contul folosea încă stocare plaintext sau lipsea hash-ul
@@ -23657,7 +23755,7 @@ export default function App() {
             )}
 
             {/* RECEPȚIE Section */}
-            {reception.length > 0 && (
+            {reception.length > 0 ? (
               <div className="space-y-1.5 pt-1">
                 <div className="flex items-center gap-1.5 px-1 pb-1">
                   <Users className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
@@ -23669,7 +23767,11 @@ export default function App() {
                   {reception.map(renderCompactUserItem)}
                 </div>
               </div>
-            )}
+            ) : !usersLoadedFromDb ? (
+              <div className="py-2 text-center text-[11px] font-semibold text-slate-400">
+                Se încarcă utilizatorii de recepție...
+              </div>
+            ) : null}
 
             {/* TV Display Section */}
             {tvs.length > 0 && (
@@ -29724,6 +29826,7 @@ export default function App() {
                                 type={showUserPass ? "text" : "password"}
                                 value={newUserPass}
                                 onChange={(e) => setNewUserPass(e.target.value)}
+                                autoComplete="new-password"
                                 placeholder="Parola contului"
                                 className={cn(
                                   "w-full px-4 py-2 rounded-xl border text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500 pr-10",
@@ -29899,9 +30002,11 @@ export default function App() {
                                           <label className="text-[8px] font-bold text-slate-400 uppercase">
                                             Parolă:
                                           </label>
-                                          <input
-                                            type="password"
-                                            placeholder={
+                                          <div className="relative flex items-center">
+                                            <input
+                                              type={visiblePasswords[user.id] ? "text" : "password"}
+                                              autoComplete="new-password"
+                                              placeholder={
                                               user.passHash
                                                 ? "Parolă nouă (opțional)"
                                                 : "Parolă..."
@@ -29960,12 +30065,32 @@ export default function App() {
                                               }
                                             }}
                                             className={cn(
-                                              "w-full text-xs font-black bg-transparent border-b border-rose-500 outline-none",
+                                              "w-full text-xs font-black bg-transparent border-b border-rose-500 outline-none pr-6",
                                               darkMode
                                                 ? "text-slate-100"
                                                 : "text-slate-900",
                                             )}
                                           />
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.preventDefault();
+                                              e.stopPropagation();
+                                              setVisiblePasswords((prev) => ({
+                                                ...prev,
+                                                [user.id]: !prev[user.id],
+                                              }));
+                                            }}
+                                            className="absolute right-0 text-slate-400 hover:text-blue-500 cursor-pointer"
+                                            title={visiblePasswords[user.id] ? "Ascunde parola" : "Arată parola"}
+                                          >
+                                            {visiblePasswords[user.id] ? (
+                                              <EyeOff className="w-3.5 h-3.5" />
+                                            ) : (
+                                              <Eye className="w-3.5 h-3.5" />
+                                            )}
+                                          </button>
+                                          </div>
                                         </div>
                                         <div className="flex items-end gap-1">
                                           <button
@@ -31086,6 +31211,7 @@ export default function App() {
                                         <Key className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                                         <input
                                           type={visiblePasswords[userAccount.id] ? "text" : "password"}
+                                          autoComplete="new-password"
                                           value={passwordDrafts[userAccount.id] ?? userAccount.pass ?? ""}
                                           onChange={(e) => {
                                             const val = e.target.value;
@@ -33935,7 +34061,50 @@ export default function App() {
                           return updated;
                         });
 
-                        // 3. Cloud persistence in non-blocking background task with timeout protection
+                        // 3. Persist any pending user password/name edits immediately before closing modal
+                        if (profile?.role === "admin") {
+                          const draftsSnapshot = { ...passwordDrafts };
+                          const savedStateUpdatesById: Record<string, any> = {};
+                          for (const [userId, draftPass] of Object.entries(draftsSnapshot)) {
+                            if (draftPass !== undefined) {
+                              const cleanDraftPass = draftPass.trim();
+                              const cleanEditName =
+                                editingUserId === userId && editUserName
+                                  ? editUserName.trim()
+                                  : undefined;
+                              if (!cleanDraftPass && !cleanEditName) continue;
+                              const newHash = cleanDraftPass ? await hashPassword(cleanDraftPass) : undefined;
+                              const firestoreUpdates: any = {
+                                ...(newHash ? { passHash: newHash, pass: deleteField() } : {}),
+                                ...(cleanEditName ? { name: cleanEditName } : {}),
+                              };
+                              savedStateUpdatesById[userId] = {
+                                ...(newHash ? { passHash: newHash } : {}),
+                                ...(cleanEditName ? { name: cleanEditName } : {}),
+                              };
+                              await setDoc(doc(db, "users", userId), firestoreUpdates, { merge: true }).catch((err) =>
+                                console.error("Error saving password draft:", err)
+                              );
+                            }
+                          }
+                          if (Object.keys(savedStateUpdatesById).length > 0) {
+                            updateUsersStateAndCache((prev) =>
+                              prev.map((u) => {
+                                const upd = savedStateUpdatesById[u.id];
+                                if (!upd) return u;
+                                if (upd.passHash) {
+                                  const { pass: _plain, ...rest } = u;
+                                  return { ...rest, ...upd };
+                                }
+                                return { ...u, ...upd };
+                              }),
+                            );
+                            setPasswordDrafts({});
+                            setEditingUserId(null);
+                          }
+                        }
+
+                        // 4. Cloud persistence in non-blocking background task with timeout protection
                         const bgSync = async () => {
                           try {
                             if (profile?.role === "admin") {
@@ -33947,47 +34116,6 @@ export default function App() {
                               saveAnteriorSegmentOptions(anteriorSegmentOptionsDraft, true).catch(() => {});
                               savePosteriorSegmentOptions(posteriorSegmentOptionsDraft, true).catch(() => {});
                               saveRoleLabels(roleLabelsState, true).catch(() => {});
-
-                              // Persist any modified user passwords from passwordDrafts (hashed)
-                              const draftsSnapshot = { ...passwordDrafts };
-                              const savedStateUpdatesById: Record<string, any> = {};
-                              for (const [userId, draftPass] of Object.entries(draftsSnapshot)) {
-                                if (draftPass !== undefined) {
-                                  const cleanDraftPass = draftPass.trim();
-                                  const cleanEditName =
-                                    editingUserId === userId && editUserName
-                                      ? editUserName.trim()
-                                      : undefined;
-                                  if (!cleanDraftPass && !cleanEditName) continue;
-                                  const newHash = cleanDraftPass ? await hashPassword(cleanDraftPass) : undefined;
-                                  const firestoreUpdates: any = {
-                                    ...(newHash ? { passHash: newHash, pass: deleteField() } : {}),
-                                    ...(cleanEditName ? { name: cleanEditName } : {}),
-                                  };
-                                  savedStateUpdatesById[userId] = {
-                                    ...(newHash ? { passHash: newHash } : {}),
-                                    ...(cleanEditName ? { name: cleanEditName } : {}),
-                                  };
-                                  await setDoc(doc(db, "users", userId), firestoreUpdates, { merge: true }).catch((err) =>
-                                    console.error("Error auto-saving password draft:", err)
-                                  );
-                                }
-                              }
-                              if (Object.keys(savedStateUpdatesById).length > 0) {
-                                updateUsersStateAndCache((prev) =>
-                                  prev.map((u) => {
-                                    const upd = savedStateUpdatesById[u.id];
-                                    if (!upd) return u;
-                                    if (upd.passHash) {
-                                      const { pass: _plain, ...rest } = u;
-                                      return { ...rest, ...upd };
-                                    }
-                                    return { ...u, ...upd };
-                                  }),
-                                );
-                                setPasswordDrafts({});
-                                setEditingUserId(null);
-                              }
                             }
 
                             for (const tempCfg of configsToSave) {
