@@ -93,6 +93,7 @@
         "dp": { "type": "string" },
         "treatment": { "type": "string" },
         "diagnostic": { "type": "string" },
+        "allergiesAndConditions": { "type": "string" },
         "symptoms": { "type": "string" },
         "history": { "type": "string" },
         "medications": { "type": "string" },

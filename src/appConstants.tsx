@@ -656,6 +656,7 @@ export interface MedicalRecord {
   treatment: string;
   diagnostic?: string;
   recomandari?: string;
+  allergiesAndConditions?: string;
   symptoms?: string;
   history?: string;
   onsetAndEvolution?: string;

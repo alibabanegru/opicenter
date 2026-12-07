@@ -1240,6 +1240,87 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
       });
   }, [medicalRecords, statsYear, statsMonth, ordersSellerFilter]);
 
+  const revenueMiniSummary = useMemo(() => {
+    const now = new Date();
+    const todayKey = format(now, "yyyy-MM-dd");
+    const currentMonthKey = format(now, "yyyy-MM");
+
+    const getDayKey = (rawDate?: string) => {
+      if (!rawDate) return "";
+      const parsed = safeParseDate(rawDate);
+      return parsed ? format(parsed, "yyyy-MM-dd") : "";
+    };
+    const getMonthKey = (rawDate?: string) => {
+      if (!rawDate) return "";
+      const parsed = safeParseDate(rawDate);
+      return parsed ? format(parsed, "yyyy-MM") : "";
+    };
+
+    const seenOrderNumbers = new Set<string>();
+    const activeOrders: any[] = [];
+    (medicalRecords || []).forEach((record) => {
+      const history = record.orderHistory || [];
+      const current = record.glassesOrder ? [record.glassesOrder] : [];
+      const combined = [...history];
+      current.forEach((c) => {
+        if (!combined.some((h) => h.orderNumber === c.orderNumber)) {
+          combined.push(c);
+        }
+      });
+      combined.forEach((o) => {
+        if (o.isDeleted) return;
+        if (o.orderNumber) {
+          if (seenOrderNumbers.has(o.orderNumber)) return;
+          seenOrderNumbers.add(o.orderNumber);
+        }
+        if (ordersSellerFilter !== "all" && o.sellerId !== ordersSellerFilter) return;
+        activeOrders.push(o);
+      });
+    });
+
+    let collectedToday = 0;
+    let collectedThisMonth = 0;
+    let totalRemaining = 0;
+
+    activeOrders.forEach((o) => {
+      const total = Number(o.total || 0);
+      const adv = Number(o.advance || 0);
+      const restAmt = o.balanceCollectedAmount !== undefined ? Number(o.balanceCollectedAmount) : null;
+      const cDay = getDayKey(o.createdAt);
+      const bDay = getDayKey(o.balanceCollectedAt);
+      const cMonth = getMonthKey(o.createdAt);
+      const bMonth = getMonthKey(o.balanceCollectedAt);
+
+      totalRemaining += Math.max(0, total - adv);
+
+      if (bDay) {
+        const initialAdvance = restAmt !== null ? Math.max(0, adv - restAmt) : (cDay === bDay ? adv : 0);
+        const collectedBalance = restAmt !== null ? restAmt : adv;
+        if (cDay === todayKey) collectedToday += initialAdvance;
+        if (bDay === todayKey) collectedToday += collectedBalance;
+      } else if (cDay === todayKey) {
+        collectedToday += adv;
+      }
+
+      if (bMonth) {
+        const initialAdvance = restAmt !== null ? Math.max(0, adv - restAmt) : (cMonth === bMonth ? adv : 0);
+        const collectedBalance = restAmt !== null ? restAmt : adv;
+        if (cMonth === currentMonthKey) collectedThisMonth += initialAdvance;
+        if (bMonth === currentMonthKey) collectedThisMonth += collectedBalance;
+      } else if (cMonth === currentMonthKey) {
+        collectedThisMonth += adv;
+      }
+    });
+
+    return {
+      collectedToday,
+      collectedThisMonth,
+      totalRemaining,
+      todayLabel: format(now, "dd.MM.yyyy"),
+      monthLabel: format(now, "MMMM yyyy", { locale: ro }),
+    };
+  }, [medicalRecords, ordersSellerFilter]);
+
   if (!isOpen) return null;
 
   return (
@@ -1582,6 +1663,70 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
                 <div className="space-y-3">
                   {ordersTab === "stats" ? (
                     <div className="space-y-6">
+                      {/* Mini-sumar încasări azi / luna curentă / total rest de încasat */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div
+                          className={cn(
+                            "p-4 rounded-2xl border flex flex-col justify-between gap-1",
+                            darkMode
+                              ? "bg-emerald-950/20 border-emerald-800/50"
+                              : "bg-emerald-50/70 border-emerald-200/80 shadow-xs",
+                          )}
+                        >
+                          <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                            Încasat azi ({revenueMiniSummary.todayLabel})
+                          </span>
+                          <span className="text-2xl font-black text-emerald-600 dark:text-emerald-400 leading-tight">
+                            {revenueMiniSummary.collectedToday.toLocaleString("ro-RO", {
+                              minimumFractionDigits: 0,
+                              maximumFractionDigits: 2,
+                            })}{" "}
+                            <span className="text-xs font-sans">RON</span>
+                          </span>
+                        </div>
+                        <div
+                          className={cn(
+                            "p-4 rounded-2xl border flex flex-col justify-between gap-1",
+                            darkMode
+                              ? "bg-blue-950/20 border-blue-800/50"
+                              : "bg-blue-50/70 border-blue-200/80 shadow-xs",
+                          )}
+                        >
+                          <span className="text-[10px] font-black uppercase tracking-wider text-blue-700 dark:text-blue-400">
+                            Încasat luna curentă ({revenueMiniSummary.monthLabel})
+                          </span>
+                          <span className="text-2xl font-black text-blue-600 dark:text-blue-400 leading-tight">
+                            {revenueMiniSummary.collectedThisMonth.toLocaleString("ro-RO", {
+                              minimumFractionDigits: 0,
+                              maximumFractionDigits: 2,
+                            })}{" "}
+                            <span className="text-xs font-sans">RON</span>
+                          </span>
+                          <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                            avansuri + diferențe încasate
+                          </span>
+                        </div>
+                        <div
+                          className={cn(
+                            "p-4 rounded-2xl border flex flex-col justify-between gap-1",
+                            darkMode
+                              ? "bg-amber-950/20 border-amber-800/50"
+                              : "bg-amber-50/70 border-amber-200/80 shadow-xs",
+                          )}
+                        >
+                          <span className="text-[10px] font-black uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                            Total rest de încasat
+                          </span>
+                          <span className="text-2xl font-black text-rose-600 dark:text-rose-400 leading-tight">
+                            {revenueMiniSummary.totalRemaining.toLocaleString("ro-RO", {
+                              minimumFractionDigits: 0,
+                              maximumFractionDigits: 2,
+                            })}{" "}
+                            <span className="text-xs font-sans">RON</span>
+                          </span>
+                        </div>
+                      </div>
+
                       <div className="flex gap-4 p-4 rounded-2xl bg-blue-50 dark:bg-blue-900/20 border border-blue-100 dark:border-blue-800">
                         <div className="flex-1 space-y-1.5">
                           <label className="text-[10px] font-black uppercase text-blue-600 dark:text-blue-400">

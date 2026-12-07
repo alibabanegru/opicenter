@@ -194,6 +194,7 @@ import {
   normalizeForPDF,
   cleanStr,
   cleanStrExceptTAndS,
+  drawPdfTextWithDiacritics,
   escapeCsvField,
   getImageFormatForPdf,
   checkEmailPermissionForAccount,
@@ -1046,6 +1047,152 @@ const hasFinalDioptersOrContactLenses = (r: any, targetDate?: Date): boolean => 
     (Array.isArray(r.orderHistory) && r.orderHistory.length > 0)
   ) {
     return true;
+  }
+
+  return false;
+};
+
+const hasMedicalRecordEnteredData = (rec: any): boolean => {
+  if (!rec) return false;
+  const hasTxt = (v: any): boolean =>
+    typeof v === "string"
+      ? v.trim() !== ""
+      : typeof v === "number"
+        ? !isNaN(v)
+        : false;
+
+  const hasEye = (eye: any): boolean => {
+    if (!eye || typeof eye !== "object") return false;
+    return [
+      eye.sph,
+      eye.cyl,
+      eye.axis,
+      eye.add,
+      eye.pd,
+      eye.prism,
+      eye.base,
+      eye.va_without,
+      eye.va_with,
+      eye.near_sph,
+      eye.near_cyl,
+      eye.near_axis,
+      eye.near_va_with,
+      eye.intermediate_sph,
+      eye.intermediate_cyl,
+      eye.intermediate_axis,
+      eye.intermediate_va_with,
+    ].some(hasTxt);
+  };
+
+  const hasClEye = (eye: any): boolean => {
+    if (!eye || typeof eye !== "object") return false;
+    return [
+      eye.sph,
+      eye.cyl,
+      eye.axis,
+      eye.base,
+      eye.diameter,
+      eye.add,
+      eye.va_with,
+      eye.brand,
+      eye.notes,
+    ].some(hasTxt);
+  };
+
+  if (hasEye(rec.od) || hasEye(rec.os) || hasClEye(rec.cl_od) || hasClEye(rec.cl_os)) {
+    return true;
+  }
+
+  const textFields = [
+    rec.dp,
+    rec.dp_od,
+    rec.dp_os,
+    rec.dp_aproape,
+    rec.dp_aproape_od,
+    rec.dp_aproape_os,
+    rec.intermediate_dp,
+    rec.intermediate_dp_od,
+    rec.intermediate_dp_os,
+    rec.intermediate_distance,
+    rec.specialMentions,
+    rec.treatment,
+    rec.diagnostic,
+    rec.recomandari,
+    rec.allergiesAndConditions,
+    rec.symptoms,
+    rec.history,
+    rec.onsetAndEvolution,
+    rec.recentHospitalizations,
+    rec.clinicalTreatment,
+    rec.dependencyStatus,
+    rec.mobilityStatus,
+    rec.recoveryPlan,
+    rec.recoveryPrognosis,
+    rec.medications,
+    rec.otherEyeDiseases,
+    rec.scutire,
+    rec.examinationInterpretation,
+    rec.contrastSensitivity,
+    rec.colorVision,
+    rec.binocularVision,
+    rec.worthTest,
+    rec.coverTest,
+    rec.ocularMotility,
+    rec.stereoscopicVision,
+    rec.lensType,
+    rec.lensMaterial,
+    rec.lensTreatment,
+    rec.lensHeliomat,
+    rec.iop?.od,
+    rec.iop?.os,
+    rec.correctedIop?.od,
+    rec.correctedIop?.os,
+    rec.pachymetry?.od,
+    rec.pachymetry?.os,
+    rec.axialLength?.od,
+    rec.axialLength?.os,
+    rec.keratometry?.od,
+    rec.keratometry?.os,
+    rec.keratometry?.od_k1,
+    rec.keratometry?.od_k2,
+    rec.keratometry?.os_k1,
+    rec.keratometry?.os_k2,
+    rec.anteriorSegment?.od,
+    rec.anteriorSegment?.os,
+    rec.posteriorSegment?.od,
+    rec.posteriorSegment?.os,
+  ];
+  if (textFields.some(hasTxt)) return true;
+
+  if (
+    rec.anteriorSegmentAo ||
+    rec.posteriorSegmentAo ||
+    rec.heliomat_od ||
+    rec.heliomat_os ||
+    rec.progresiv_od ||
+    rec.progresiv_os ||
+    rec.bifocal_od ||
+    rec.bifocal_os ||
+    rec.degresiv_od ||
+    rec.degresiv_os ||
+    rec.cycloplegia?.enabled ||
+    rec.nonCycloplegic?.enabled ||
+    hasEye(rec.cycloplegia?.od) ||
+    hasEye(rec.cycloplegia?.os) ||
+    hasEye(rec.nonCycloplegic?.od) ||
+    hasEye(rec.nonCycloplegic?.os) ||
+    rec.isConsultComplet ||
+    rec.isControl ||
+    rec.isGratis
+  ) {
+    return true;
+  }
+
+  if (rec.examinations && typeof rec.examinations === "object") {
+    const hasAnyExam = Object.values(rec.examinations).some(
+      (v: any) => v === true || (typeof v === "string" && v.trim() !== "")
+    );
+    if (hasAnyExam) return true;
   }
 
   return false;
@@ -3091,6 +3238,7 @@ export default function App() {
 
   const [noShowMonthFilter, setNoShowMonthFilter] = useState<string>("all");
   const [noShowSearchQuery, setNoShowSearchQuery] = useState<string>("");
+  const [markingNoShowId, setMarkingNoShowId] = useState<string | null>(null);
   const [configActiveTab, setConfigActiveTab] = useState<"settings" | "frames" | "audit" | "noshow" | "elderly" | "recall" | "backup">("settings");
   // Online / Offline state & auto-sync indicator
   const [isAppOnline, setIsAppOnline] = useState<boolean>(() => typeof navigator !== "undefined" ? navigator.onLine : true);
@@ -3903,6 +4051,10 @@ export default function App() {
             ...rec,
             ...matchedParsed.record,
             id: rec.id || matchedParsed.record.id,
+            allergiesAndConditions:
+              draftDate.getTime() >= serverDate.getTime()
+                ? (matchedParsed.record.allergiesAndConditions ?? rec.allergiesAndConditions ?? "")
+                : (rec.allergiesAndConditions ?? matchedParsed.record.allergiesAndConditions ?? ""),
           };
           const timeStr = draftDate.toLocaleTimeString("ro-RO", {
             hour: "2-digit",
@@ -11041,6 +11193,7 @@ export default function App() {
         intermediate_dp_od: isBrandNewConsultationForVisit ? "" : (targetPrescription?.intermediate_dp_od || data.intermediate_dp_od || ""),
         intermediate_dp_os: isBrandNewConsultationForVisit ? "" : (targetPrescription?.intermediate_dp_os || data.intermediate_dp_os || ""),
         diagnostic: isBrandNewConsultationForVisit ? "" : (targetPrescription?.diagnostic || data.diagnostic || latestDoc?.formValues?.diagnostic || ""),
+        allergiesAndConditions: data.allergiesAndConditions || "",
         symptoms: appSymptoms || (isBrandNewConsultationForVisit ? "" : (targetPrescription?.symptoms || data.symptoms || latestDoc?.formValues?.symptoms || "")),
         history: isBrandNewConsultationForVisit ? "" : (targetPrescription?.history || data.history || latestDoc?.formValues?.history || ""),
         onsetAndEvolution: isBrandNewConsultationForVisit ? "" : (targetPrescription?.onsetAndEvolution || data.onsetAndEvolution || latestDoc?.formValues?.onsetAndEvolution || ""),
@@ -11197,6 +11350,7 @@ export default function App() {
         treatment: latestDoc?.formValues?.treatment || "",
         diagnostic: latestDoc?.formValues?.diagnostic || "",
         recomandari: latestDoc?.formValues?.recomandari || "",
+        allergiesAndConditions: "",
         symptoms: appSymptoms || latestDoc?.formValues?.symptoms || "",
         history: latestDoc?.formValues?.history || "",
         medications: latestDoc?.formValues?.medications || "",
@@ -11380,6 +11534,7 @@ export default function App() {
             data.diagnostic ||
             latestDoc?.formValues?.diagnostic ||
             "",
+          allergiesAndConditions: data.allergiesAndConditions || "",
           symptoms:
             appSymptoms ||
             lastPrescription?.symptoms ||
@@ -11567,6 +11722,7 @@ export default function App() {
           treatment: latestDoc?.formValues?.treatment || "",
           diagnostic: latestDoc?.formValues?.diagnostic || "",
           recomandari: latestDoc?.formValues?.recomandari || "",
+          allergiesAndConditions: "",
           symptoms: appSymptoms || latestDoc?.formValues?.symptoms || "",
           history: latestDoc?.formValues?.history || "",
           medications: latestDoc?.formValues?.medications || "",
@@ -11891,62 +12047,30 @@ export default function App() {
       isConsultComplet: activeRecord.isConsultComplet,
     };
 
+    const hasEnteredAnyRecordData = hasMedicalRecordEnteredData(activeRecord);
+    const activeAppDateForSave = effectiveAppointment?.startTime
+      ? safeParseDate(effectiveAppointment.startTime)
+      : null;
+    const hasOrderForActiveVisit = !!(
+      activeAppDateForSave &&
+      ((activeRecord.glassesOrder?.createdAt &&
+        (() => {
+          const d = safeParseDate(activeRecord.glassesOrder.createdAt);
+          return d ? isSameDay(d, activeAppDateForSave) : false;
+        })()) ||
+        (Array.isArray(activeRecord.orderHistory) &&
+          activeRecord.orderHistory.some((o: any) => {
+            if (o?.isDeleted || !o?.createdAt) return false;
+            const d = safeParseDate(o.createdAt);
+            return d ? isSameDay(d, activeAppDateForSave) : false;
+          })))
+    );
+    const markAttendedFromSave = hasEnteredAnyRecordData || hasOrderForActiveVisit;
+
     if (effectivePrescriptionIndex !== null) {
       newHistory[effectivePrescriptionIndex] = currentItem;
     } else {
-      const hasData =
-        activeRecord.od.sph ||
-        activeRecord.od.cyl ||
-        activeRecord.od.add ||
-        activeRecord.od.prism ||
-        activeRecord.od.near_sph ||
-        activeRecord.od.intermediate_sph ||
-        activeRecord.os.sph ||
-        activeRecord.os.cyl ||
-        activeRecord.os.add ||
-        activeRecord.os.prism ||
-        activeRecord.os.near_sph ||
-        activeRecord.os.intermediate_sph ||
-        activeRecord.dp ||
-        activeRecord.dp_od ||
-        activeRecord.dp_os ||
-        activeRecord.dp_aproape ||
-        activeRecord.dp_aproape_od ||
-        activeRecord.dp_aproape_os ||
-        activeRecord.intermediate_dp ||
-        activeRecord.axialLength?.od ||
-        activeRecord.axialLength?.os ||
-        activeRecord.examinations ||
-        activeRecord.treatment ||
-        activeRecord.diagnostic ||
-        activeRecord.recomandari ||
-        activeRecord.symptoms ||
-        activeRecord.history ||
-        activeRecord.medications ||
-        activeRecord.lensType ||
-        activeRecord.lensMaterial ||
-        activeRecord.lensTreatment ||
-        (activeRecord as any).lensHeliomat ||
-        activeRecord.examinationInterpretation ||
-        activeRecord.anteriorSegment?.od ||
-        activeRecord.anteriorSegment?.os ||
-        activeRecord.posteriorSegment?.od ||
-        activeRecord.posteriorSegment?.os ||
-        activeRecord.keratometry?.od ||
-        activeRecord.keratometry?.os ||
-        activeRecord.contrastSensitivity ||
-        activeRecord.colorVision ||
-        activeRecord.binocularVision ||
-        activeRecord.worthTest ||
-        activeRecord.coverTest ||
-        activeRecord.ocularMotility ||
-        activeRecord.stereoscopicVision ||
-        activeRecord.otherEyeDiseases ||
-        activeRecord.isConsultComplet ||
-        activeRecord.isControl ||
-        activeRecord.isGratis;
-
-      if (hasData) {
+      if (hasEnteredAnyRecordData) {
         newHistory = [currentItem, ...newHistory];
         if (!isExternalOverride) {
           activePrescriptionIndexRef.current = 0;
@@ -12286,6 +12410,7 @@ export default function App() {
           treatment: updatedRecord.treatment,
           diagnostic: updatedRecord.diagnostic,
           recomandari: updatedRecord.recomandari,
+          allergiesAndConditions: updatedRecord.allergiesAndConditions || "",
           symptoms: updatedRecord.symptoms,
           history: updatedRecord.history,
           specialMentions: updatedRecord.specialMentions,
@@ -12475,6 +12600,10 @@ export default function App() {
               payload.isConsultComplet = isConsultCompletVal;
               payload.isControl = isControlVal;
               payload.isGratis = isGratisVal;
+              if (markAttendedFromSave) {
+                payload.forceSeen = true;
+                payload.ignoreSeen = false;
+              }
             }
 
             const cleanedPayload = removeUndefined(payload);
@@ -12512,6 +12641,7 @@ export default function App() {
                         isConsultComplet: isConsultCompletVal,
                         isControl: isControlVal,
                         isGratis: isGratisVal,
+                        ...(markAttendedFromSave ? { forceSeen: true, ignoreSeen: false } : {}),
                       }
                     : {}),
                 };
@@ -12533,6 +12663,7 @@ export default function App() {
                     isConsultComplet: isConsultCompletVal,
                     isControl: isControlVal,
                     isGratis: isGratisVal,
+                    ...(markAttendedFromSave ? { forceSeen: true, ignoreSeen: false } : {}),
                   }
                 : null,
             );
@@ -14244,10 +14375,12 @@ export default function App() {
     });
 
     const docMap = new Map<string, any[]>();
+    const docByIdMap = new Map<string, any[]>();
     medicalDocuments.forEach((d) => {
-      if (d.isDeleted || !d.date) return;
+      if (d.isDeleted || (!d.date && !d.prescriptionDate)) return;
       const nameKey = cleanStr(d.patientName);
       const phoneKey = (d.patientPhone || "").replace(/\D/g, "");
+      const patientIdKey = String(d.patientId || "").trim();
       if (nameKey) {
         if (!docMap.has(nameKey)) docMap.set(nameKey, []);
         docMap.get(nameKey)!.push(d);
@@ -14255,6 +14388,10 @@ export default function App() {
       if (phoneKey) {
         if (!docMap.has(phoneKey)) docMap.set(phoneKey, []);
         docMap.get(phoneKey)!.push(d);
+      }
+      if (patientIdKey) {
+        if (!docByIdMap.has(patientIdKey)) docByIdMap.set(patientIdKey, []);
+        docByIdMap.get(patientIdKey)!.push(d);
       }
     });
 
@@ -14273,33 +14410,6 @@ export default function App() {
 
       let matchingRecords: MedicalRecord[] = [];
       if (appName && recMap.has(appName)) matchingRecords = recMap.get(appName)!;
-
-      const patientRecordForToday = (matchingRecords.find((r) => {
-            const matchesName = appName && cleanStr(r.patientName) === appName;
-            if (!matchesName) return false;
-            const matchesPhone = !appPhone || (r.patientPhone || "").replace(/\D/g, "") === appPhone;
-            if (!matchesPhone) return false;
-
-            return (
-              (r.updatedAt && isSameDay(parseISO(r.updatedAt), appTime)) ||
-              (r.createdAt && isSameDay(parseISO(r.createdAt), appTime)) ||
-              (r.prescriptionHistory || []).some((item) =>
-                item.date ? isSameDay(parseISO(item.date), appTime) : false
-              )
-            );
-          }) || null);
-
-      let matchingDocs: any[] = [];
-      if (appName && docMap.has(appName)) matchingDocs = docMap.get(appName)!;
-
-      const hasMedicalReportToday = matchingDocs.some((d) => {
-        const docPhone = (d.patientPhone || "").replace(/\D/g, "");
-        const docName = cleanStr(d.patientName);
-        const matchesN = appName !== "" && docName !== "" && docName === appName;
-        if (!matchesN) return false;
-        if (appPhone !== "" && docPhone !== "" && docPhone !== appPhone) return false;
-        return isSameDay(parseISO(d.date), appTime);
-      });
 
       // Collect O(1) candidate set for matchingRecord & diopter flag
       const candidateSet = new Set<MedicalRecord>();
@@ -14343,6 +14453,98 @@ export default function App() {
           app.patientBirthDate
         ) ||
         null;
+
+      const recordPool = Array.from(
+        new Set([
+          ...(matchingRecord ? [matchingRecord] : []),
+          ...matchingRecords,
+          ...candidates,
+        ])
+      );
+
+      const recMatchesApp = (r: MedicalRecord): boolean => {
+        if (matchingRecord && r.id === matchingRecord.id) return true;
+        if (isMedicalRecordMatchForAppointment(r, app)) return true;
+        const matchesName = appName !== "" && cleanStr(r.patientName) === appName;
+        if (!matchesName) return false;
+        const rPhone = (r.patientPhone || "").replace(/\D/g, "");
+        return !appPhone || !rPhone || rPhone === appPhone;
+      };
+
+      const patientRecordForToday =
+        recordPool.find((r) => {
+          if (!recMatchesApp(r)) return false;
+
+          const hasOrderOnAppDay =
+            (r.glassesOrder?.createdAt &&
+              (() => {
+                const d = safeParseDate(r.glassesOrder.createdAt);
+                return d ? isSameDay(d, appTime) : false;
+              })()) ||
+            (r.orderHistory || []).some((o: any) => {
+              if (o?.isDeleted || !o?.createdAt) return false;
+              const d = safeParseDate(o.createdAt);
+              return d ? isSameDay(d, appTime) : false;
+            });
+
+          const hasHistoryOnAppDay = (r.prescriptionHistory || []).some((item) => {
+            if (!item?.date) return false;
+            const d = safeParseDate(item.date);
+            return d ? isSameDay(d, appTime) : false;
+          });
+
+          const updatedOrCreatedOnAppDay =
+            ((r.updatedAt &&
+              (() => {
+                const d = safeParseDate(r.updatedAt);
+                return d ? isSameDay(d, appTime) : false;
+              })()) ||
+              (r.createdAt &&
+                (() => {
+                  const d = safeParseDate(r.createdAt);
+                  return d ? isSameDay(d, appTime) : false;
+                })())) &&
+            hasMedicalRecordEnteredData(r);
+
+          return !!(hasOrderOnAppDay || hasHistoryOnAppDay || updatedOrCreatedOnAppDay);
+        }) || null;
+
+      const docCandidatesSet = new Set<any>();
+      if (appName && docMap.has(appName)) docMap.get(appName)!.forEach((d) => docCandidatesSet.add(d));
+      if (appPhone && docMap.has(appPhone)) docMap.get(appPhone)!.forEach((d) => docCandidatesSet.add(d));
+      if (matchingRecord?.id && docByIdMap.has(matchingRecord.id)) {
+        docByIdMap.get(matchingRecord.id)!.forEach((d) => docCandidatesSet.add(d));
+      }
+      if (targetMedId && docByIdMap.has(targetMedId)) {
+        docByIdMap.get(targetMedId)!.forEach((d) => docCandidatesSet.add(d));
+      }
+
+      const hasMedicalReportToday = Array.from(docCandidatesSet).some((d) => {
+        const docBelongs =
+          doesMedicalDocumentBelongToPatient(d, {
+            id: matchingRecord?.id || targetMedId || app.id,
+            patientName: app.patientName,
+            patientPhone: app.patientPhone,
+            patientCnp: app.patientCnp,
+            patientBirthDate: app.patientBirthDate,
+          }) ||
+          (() => {
+            const docPhone = (d.patientPhone || "").replace(/\D/g, "");
+            const docName = cleanStr(d.patientName);
+            const matchesN = appName !== "" && docName !== "" && docName === appName;
+            if (!matchesN) return false;
+            if (appPhone !== "" && docPhone !== "" && docPhone !== appPhone) return false;
+            return true;
+          })();
+        if (!docBelongs) return false;
+
+        const dDate = d.date ? safeParseDate(d.date) : null;
+        const dPrescDate = d.prescriptionDate ? safeParseDate(d.prescriptionDate) : null;
+        return !!(
+          (dDate && isSameDay(dDate, appTime)) ||
+          (dPrescDate && isSameDay(dPrescDate, appTime))
+        );
+      });
 
       const hasDioptersOrContactLenses = matchingRecord
         ? hasFinalDioptersOrContactLenses(matchingRecord)
@@ -14559,31 +14761,50 @@ export default function App() {
 
           // Căutare în fișe medicale
           const targetMedId = (app as any).medicalRecordId;
-          const matchingRec = targetMedId
-            ? medicalRecords.find((r) => r.id === targetMedId)
-            : medicalRecords.find((r) => {
-                const appName = (app.patientName || "").trim().toLowerCase();
-                const rName = (r.patientName || "").trim().toLowerCase();
-                if (!appName || !rName) return false;
-                if (!arePatientNamesMatching(appName, rName) && appName !== rName) return false;
-                const appPhone = (app.patientPhone || "").replace(/\D/g, "");
-                const rPhone = (r.patientPhone || "").replace(/\D/g, "");
-                if (appPhone && rPhone && appPhone !== rPhone) return false;
-                return true;
-              });
+          const matchingRec =
+            slotMeta?.matchingRecord ||
+            (targetMedId
+              ? medicalRecords.find((r) => r.id === targetMedId)
+              : medicalRecords.find((r) => {
+                  const appName = (app.patientName || "").trim().toLowerCase();
+                  const rName = (r.patientName || "").trim().toLowerCase();
+                  if (!appName || !rName) return false;
+                  if (!arePatientNamesMatching(appName, rName) && appName !== rName) return false;
+                  const appPhone = (app.patientPhone || "").replace(/\D/g, "");
+                  const rPhone = (r.patientPhone || "").replace(/\D/g, "");
+                  if (appPhone && rPhone && appPhone !== rPhone) return false;
+                  return true;
+                }));
 
-          const hasHistoryForSlot = matchingRec?.prescriptionHistory?.some((item) =>
-            item.date ? isSameDay(parseISO(item.date), appTime) : false
-          );
+          const hasHistoryForSlot = matchingRec?.prescriptionHistory?.some((item) => {
+            const d = safeParseDate(item.date);
+            return d ? isSameDay(d, appTime) : false;
+          });
+
+          const hasOrderForSlot =
+            !!(
+              matchingRec?.glassesOrder?.createdAt &&
+              (() => {
+                const d = safeParseDate(matchingRec.glassesOrder.createdAt);
+                return d ? isSameDay(d, appTime) : false;
+              })()
+            ) ||
+            !!matchingRec?.orderHistory?.some((o: any) => {
+              if (o?.isDeleted || !o?.createdAt) return false;
+              const d = safeParseDate(o.createdAt);
+              return d ? isSameDay(d, appTime) : false;
+            });
 
           const isConsulted =
             hasRecordToday ||
             hasReportToday ||
             hasHistoryForSlot ||
+            hasOrderForSlot ||
             !!app.isConsultComplet ||
             !!app.isControl ||
             !!app.isGratis ||
-            !!app.forceSeen;
+            !!app.forceSeen ||
+            !!app.ignoreSeen;
 
           return !isConsulted;
         } catch {
@@ -14592,6 +14813,186 @@ export default function App() {
       })
       .sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime());
   }, [appointments, slotMetadataMap, medicalRecords]);
+
+  const handleMarkNoShowAsPresent = async (app: Appointment) => {
+    if (!app?.id || markingNoShowId === app.id) return;
+    setMarkingNoShowId(app.id);
+    const now = new Date().toISOString();
+    const visitIso = app.startTime || now;
+    const appDate = safeParseDate(app.startTime) || new Date();
+
+    try {
+      const appUpdates: Partial<Appointment> = {
+        isConsultComplet: true,
+        isControl: false,
+        isGratis: false,
+        forceSeen: true,
+        ignoreSeen: false,
+        ...(app.status === "pending_validation" ? { status: "scheduled" as const } : {}),
+      };
+
+      await updateDoc(doc(db, "appointments", app.id), removeUndefined(appUpdates));
+
+      setAppointments((prev) =>
+        prev.map((a) => (a.id === app.id ? { ...a, ...appUpdates } : a))
+      );
+
+      const slotMeta = slotMetadataMap.get(app.id);
+      const matchingRec =
+        slotMeta?.matchingRecord ||
+        findPatientMedicalRecord(
+          app.patientName,
+          app.patientPhone,
+          app.patientCnp,
+          medicalRecords,
+          app.patientBirthDate
+        ) ||
+        null;
+
+      if (matchingRec) {
+        const existingHistory: PrescriptionHistoryItem[] = Array.isArray(matchingRec.prescriptionHistory)
+          ? [...matchingRec.prescriptionHistory]
+          : [];
+
+        const sameDayIdx = existingHistory.findIndex((item) => {
+          const d = safeParseDate(item.date);
+          return d ? isSameDay(d, appDate) : false;
+        });
+
+        let updatedHistory: PrescriptionHistoryItem[];
+        if (sameDayIdx >= 0) {
+          updatedHistory = existingHistory.map((item, idx) =>
+            idx === sameDayIdx
+              ? {
+                  ...item,
+                  isConsultComplet: true,
+                  isControl: false,
+                  isGratis: false,
+                }
+              : item
+          );
+        } else {
+          const newHistoryEntry: PrescriptionHistoryItem = {
+            date: visitIso,
+            od: createEmptyEyeData(),
+            os: createEmptyEyeData(),
+            dp: "",
+            specialMentions: "",
+            isConsultComplet: true,
+            isControl: false,
+            isGratis: false,
+          };
+          updatedHistory = [newHistoryEntry, ...existingHistory].sort((a, b) => {
+            const ta = safeParseDate(a.date)?.getTime() || 0;
+            const tb = safeParseDate(b.date)?.getTime() || 0;
+            return tb - ta;
+          });
+        }
+
+        const latestItemDate = updatedHistory[0] ? safeParseDate(updatedHistory[0].date) : null;
+        const isLatestVisit = !!(latestItemDate && isSameDay(latestItemDate, appDate));
+
+        const recordUpdatePayload = removeUndefined({
+          prescriptionHistory: updatedHistory,
+          ...(isLatestVisit
+            ? {
+                isConsultComplet: true,
+                isControl: false,
+                isGratis: false,
+              }
+            : {}),
+          updatedAt: now,
+        });
+
+        await updateDoc(doc(db, "medicalRecords", matchingRec.id), recordUpdatePayload);
+
+        const updatedRecObj: MedicalRecord = {
+          ...matchingRec,
+          ...recordUpdatePayload,
+        };
+
+        setMedicalRecords((prev) =>
+          prev.map((r) => (r.id === matchingRec.id ? updatedRecObj : r))
+        );
+
+        if (currentMedicalRecordRef.current?.id === matchingRec.id) {
+          setCurrentMedicalRecord((prev) =>
+            prev ? { ...prev, ...recordUpdatePayload } : prev
+          );
+        }
+      } else {
+        const cleanName = (app.patientName || "pacient").trim();
+        const cleanDigitsPhone = (app.patientPhone || "").replace(/\D/g, "");
+        const safeDocName = cleanName
+          .replace(/[/\\]/g, "_")
+          .replace(/\s+/g, "_")
+          .toLowerCase();
+        const newRecId = `${safeDocName}_${cleanDigitsPhone}`.slice(0, 180);
+        const safePhone =
+          app.patientPhone && app.patientPhone.trim().length >= 5 && app.patientPhone.trim().length <= 40
+            ? app.patientPhone.trim()
+            : "";
+
+        const newHistoryEntry: PrescriptionHistoryItem = {
+          date: visitIso,
+          od: createEmptyEyeData(),
+          os: createEmptyEyeData(),
+          dp: "",
+          specialMentions: "",
+          isConsultComplet: true,
+          isControl: false,
+          isGratis: false,
+        };
+
+        const newRec: MedicalRecord = removeUndefined({
+          id: newRecId,
+          patientName: cleanName.slice(0, 200),
+          patientPhone: safePhone,
+          patientAge: Number(app.patientAge) || 0,
+          patientBirthDate: app.patientBirthDate || "",
+          patientCnp: app.patientCnp || "",
+          patientSex: app.patientSex || "",
+          od: createEmptyEyeData(),
+          os: createEmptyEyeData(),
+          dp: "",
+          treatment: "",
+          diagnostic: "",
+          recomandari: "",
+          allergiesAndConditions: "",
+          symptoms: "",
+          history: "",
+          medications: "",
+          specialMentions: "",
+          prescriptionHistory: [newHistoryEntry],
+          orderHistory: [],
+          examinations: { ...DEFAULT_EXAMINATIONS },
+          glassesOrder: null,
+          isConsultComplet: true,
+          isControl: false,
+          isGratis: false,
+          updatedAt: now,
+        }) as MedicalRecord;
+
+        await setDoc(doc(db, "medicalRecords", newRecId), newRec, { merge: true });
+        setMedicalRecords((prev) => {
+          const exists = prev.some((r) => r.id === newRecId);
+          return exists
+            ? prev.map((r) => (r.id === newRecId ? { ...r, ...newRec } : r))
+            : [newRec, ...prev];
+        });
+      }
+
+      await logActivity(
+        "Prezență Confirmată (A fost)",
+        `Pacientul ${app.patientName} (${safeFormatDate(app.startTime, "dd.MM.yyyy HH:mm")}) a fost marcat ca prezent (Consult Complet în istoric) și eliminat din neprezentați.`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `appointments/${app.id}`);
+      setErrorMessage("Nu s-a putut actualiza statusul pacientului.");
+    } finally {
+      setMarkingNoShowId(null);
+    }
+  };
 
 
   const performQuickBooking = async (doctorId: string, time: Date) => {
@@ -17957,12 +18358,13 @@ export default function App() {
 
     const symptomsTextForPresc = currentMedicalRecord.symptoms ? currentMedicalRecord.symptoms.trim() : "";
     let symptomsOffset = 0;
+    let splitSymptoms: string[] = [];
     if (symptomsTextForPresc) {
       doc.setFontSize(8.5);
       doc.setFont("helvetica", "italic");
       doc.setTextColor(225, 29, 72); // Rose 600
       const cleanSym = "Simptome: " + cleanStr(symptomsTextForPresc);
-      const splitSymptoms = doc.splitTextToSize(cleanSym, pageWidth - 42); // Margins: 28 on left, 14 on right
+      splitSymptoms = doc.splitTextToSize(cleanSym, pageWidth - 42); // Margins: 28 on left, 14 on right
       const symStartY = y + 4.5;
       splitSymptoms.forEach((line: string, idx: number) => {
         doc.text(line, 28, symStartY + idx * 3.5);
@@ -17972,7 +18374,116 @@ export default function App() {
       symptomsOffset = splitSymptoms.length * 3.5 + 2.5;
     }
 
-    y += 10 + symptomsOffset;
+    const allergiesTextForPresc = (currentMedicalRecord.allergiesAndConditions || "").trim();
+    let allergiesMinNextY = 0;
+    if (allergiesTextForPresc) {
+      doc.setFontSize(8.5);
+      doc.setFont("helvetica", "bold");
+
+      const measureDiacriticTextWidth = (txt: string) =>
+        doc.getTextWidth(
+          cleanStrExceptTAndS(
+            txt
+              .replace(/[țţ]/g, "t")
+              .replace(/[ȚŢ]/g, "T")
+              .replace(/[șş]/g, "s")
+              .replace(/[ȘŞ]/g, "S")
+              .replace(/ă/g, "a")
+              .replace(/Ă/g, "A"),
+          ),
+        );
+
+      const wrapTextWithDiacritics = (txt: string, maxW: number): string[] => {
+        const lines: string[] = [];
+        const paragraphs = String(txt).split(/\r?\n/);
+        for (const para of paragraphs) {
+          const words = para.trim().split(/\s+/).filter(Boolean);
+          if (words.length === 0) continue;
+          let currentLine = "";
+          for (const word of words) {
+            const candidate = currentLine ? `${currentLine} ${word}` : word;
+            if (measureDiacriticTextWidth(candidate) <= maxW) {
+              currentLine = candidate;
+            } else {
+              if (currentLine) {
+                lines.push(currentLine);
+                currentLine = "";
+              }
+              if (measureDiacriticTextWidth(word) <= maxW) {
+                currentLine = word;
+              } else {
+                let chunk = "";
+                for (const ch of word) {
+                  const nextChunk = chunk + ch;
+                  if (measureDiacriticTextWidth(nextChunk) <= maxW) {
+                    chunk = nextChunk;
+                  } else {
+                    if (chunk) lines.push(chunk);
+                    chunk = ch;
+                  }
+                }
+                currentLine = chunk;
+              }
+            }
+          }
+          if (currentLine) lines.push(currentLine);
+        }
+        return lines.length > 0 ? lines : [txt];
+      };
+
+      const leftTableWidth = pageWidth * 0.70;
+      const rightColX = 14 + leftTableWidth + 4;
+      const allergyBoxX = 28;
+      const allergyBoxWidth = Math.max(80, Math.min(pageWidth - 42, rightColX - allergyBoxX - 3));
+      const allergyPadX = 2.5;
+      const wrappedAllergies = wrapTextWithDiacritics(
+        `Alergii / Boli asociate: ${allergiesTextForPresc}`,
+        allergyBoxWidth - allergyPadX * 2,
+      );
+
+      const allergyBoxY = symptomsTextForPresc
+        ? y + 3.5 + splitSymptoms.length * 3.5
+        : y + 3.5;
+      const allergyLineH = 3.8;
+      const allergyFirstBaseline = 4.0;
+      const allergyBottomPad = 2.0;
+      const allergyBoxHeight =
+        allergyFirstBaseline +
+        Math.max(0, wrappedAllergies.length - 1) * allergyLineH +
+        allergyBottomPad;
+
+      doc.setDrawColor(220, 38, 38);
+      doc.setFillColor(254, 242, 242);
+      doc.setLineWidth(0.45);
+      doc.roundedRect(
+        allergyBoxX,
+        allergyBoxY,
+        allergyBoxWidth,
+        allergyBoxHeight,
+        1.4,
+        1.4,
+        "FD",
+      );
+
+      doc.setTextColor(220, 38, 38);
+      wrappedAllergies.forEach((line, idx) => {
+        drawPdfTextWithDiacritics(
+          doc,
+          line,
+          allergyBoxX + allergyPadX,
+          allergyBoxY + allergyFirstBaseline + idx * allergyLineH,
+        );
+      });
+
+      doc.setTextColor(0);
+      doc.setDrawColor(0);
+      doc.setLineWidth(0.2);
+      doc.setFont("helvetica", "normal");
+
+      allergiesMinNextY = allergyBoxY + allergyBoxHeight + 4.5;
+    }
+
+    y = Math.max(y + 10 + symptomsOffset, allergiesMinNextY);
 
     const getNearSphere = (sph: string, add: string) => {
       const s = parseFloat(sph) || 0;
@@ -20890,7 +21401,7 @@ export default function App() {
       activePrescriptionIndex !== null &&
       activeRec?.prescriptionHistory?.[activePrescriptionIndex]
         ? activeRec.prescriptionHistory[activePrescriptionIndex].date
-        : (activeRec?.updatedAt || activeRec?.createdAt || new Date().toISOString());
+        : (activeAppointment?.startTime || activeRec?.updatedAt || activeRec?.createdAt || new Date().toISOString());
 
     const resolvedPatientName = (
       finalFormValues.patientName ||
@@ -21191,6 +21702,8 @@ export default function App() {
           isConsultComplet: docIsConsultComplet,
           isControl: docIsControl,
           isGratis: docIsGratis,
+          forceSeen: true,
+          ignoreSeen: false,
           ...(birthChanged ? { patientBirthDate: effectiveBirthSync } : {}),
           ...(ageChanged || birthChanged ? { patientAge: resolvedPatientAge } : {}),
         };
@@ -21206,6 +21719,8 @@ export default function App() {
                   isConsultComplet: docIsConsultComplet,
                   isControl: docIsControl,
                   isGratis: docIsGratis,
+                  forceSeen: true,
+                  ignoreSeen: false,
                   ...(birthChanged ? { patientBirthDate: effectiveBirthSync } : {}),
                   ...(ageChanged || birthChanged ? { patientAge: resolvedPatientAge } : {}),
                 }
@@ -21219,12 +21734,31 @@ export default function App() {
                 isConsultComplet: docIsConsultComplet,
                 isControl: docIsControl,
                 isGratis: docIsGratis,
+                forceSeen: true,
+                ignoreSeen: false,
                 ...(birthChanged ? { patientBirthDate: effectiveBirthSync } : {}),
                 ...(ageChanged || birthChanged ? { patientAge: resolvedPatientAge } : {}),
               }
             : prev
         );
       }
+    } else if (activeAppointment?.id) {
+      const activeAppId = activeAppointment.id;
+      const appSeenPayload = {
+        forceSeen: true,
+        ignoreSeen: false,
+      };
+      updateDoc(doc(db, "appointments", activeAppId), appSeenPayload).catch((appSyncErr) =>
+        console.warn("Could not sync active appointment seen state from documentForm:", appSyncErr)
+      );
+      setAppointments((prev) =>
+        prev.map((app) =>
+          app.id === activeAppId ? { ...app, ...appSeenPayload } : app
+        )
+      );
+      setActiveAppointment((prev) =>
+        prev && prev.id === activeAppId ? { ...prev, ...appSeenPayload } : prev
+      );
     }
 
     setDocumentForm(finalFormValues);
@@ -28448,6 +28982,7 @@ export default function App() {
         showDocDropdown={showDocDropdown}
         setShowDocDropdown={setShowDocDropdown}
         medicalRecords={medicalRecords}
+        setMedicalRecords={setMedicalRecords}
         setAppointments={setAppointments}
         activeAppointment={activeAppointment}
         setActiveAppointment={setActiveAppointment}
@@ -33979,7 +34514,24 @@ export default function App() {
                                           </div>
 
                                           {/* Col 5: Butoane Acțiune */}
-                                          <div className="flex items-center gap-2 shrink-0 pt-2 md:pt-0 border-t md:border-t-0 border-slate-100 dark:border-slate-700 w-full md:w-auto justify-end">
+                                          <div className="flex items-center gap-2 shrink-0 pt-2 md:pt-0 border-t md:border-t-0 border-slate-100 dark:border-slate-700 w-full md:w-auto justify-end flex-wrap">
+                                            <button
+                                              type="button"
+                                              disabled={markingNoShowId === app.id}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                handleMarkNoShowAsPresent(app);
+                                              }}
+                                              className="px-2.5 py-1 text-[11px] font-black rounded-lg bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 border border-indigo-200/70 dark:border-indigo-800/60 transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                              title="Marchează pacientul ca prezent (bifează Consult Complet în istoric și elimină din neprezentați)"
+                                            >
+                                              {markingNoShowId === app.id ? (
+                                                <Loader2 className="w-3 h-3 animate-spin" />
+                                              ) : (
+                                                <Check className="w-3 h-3" />
+                                              )}
+                                              A fost
+                                            </button>
                                             <button
                                               type="button"
                                               onClick={() => {

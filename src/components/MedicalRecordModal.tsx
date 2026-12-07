@@ -77,6 +77,22 @@ const cleanString = (s: string) =>
         .trim()
     : "";
 
+const NORMAL_ANTERIOR_SEGMENT_TEXT =
+  "Relații anatomice normale; conjunctivă curată, cornee transparentă, cameră anterioară de aspect normal, pupilă rotundă, reactivă, cristalin transparent.";
+
+const NORMAL_POSTERIOR_SEGMENT_TEXT =
+  "Papilă nerv optic cu contur net, colorit roz, excavație fiziologică; maculă cu reflex foveolar prezent; artere și vene de calibru normal; retină aplicată.";
+
+const formatPrevDiopterLine = (eye?: EyePrescription): string => {
+  if (!eye) return "";
+  const parts: string[] = [];
+  if (eye.sph && String(eye.sph).trim()) parts.push(`Sph ${eye.sph}`);
+  if (eye.cyl && String(eye.cyl).trim()) parts.push(`Cyl ${eye.cyl}`);
+  if (eye.axis && String(eye.axis).trim()) parts.push(`Ax ${eye.axis}°`);
+  if (eye.add && String(eye.add).trim()) parts.push(`Add +${String(eye.add).replace(/^\+/, "")}`);
+  return parts.join(" • ");
+};
+
 const processTreatmentValue = (newVal: string): string => {
   const header = "Medicamentele se administreaza in ordinea prescrisa :";
   let processed = newVal;
@@ -457,6 +473,7 @@ export interface MedicalRecordModalProps {
   showDocDropdown: boolean;
   setShowDocDropdown: (val: boolean | ((prev: boolean) => boolean)) => void;
   medicalRecords: MedicalRecord[];
+  setMedicalRecords?: React.Dispatch<React.SetStateAction<MedicalRecord[]>>;
   setAppointments: any;
   activeAppointment: Appointment | null;
   setActiveAppointment: React.Dispatch<React.SetStateAction<Appointment | null>>;
@@ -575,6 +592,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
     showDocDropdown,
     setShowDocDropdown,
     medicalRecords,
+    setMedicalRecords,
     setAppointments,
     activeAppointment,
     setActiveAppointment,
@@ -667,11 +685,17 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
   const [isSavingAndPrinting, setIsSavingAndPrinting] = useState(false);
   const [isIopChartOpen, setIsIopChartOpen] = useState(false);
   const [isUnsavedCloseConfirmOpen, setIsUnsavedCloseConfirmOpen] = useState(false);
+  const [isEditingAllergies, setIsEditingAllergies] = useState(false);
+  const [tempAllergies, setTempAllergies] = useState("");
+  const allergiesInputRef = useRef<HTMLInputElement | null>(null);
   const symptomsInputRef = useRef<HTMLInputElement | null>(null);
   const lastSyncedBirthDateRef = useRef<string>(currentMedicalRecord?.patientBirthDate || "");
   useEffect(() => {
     lastSyncedBirthDateRef.current = currentMedicalRecord?.patientBirthDate || "";
   }, [currentMedicalRecord?.id, currentMedicalRecord?.patientBirthDate]);
+  useEffect(() => {
+    setIsEditingAllergies(false);
+  }, [isOpen, currentMedicalRecord?.id]);
 
   const serializeClinicalSnapshot = (rec: MedicalRecord | null) => {
     if (!rec) return "";
@@ -710,6 +734,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
       examinations: rec.examinations || {},
       examinationInterpretation: rec.examinationInterpretation || "",
       otherEyeDiseases: rec.otherEyeDiseases || "",
+      allergiesAndConditions: rec.allergiesAndConditions || "",
       symptoms: rec.symptoms || "",
       history: rec.history || "",
       contrastSensitivity: rec.contrastSensitivity || "",
@@ -840,6 +865,206 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
     checkEye("OS", currentMedicalRecord.os, prevOs);
     return { dateLabel: prevDateLabel, items };
   }, [isOpen, currentMedicalRecord, activePrescriptionIndex, medicalRecords]);
+
+  const previousVisitSummary = React.useMemo(() => {
+    if (!isOpen || !currentMedicalRecord) return null;
+
+    const hasVisitClinicalData = (v: any) =>
+      Boolean(
+        v?.od?.sph ||
+          v?.od?.cyl ||
+          v?.od?.add ||
+          v?.od?.va_without ||
+          v?.od?.va_with ||
+          v?.os?.sph ||
+          v?.os?.cyl ||
+          v?.os?.add ||
+          v?.os?.va_without ||
+          v?.os?.va_with ||
+          v?.iop?.od ||
+          v?.iop?.os ||
+          v?.correctedIop?.od ||
+          v?.correctedIop?.os,
+      );
+
+    const histList = Array.isArray(currentMedicalRecord.prescriptionHistory)
+      ? currentMedicalRecord.prescriptionHistory
+      : [];
+
+    const currentVisitDateMs =
+      activePrescriptionIndex !== null &&
+      activePrescriptionIndex >= 0 &&
+      histList[activePrescriptionIndex]?.date
+        ? new Date(histList[activePrescriptionIndex].date).getTime()
+        : null;
+
+    const otherHistEntries = histList
+      .map((item, idx) => ({
+        item,
+        idx,
+        time: item?.date ? new Date(item.date).getTime() : 0,
+      }))
+      .filter(
+        ({ item, idx }) =>
+          idx !== activePrescriptionIndex && hasVisitClinicalData(item),
+      );
+
+    const strictlyEarlierOrAfterCurrent = otherHistEntries.filter(
+      ({ idx, time }) => {
+        if (
+          activePrescriptionIndex !== null &&
+          activePrescriptionIndex >= 0
+        ) {
+          if (idx > activePrescriptionIndex) return true;
+          if (
+            currentVisitDateMs !== null &&
+            !isNaN(currentVisitDateMs) &&
+            !isNaN(time) &&
+            time < currentVisitDateMs
+          ) {
+            return true;
+          }
+          return false;
+        }
+        return true;
+      },
+    );
+
+    const chosenHist = (
+      strictlyEarlierOrAfterCurrent.length > 0
+        ? strictlyEarlierOrAfterCurrent
+        : otherHistEntries
+    ).sort((a, b) => (b.time || 0) - (a.time || 0))[0]?.item;
+
+    if (chosenHist) {
+      return {
+        dateLabel: chosenHist.date
+          ? safeFormatDate(chosenHist.date, "dd.MM.yyyy")
+          : "vizita anterioară",
+        od: chosenHist.od || ({} as EyePrescription),
+        os: chosenHist.os || ({} as EyePrescription),
+        iop: chosenHist.iop || { od: "", os: "" },
+        correctedIop: chosenHist.correctedIop || { od: "", os: "" },
+      };
+    }
+
+    const targetCnp = (currentMedicalRecord.patientCnp || "").trim();
+    const targetPhone = (currentMedicalRecord.patientPhone || "").replace(/\D/g, "");
+    const targetName = cleanString(currentMedicalRecord.patientName || "");
+    const prevRec = (medicalRecords || [])
+      .filter((r) => {
+        if (!r || r.id === currentMedicalRecord.id) return false;
+        if (!hasVisitClinicalData(r)) return false;
+        const rCnp = (r.patientCnp || "").trim();
+        if (targetCnp && rCnp && targetCnp === rCnp) return true;
+        const rPhone = (r.patientPhone || "").replace(/\D/g, "");
+        if (targetPhone.length >= 6 && rPhone && targetPhone === rPhone) return true;
+        return Boolean(targetName && cleanString(r.patientName || "") === targetName);
+      })
+      .sort(
+        (a, b) =>
+          new Date(b.updatedAt || b.createdAt || 0).getTime() -
+          new Date(a.updatedAt || a.createdAt || 0).getTime(),
+      )[0];
+
+    if (prevRec) {
+      return {
+        dateLabel: safeFormatDate(
+          prevRec.updatedAt || prevRec.createdAt || "",
+          "dd.MM.yyyy",
+        ),
+        od: prevRec.od || ({} as EyePrescription),
+        os: prevRec.os || ({} as EyePrescription),
+        iop: prevRec.iop || { od: "", os: "" },
+        correctedIop: prevRec.correctedIop || { od: "", os: "" },
+      };
+    }
+
+    return null;
+  }, [isOpen, currentMedicalRecord, activePrescriptionIndex, medicalRecords]);
+
+  const handleSaveAllergiesInline = async (rawVal: string) => {
+    if (!currentMedicalRecord) return;
+    const trimmed = rawVal.trim().slice(0, 180);
+    setIsEditingAllergies(false);
+    const now = new Date().toISOString();
+
+    const updatedRec = {
+      ...currentMedicalRecord,
+      allergiesAndConditions: trimmed,
+      updatedAt: now,
+    };
+
+    setCurrentMedicalRecord((prev) =>
+      prev ? { ...prev, allergiesAndConditions: trimmed, updatedAt: now } : prev,
+    );
+    if (setMedicalRecords) {
+      setMedicalRecords((prev) => {
+        const exists = prev.some((r) => r.id === currentMedicalRecord.id);
+        if (exists) {
+          return prev.map((r) =>
+            r.id === currentMedicalRecord.id
+              ? { ...r, allergiesAndConditions: trimmed, updatedAt: now }
+              : r,
+          );
+        }
+        return [updatedRec, ...prev];
+      });
+    }
+
+    if (initialClinicalBaselineRef.current) {
+      try {
+        const parsed = JSON.parse(initialClinicalBaselineRef.current);
+        parsed.allergiesAndConditions = trimmed;
+        initialClinicalBaselineRef.current = JSON.stringify(parsed);
+      } catch {}
+    }
+
+    try {
+      const targetDraftId =
+        currentMedicalRecord.id ||
+        `${currentMedicalRecord.patientName}_${currentMedicalRecord.patientPhone}`
+          .replace(/\s+/g, "_")
+          .toLowerCase();
+      [
+        `opticenter_draft_mr_${targetDraftId || "new"}`,
+        `opticenter_draft_backup_${targetDraftId || "new"}`,
+      ].forEach((draftKey) => {
+        const rawDraft = localStorage.getItem(draftKey);
+        if (rawDraft) {
+          try {
+            const parsedDraft = JSON.parse(rawDraft);
+            if (parsedDraft?.record) {
+              parsedDraft.record.allergiesAndConditions = trimmed;
+              parsedDraft.savedAt = now;
+              localStorage.setItem(draftKey, JSON.stringify(parsedDraft));
+            }
+          } catch {}
+        }
+      });
+    } catch {}
+
+    try {
+      try {
+        await updateDoc(doc(db, "medicalRecords", currentMedicalRecord.id), {
+          allergiesAndConditions: trimmed,
+          updatedAt: now,
+        });
+      } catch {
+        await setDoc(
+          doc(db, "medicalRecords", currentMedicalRecord.id),
+          {
+            ...removeUndefined(updatedRec),
+            allergiesAndConditions: trimmed,
+            updatedAt: now,
+          },
+          { merge: true },
+        );
+      }
+    } catch (err) {
+      console.error("Eroare la salvarea alergiilor / bolilor asociate:", err);
+    }
+  };
 
   const [confirmDiscardDraft, setConfirmDiscardDraft] = useState(false);
   const [isDraftRecoveryOpen, setIsDraftRecoveryOpen] = useState(false);
@@ -1325,12 +1550,12 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 <span className={cn(
                                   "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-extrabold text-[11px] border shadow-sm animate-fade-in shrink-0",
                                   displaySymptoms
-                                    ? "bg-red-500/10 dark:bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/20"
+                                    ? "bg-orange-500/10 dark:bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/30"
                                     : "bg-slate-500/10 dark:bg-slate-500/15 text-slate-500 dark:text-slate-400 border-slate-500/20"
                                 )}>
                                   <span className={cn(
                                     "w-1.5 h-1.5 rounded-full shrink-0",
-                                    displaySymptoms ? "bg-red-500 animate-pulse" : "bg-slate-400"
+                                    displaySymptoms ? "bg-orange-500 animate-pulse" : "bg-slate-400"
                                   )} />
                                   <span className="font-black uppercase text-[9px] tracking-wider shrink-0">Simptome:</span>
                                   <span className="max-w-[150px] sm:max-w-md truncate" title={displaySymptoms || "Fără simptome"}>
@@ -1346,8 +1571,108 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                   className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors opacity-75 hover:opacity-100 shrink-0 cursor-pointer ml-1"
                                   title="Editează simptome"
                                 >
-                                  <Pencil className="w-3.5 h-3.5 text-red-500 dark:text-red-400 font-bold" />
+                                  <Pencil className="w-3.5 h-3.5 text-orange-500 dark:text-orange-400 font-bold" />
                                 </button>
+                              </span>
+                            );
+                          })()}
+
+                          {/* Etichetă permanentă Alergii / Boli asociate */}
+                          {isEditingAllergies ? (
+                            <span className="inline-flex items-center gap-1.5 ml-2 align-middle normal-case font-sans tracking-normal select-none">
+                              <input
+                                ref={allergiesInputRef}
+                                type="text"
+                                maxLength={180}
+                                value={tempAllergies}
+                                onChange={(e) => setTempAllergies(e.target.value)}
+                                placeholder="ex. Alergie picături, diabet, HTA..."
+                                className={cn(
+                                  "px-2.5 py-1 border rounded-lg text-xs outline-none focus:ring-2 focus:ring-amber-500 font-semibold w-52 sm:w-72",
+                                  darkMode
+                                    ? "bg-slate-800 border-amber-500/40 text-slate-100"
+                                    : "bg-white border-amber-300 text-slate-900",
+                                )}
+                                autoFocus
+                                onKeyDown={async (e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    await handleSaveAllergiesInline(tempAllergies);
+                                  } else if (e.key === "Escape") {
+                                    setIsEditingAllergies(false);
+                                  }
+                                }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleSaveAllergiesInline(tempAllergies)}
+                                className="p-1.5 bg-emerald-500 hover:bg-emerald-600 rounded-lg text-white transition-colors shrink-0 flex items-center justify-center cursor-pointer"
+                                title="Salvează alergii / boli asociate"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setIsEditingAllergies(false)}
+                                className="p-1.5 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 rounded-lg text-slate-700 dark:text-slate-200 transition-colors shrink-0 flex items-center justify-center cursor-pointer"
+                                title="Anulează"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </span>
+                          ) : (() => {
+                            const allergiesText = (currentMedicalRecord.allergiesAndConditions || "").trim();
+                            return (
+                              <span className="inline-flex items-center gap-1.5 ml-2 align-middle normal-case font-sans tracking-normal select-none">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setTempAllergies(allergiesText);
+                                    setIsEditingAllergies(true);
+                                  }}
+                                  className={cn(
+                                    "inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full font-extrabold text-xs border shadow-xs shrink-0 cursor-pointer transition-all",
+                                    allergiesText
+                                      ? "bg-red-600/15 dark:bg-red-500/25 text-red-700 dark:text-red-300 border-red-500/60 hover:bg-red-600/25 animate-allergy-blink"
+                                      : "bg-slate-500/10 dark:bg-slate-500/15 text-slate-500 dark:text-slate-400 border-slate-500/20 hover:bg-red-500/10 hover:text-red-700 dark:hover:text-red-300",
+                                  )}
+                                  title={
+                                    allergiesText
+                                      ? `Alergii / Boli asociate: ${allergiesText} (Click pentru editare)`
+                                      : "Adaugă alergii sau boli asociate permanente (ex. diabet, HTA, anticoagulant)"
+                                  }
+                                >
+                                  <AlertTriangle
+                                    className={cn(
+                                      "w-3.5 h-3.5 shrink-0",
+                                      allergiesText
+                                        ? "text-red-600 dark:text-red-400"
+                                        : "text-slate-400",
+                                    )}
+                                  />
+                                  <span className="font-black uppercase text-[10px] tracking-wider shrink-0">
+                                    Alergii / Boli:
+                                  </span>
+                                  <span className="max-w-[200px] sm:max-w-[300px] truncate">
+                                    {allergiesText || "Nesetat"}
+                                  </span>
+                                  <Pencil className="w-3 h-3 opacity-70 shrink-0 ml-0.5" />
+                                </button>
+                                {allergiesText && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSaveAllergiesInline("");
+                                    }}
+                                    className="p-1.5 rounded-full bg-red-500/15 hover:bg-red-500/30 dark:bg-red-500/20 dark:hover:bg-red-500/35 text-red-600 dark:text-red-400 border border-red-500/30 transition-colors shrink-0 flex items-center justify-center cursor-pointer"
+                                    title="Șterge alergiile / bolile asociate"
+                                    aria-label="Șterge alergiile / bolile asociate"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </span>
                             );
                           })()}
@@ -3062,6 +3387,14 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 </div>
                               ))}
                           </div>
+                          {previousVisitSummary && formatPrevDiopterLine(previousVisitSummary.od) && (
+                            <div className="mt-1.5 w-full px-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-snug">
+                              Ultima vizită ({previousVisitSummary.dateLabel}):{" "}
+                              <span className="font-bold text-slate-700 dark:text-slate-300">
+                                {formatPrevDiopterLine(previousVisitSummary.od)}
+                              </span>
+                            </div>
+                          )}
 
                           {/* Customizable Semidistance (Intermediate) Diopters Section (OD) */}
                           {currentMedicalRecord.intermediate_enabled && (
@@ -3753,6 +4086,24 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 )}
                               />
                             </div>
+                            {previousVisitSummary &&
+                              (previousVisitSummary.od.va_without || previousVisitSummary.od.va_with) && (
+                                <div className="col-span-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400 pt-0.5 leading-snug">
+                                  Ultima vizită ({previousVisitSummary.dateLabel}):{" "}
+                                  <span className="font-bold text-slate-700 dark:text-slate-300">
+                                    {[
+                                      previousVisitSummary.od.va_without
+                                        ? `f.c. ${previousVisitSummary.od.va_without}`
+                                        : "",
+                                      previousVisitSummary.od.va_with
+                                        ? `c.c. ${previousVisitSummary.od.va_with}`
+                                        : "",
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" • ")}
+                                  </span>
+                                </div>
+                              )}
                           </div>
 
                           {/* IOP, CCT, Corrected IOP OD */}
@@ -3950,6 +4301,24 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                   />
                                 </div>
                               </div>
+                              {previousVisitSummary &&
+                                (previousVisitSummary.iop?.od || previousVisitSummary.correctedIop?.od) && (
+                                  <div className="mt-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-snug">
+                                    Ultima vizită ({previousVisitSummary.dateLabel}):{" "}
+                                    <span className="font-bold text-slate-700 dark:text-slate-300">
+                                      {[
+                                        previousVisitSummary.iop?.od
+                                          ? `${previousVisitSummary.iop.od} mmHg`
+                                          : "",
+                                        previousVisitSummary.correctedIop?.od
+                                          ? `corectată ${previousVisitSummary.correctedIop.od}`
+                                          : "",
+                                      ]
+                                        .filter(Boolean)
+                                        .join(" • ")}
+                                    </span>
+                                  </div>
+                                )}
                             </div>
                           </div>
 
@@ -6215,6 +6584,14 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 </div>
                               ))}
                           </div>
+                          {previousVisitSummary && formatPrevDiopterLine(previousVisitSummary.os) && (
+                            <div className="mt-1.5 w-full px-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-snug">
+                              Ultima vizită ({previousVisitSummary.dateLabel}):{" "}
+                              <span className="font-bold text-slate-700 dark:text-slate-300">
+                                {formatPrevDiopterLine(previousVisitSummary.os)}
+                              </span>
+                            </div>
+                          )}
 
                           {/* Customizable Semidistance (Intermediate) Diopters Section (OS) */}
                           {currentMedicalRecord.intermediate_enabled && (
@@ -6905,6 +7282,24 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 )}
                               />
                             </div>
+                            {previousVisitSummary &&
+                              (previousVisitSummary.os.va_without || previousVisitSummary.os.va_with) && (
+                                <div className="col-span-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400 pt-0.5 leading-snug">
+                                  Ultima vizită ({previousVisitSummary.dateLabel}):{" "}
+                                  <span className="font-bold text-slate-700 dark:text-slate-300">
+                                    {[
+                                      previousVisitSummary.os.va_without
+                                        ? `f.c. ${previousVisitSummary.os.va_without}`
+                                        : "",
+                                      previousVisitSummary.os.va_with
+                                        ? `c.c. ${previousVisitSummary.os.va_with}`
+                                        : "",
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" • ")}
+                                  </span>
+                                </div>
+                              )}
                           </div>
 
                           {/* IOP, CCT, Corrected IOP OS */}
@@ -7102,6 +7497,24 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                   />
                                 </div>
                               </div>
+                              {previousVisitSummary &&
+                                (previousVisitSummary.iop?.os || previousVisitSummary.correctedIop?.os) && (
+                                  <div className="mt-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-snug">
+                                    Ultima vizită ({previousVisitSummary.dateLabel}):{" "}
+                                    <span className="font-bold text-slate-700 dark:text-slate-300">
+                                      {[
+                                        previousVisitSummary.iop?.os
+                                          ? `${previousVisitSummary.iop.os} mmHg`
+                                          : "",
+                                        previousVisitSummary.correctedIop?.os
+                                          ? `corectată ${previousVisitSummary.correctedIop.os}`
+                                          : "",
+                                      ]
+                                        .filter(Boolean)
+                                        .join(" • ")}
+                                    </span>
+                                  </div>
+                                )}
                             </div>
                           </div>
 
@@ -7267,7 +7680,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                   : "bg-slate-50 border-slate-200",
                               )}
                             >
-                              <div className="flex justify-between items-center mb-1">
+                              <div className="flex justify-between items-center gap-2 mb-1 flex-wrap">
                                 <label
                                   className={cn(
                                     "block text-[10px] font-bold uppercase tracking-wider",
@@ -7278,34 +7691,64 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 >
                                   Pol Anterior
                                 </label>
-                                <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                                  <input
-                                    type="checkbox"
-                                    checked={!!currentMedicalRecord.anteriorSegmentAo}
-                                    onChange={(e) => {
-                                      const isAo = e.target.checked;
-                                      setCurrentMedicalRecord((prev) => {
-                                        if (!prev) return prev;
-                                        const currentOd = prev.anteriorSegment?.od || "";
-                                        return {
-                                          ...prev,
-                                          anteriorSegmentAo: isAo,
-                                          anteriorSegment: {
-                                            od: currentOd,
-                                            os: isAo ? currentOd : (prev.anteriorSegment?.os || ""),
-                                          },
-                                        };
-                                      });
+                                <div className="flex items-center gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      flushAllBufferedInputs();
+                                      setCurrentMedicalRecord((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              anteriorSegmentAo: true,
+                                              anteriorSegment: {
+                                                od: NORMAL_ANTERIOR_SEGMENT_TEXT,
+                                                os: NORMAL_ANTERIOR_SEGMENT_TEXT,
+                                              },
+                                            }
+                                          : prev,
+                                      );
                                     }}
-                                    className="accent-amber-500 w-3.5 h-3.5 rounded"
-                                  />
-                                  <span className={cn(
-                                    "text-[9px] font-bold uppercase tracking-wider",
-                                    darkMode ? "text-slate-300" : "text-slate-600"
-                                  )}>
-                                    AO (Ambi Ochi)
-                                  </span>
-                                </label>
+                                    className={cn(
+                                      "px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer flex items-center gap-1",
+                                      darkMode
+                                        ? "bg-emerald-900/30 border-emerald-700/60 text-emerald-300 hover:bg-emerald-900/50"
+                                        : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100",
+                                    )}
+                                    title="Completează automat valori normale pentru Pol Anterior (AO)"
+                                  >
+                                    <Check className="w-3 h-3" />
+                                    <span>Completează normal</span>
+                                  </button>
+                                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                                    <input
+                                      type="checkbox"
+                                      checked={!!currentMedicalRecord.anteriorSegmentAo}
+                                      onChange={(e) => {
+                                        const isAo = e.target.checked;
+                                        setCurrentMedicalRecord((prev) => {
+                                          if (!prev) return prev;
+                                          const currentOd = prev.anteriorSegment?.od || "";
+                                          return {
+                                            ...prev,
+                                            anteriorSegmentAo: isAo,
+                                            anteriorSegment: {
+                                              od: currentOd,
+                                              os: isAo ? currentOd : (prev.anteriorSegment?.os || ""),
+                                            },
+                                          };
+                                        });
+                                      }}
+                                      className="accent-amber-500 w-3.5 h-3.5 rounded"
+                                    />
+                                    <span className={cn(
+                                      "text-[9px] font-bold uppercase tracking-wider",
+                                      darkMode ? "text-slate-300" : "text-slate-600"
+                                    )}>
+                                      AO (Ambi Ochi)
+                                    </span>
+                                  </label>
+                                </div>
                               </div>
 
                               {currentMedicalRecord.anteriorSegmentAo ? (
@@ -7542,7 +7985,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                   : "bg-slate-50 border-slate-200",
                               )}
                             >
-                              <div className="flex justify-between items-center mb-1">
+                              <div className="flex justify-between items-center gap-2 mb-1 flex-wrap">
                                 <label
                                   className={cn(
                                     "block text-[10px] font-bold uppercase tracking-wider",
@@ -7553,34 +7996,64 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 >
                                   Pol Posterior (Examen fund de ochi)
                                 </label>
-                                <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                                  <input
-                                    type="checkbox"
-                                    checked={!!currentMedicalRecord.posteriorSegmentAo}
-                                    onChange={(e) => {
-                                      const isAo = e.target.checked;
-                                      setCurrentMedicalRecord((prev) => {
-                                        if (!prev) return prev;
-                                        const currentOd = prev.posteriorSegment?.od || "";
-                                        return {
-                                          ...prev,
-                                          posteriorSegmentAo: isAo,
-                                          posteriorSegment: {
-                                            od: currentOd,
-                                            os: isAo ? currentOd : (prev.posteriorSegment?.os || ""),
-                                          },
-                                        };
-                                      });
+                                <div className="flex items-center gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      flushAllBufferedInputs();
+                                      setCurrentMedicalRecord((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              posteriorSegmentAo: true,
+                                              posteriorSegment: {
+                                                od: NORMAL_POSTERIOR_SEGMENT_TEXT,
+                                                os: NORMAL_POSTERIOR_SEGMENT_TEXT,
+                                              },
+                                            }
+                                          : prev,
+                                      );
                                     }}
-                                    className="accent-amber-500 w-3.5 h-3.5 rounded"
-                                  />
-                                  <span className={cn(
-                                    "text-[9px] font-bold uppercase tracking-wider",
-                                    darkMode ? "text-slate-300" : "text-slate-600"
-                                  )}>
-                                    AO (Ambi Ochi)
-                                  </span>
-                                </label>
+                                    className={cn(
+                                      "px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer flex items-center gap-1",
+                                      darkMode
+                                        ? "bg-emerald-900/30 border-emerald-700/60 text-emerald-300 hover:bg-emerald-900/50"
+                                        : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100",
+                                    )}
+                                    title="Completează automat valori normale pentru Pol Posterior (AO)"
+                                  >
+                                    <Check className="w-3 h-3" />
+                                    <span>Completează normal</span>
+                                  </button>
+                                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                                    <input
+                                      type="checkbox"
+                                      checked={!!currentMedicalRecord.posteriorSegmentAo}
+                                      onChange={(e) => {
+                                        const isAo = e.target.checked;
+                                        setCurrentMedicalRecord((prev) => {
+                                          if (!prev) return prev;
+                                          const currentOd = prev.posteriorSegment?.od || "";
+                                          return {
+                                            ...prev,
+                                            posteriorSegmentAo: isAo,
+                                            posteriorSegment: {
+                                              od: currentOd,
+                                              os: isAo ? currentOd : (prev.posteriorSegment?.os || ""),
+                                            },
+                                          };
+                                        });
+                                      }}
+                                      className="accent-amber-500 w-3.5 h-3.5 rounded"
+                                    />
+                                    <span className={cn(
+                                      "text-[9px] font-bold uppercase tracking-wider",
+                                      darkMode ? "text-slate-300" : "text-slate-600"
+                                    )}>
+                                      AO (Ambi Ochi)
+                                    </span>
+                                  </label>
+                                </div>
                               </div>
 
                               {currentMedicalRecord.posteriorSegmentAo ? (

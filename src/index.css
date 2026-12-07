@@ -125,6 +125,31 @@
     border-color: rgba(234, 88, 12, 0.35);
     border-left: 3px solid #f59e0b;
   }
+
+  @keyframes allergy-intermittent-blink {
+    0%, 42%, 100% {
+      opacity: 1;
+      background-color: rgba(220, 38, 38, 0.16);
+      border-color: rgba(220, 38, 38, 0.75);
+      box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.45);
+    }
+    55%, 72% {
+      opacity: 0.28;
+      background-color: rgba(220, 38, 38, 0.34);
+      border-color: rgba(239, 68, 68, 0.95);
+      box-shadow: 0 0 0 5px rgba(220, 38, 38, 0);
+    }
+    82% {
+      opacity: 1;
+      background-color: rgba(220, 38, 38, 0.24);
+      border-color: rgba(220, 38, 38, 0.9);
+      box-shadow: 0 0 10px 1px rgba(220, 38, 38, 0.35);
+    }
+  }
+
+  .animate-allergy-blink {
+    animation: allergy-intermittent-blink 1.4s ease-in-out infinite !important;
+  }
 }
 
 /* Document Form Modal Fullscreen Styles */

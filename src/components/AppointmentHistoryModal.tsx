@@ -568,6 +568,14 @@ export const AppointmentHistoryModal: React.FC<
                                       : "text-slate-800"
                                   )}
                                 >
+                                  {app.isConsultComplet && (
+                                    <span
+                                      className="inline-flex items-center justify-center w-4 h-4 rounded bg-blue-600 text-white text-[9px] font-black mr-1 shrink-0"
+                                      title="Consult Complet"
+                                    >
+                                      C
+                                    </span>
+                                  )}
                                   {app.isControl && (
                                     <span className="text-orange-500 animate-blink-orange font-black mr-1">
                                       R
@@ -652,22 +660,29 @@ export const AppointmentHistoryModal: React.FC<
                                   const parsedStart = safeParseDate(app.startTime);
                                   const isPastApp = parsedStart ? isBefore(parsedStart, new Date()) : false;
                                   return (
-                                    <span
-                                      className={cn(
-                                        "text-[10px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border",
-                                        app.status === "cancelled"
-                                          ? "bg-slate-900/50 border-slate-700 text-slate-500"
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span
+                                        className={cn(
+                                          "text-[10px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border",
+                                          app.status === "cancelled"
+                                            ? "bg-slate-900/50 border-slate-700 text-slate-500"
+                                            : isPastApp
+                                              ? "bg-amber-900/20 border-amber-900/30 text-amber-500"
+                                              : "bg-emerald-900/20 border-emerald-900/30 text-emerald-500"
+                                        )}
+                                      >
+                                        {app.status === "cancelled"
+                                          ? "Anulată"
                                           : isPastApp
-                                            ? "bg-amber-900/20 border-amber-900/30 text-amber-500"
-                                            : "bg-emerald-900/20 border-emerald-900/30 text-emerald-500"
+                                            ? "Finalizată"
+                                            : "Programată"}
+                                      </span>
+                                      {app.status !== "cancelled" && app.isConsultComplet && (
+                                        <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-500/15 border border-blue-500/30 text-blue-600 dark:text-blue-400">
+                                          Consult complet
+                                        </span>
                                       )}
-                                    >
-                                      {app.status === "cancelled"
-                                        ? "Anulată"
-                                        : isPastApp
-                                          ? "Finalizată"
-                                          : "Programată"}
-                                    </span>
+                                    </div>
                                   );
                                 })()
                               )}
