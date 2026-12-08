@@ -35,6 +35,7 @@ import { auth } from "../firebase";
 interface PatientPortalProps {
   db: any;
   appointments: any[];
+  slotAvailability?: any[];
   configs: any[];
   availableUsers: any[];
   profile: { uid: string; displayName: string; role: string; email?: string } | null;
@@ -92,6 +93,7 @@ const formatPhoneNumber = (value: string) => {
 export function PatientPortal({
   db,
   appointments,
+  slotAvailability,
   configs,
   availableUsers,
   profile,
@@ -103,20 +105,32 @@ export function PatientPortal({
 }: PatientPortalProps) {
   const patientEmail = profile?.email || (profile?.displayName?.includes("@") ? profile.displayName : "");
 
-  // Target doctor selector
+  // Target doctor selector (falls back to public schedule configs if external patient device has no cached users)
   const doctors = useMemo(() => {
-    return availableUsers.filter((u) => u.role.startsWith("doctor") || u.role === "doctor1" || u.role === "doctor2" || u.role === "doctor3");
-  }, [availableUsers]);
+    const fromUsers = availableUsers.filter(
+      (u) => u.role.startsWith("doctor") || u.role === "doctor1" || u.role === "doctor2" || u.role === "doctor3",
+    );
+    if (fromUsers.length > 0) return fromUsers;
+    const fromConfigs = configs
+      .filter((c) => typeof c?.doctorId === "string" && c.doctorId.startsWith("doctor"))
+      .map((c, idx) => ({
+        id: c.doctorId,
+        role: c.doctorId,
+        name: `Medic Specialist ${idx + 1}`,
+      }));
+    if (fromConfigs.length > 0) return fromConfigs;
+    return [{ id: "doctor1", role: "doctor1", name: "Medic Specialist" }];
+  }, [availableUsers, configs]);
 
   const [selectedDoctorId, setSelectedDoctorId] = useState<string>(() => {
     return doctors[0]?.role || "doctor1";
   });
 
   useEffect(() => {
-    if (doctors.length > 0 && !selectedDoctorId) {
+    if (doctors.length > 0 && (!selectedDoctorId || !doctors.some((d) => d.role === selectedDoctorId))) {
       setSelectedDoctorId(doctors[0].role);
     }
-  }, [doctors]);
+  }, [doctors, selectedDoctorId]);
 
   // Selected date for calendar view
   const [selectedDate, setSelectedDate] = useState<Date>(() => startOfDay(new Date()));
@@ -276,11 +290,12 @@ export function PatientPortal({
     return tempSlots.filter(s => isAfter(s, new Date())); // Filter out past slots today
   }, [selectedDoctorId, selectedDate, configs]);
 
-  // Check if a slot overlaps an active appointment (zero extra Firestore reads)
+  // Check if a slot overlaps an active appointment using anonymized availability slots (zero extra Firestore reads, zero PII)
+  const activeSlotSources = slotAvailability ?? appointments;
   const isSlotBooked = (time: Date) => {
     const slotStartMs = time.getTime();
     const slotEndMs = slotStartMs + (slotIntervalMinutes || 20) * 60_000;
-    return appointments.some((app) => {
+    return activeSlotSources.some((app) => {
       if (app.doctorId !== selectedDoctorId) return false;
       if (app.status !== "scheduled" && app.status !== "pending_validation") return false;
       const appStartDate = parseISO(app.startTime);
@@ -359,19 +374,18 @@ export function PatientPortal({
     setIsSubmitting(true);
 
     try {
-      // 1. Check 1-hour cooldown condition against Firestore + local appointments
+      const currentUid = auth.currentUser?.uid || profile?.uid || "patient_portal";
+      // 1. Check 1-hour cooldown condition against patient's own bookings (complies with Firestore PII isolation rules)
       const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-      const emailSnap = await getDocs(
-        query(collection(db, "appointments"), where("patientEmail", "==", finalEmail)),
+      const ownBookingsSnap = await getDocs(
+        query(collection(db, "appointments"), where("bookedByUid", "==", currentUid)),
       ).catch(() => null);
 
-      const remoteEmailApps = emailSnap ? emailSnap.docs.map((d) => d.data()) : [];
-      const hasRecentBooking = [...appointments, ...remoteEmailApps].some((app) => {
+      const remoteOwnApps = ownBookingsSnap ? ownBookingsSnap.docs.map((d) => d.data()) : [];
+      const hasRecentBooking = [...appointments, ...remoteOwnApps].some((app) => {
         if (!app?.createdAt) return false;
-        const appEmail = (app.patientEmail || "").toLowerCase().trim();
-        const isEmailMatch = appEmail === finalEmail;
         const createdDate = new Date(app.createdAt);
-        return isEmailMatch && !isNaN(createdDate.getTime()) && createdDate > oneHourAgo;
+        return !isNaN(createdDate.getTime()) && createdDate > oneHourAgo;
       });
 
       if (hasRecentBooking) {
@@ -380,7 +394,7 @@ export function PatientPortal({
         return;
       }
 
-      // 2. Check Firestore overlap for target doctor and reserve slot atomically via transaction
+      // 2. Check Firestore overlap via anonymized slot_availability and reserve slot atomically via transaction
       const calculatedAge = calculateAge(patientBirthDate);
       const appDuration = slotIntervalMinutes || 30;
       const endTime = addMinutes(selectedSlotTime, appDuration);
@@ -388,7 +402,7 @@ export function PatientPortal({
       const slotEndMs = endTime.getTime();
 
       const docAppsSnap = await getDocs(
-        query(collection(db, "appointments"), where("doctorId", "==", selectedDoctorId)),
+        query(collection(db, "slot_availability"), where("doctorId", "==", selectedDoctorId)),
       );
       const hasOverlap = docAppsSnap.docs.some((d) => {
         const data = d.data();
@@ -410,7 +424,6 @@ export function PatientPortal({
         patientSex === "Masculin" ? "M" :
         patientSex === "Feminin" ? "F" :
         patientSex;
-      const currentUid = auth.currentUser?.uid || profile?.uid || "patient_portal";
 
       const appData = {
         patientName: patientName.trim(),
@@ -451,10 +464,16 @@ export function PatientPortal({
         }
         const newAppRef = doc(collection(db, "appointments"));
         tx.set(newAppRef, appData);
+        tx.set(doc(db, "slot_availability", newAppRef.id), {
+          doctorId: selectedDoctorId,
+          startTime: appData.startTime,
+          endTime: appData.endTime,
+          status: "pending_validation",
+        });
         tx.set(lockRef, {
           doctorId: selectedDoctorId,
           slotTime: selectedSlotTime.toISOString(),
-          lockedByName: patientName.trim(),
+          lockedByName: "Rezervare Online",
           lockedByUid: currentUid,
           lockedAt: nowIso,
         });

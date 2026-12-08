@@ -158,6 +158,16 @@ service cloud.firestore {
              isNonEmptyString(data.lockedByUid, 120);
     }
 
+    function isValidSlotAvailability(data) {
+      return data is map &&
+             data.keys().hasAll(['doctorId', 'startTime', 'endTime', 'status']) &&
+             data.keys().hasOnly(['doctorId', 'startTime', 'endTime', 'status']) &&
+             isNonEmptyString(data.doctorId, 60) &&
+             isNonEmptyString(data.startTime, 60) &&
+             isNonEmptyString(data.endTime, 60) &&
+             data.status in ['scheduled', 'pending_validation'];
+    }
+
     function isValidNonGrataPatient(data) {
       return data is map &&
              data.keys().size() <= 15 &&
@@ -173,9 +183,9 @@ service cloud.firestore {
              (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 60));
     }
 
-    // Appointments Collection (Patients can read slot availability & create their own pending booking; only Clinic Staff can update/delete)
+    // Appointments Collection (Patients can read ONLY their own bookings & create pending requests; Clinic Staff manage all)
     match /appointments/{appointmentId} {
-      allow read: if isSignedIn();
+      allow read: if isClinicStaff() || (isVerifiedSignedIn() && resource.data.bookedByUid == request.auth.uid);
       allow create: if isValidDocId(appointmentId) &&
                        isValidAppointment(request.resource.data) &&
                        (isClinicStaff() ||
@@ -184,6 +194,17 @@ service cloud.firestore {
                          request.resource.data.bookedByUid == request.auth.uid));
       allow update: if isClinicStaff() && isValidDocId(appointmentId) && isValidAppointment(request.resource.data);
       allow delete: if isClinicStaff() && isValidDocId(appointmentId);
+    }
+
+    // Anonymized Slot Availability Collection (Zero PII: strictly doctorId, startTime, endTime, status for Patient Portal)
+    match /slot_availability/{slotId} {
+      allow read: if isSignedIn();
+      allow create: if isValidDocId(slotId) &&
+                       isValidSlotAvailability(request.resource.data) &&
+                       (isClinicStaff() ||
+                        (isVerifiedSignedIn() && request.resource.data.status == 'pending_validation'));
+      allow update: if isClinicStaff() && isValidDocId(slotId) && isValidSlotAvailability(request.resource.data);
+      allow delete: if isClinicStaff() && isValidDocId(slotId);
     }
 
     // Medical Records Collection (Clinic Staff ONLY)
@@ -284,12 +305,13 @@ service cloud.firestore {
       allow delete: if isClinicStaff() && userId != 'admin';
     }
 
-    // Slot Locks Collection (Real-time slot reservation for Clinic Staff & verified Patients)
+    // Slot Locks Collection (Staff can list/manage; Patients can get specific lock during booking transaction with anonymized label)
     match /slot_locks/{lockId} {
-      allow read: if isSignedIn();
+      allow get: if isClinicStaff() || isVerifiedSignedIn();
+      allow list: if isClinicStaff();
       allow create, update: if isValidDocId(lockId) &&
                                isValidSlotLock(request.resource.data) &&
-                               (isClinicStaff() || (isVerifiedSignedIn() && request.resource.data.lockedByUid == request.auth.uid));
+                               (isClinicStaff() || (isVerifiedSignedIn() && request.resource.data.lockedByUid == request.auth.uid && request.resource.data.lockedByName == 'Rezervare Online'));
       allow delete: if isValidDocId(lockId) &&
                        (isClinicStaff() || (isVerifiedSignedIn() && resource.data.lockedByUid == request.auth.uid));
     }

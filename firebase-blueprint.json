@@ -208,6 +208,10 @@
         "contactLenses": { "type": "boolean" },
         "treatment": { "type": "string" },
         "examinations": { "type": "array", "items": { "type": "string" } },
+        "alertType": { "type": "string" },
+        "message": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string" },
         "createdAt": { "type": "number" }
       },
       "required": ["patientId", "patientName", "createdAt"]
@@ -243,6 +247,18 @@
         "lockedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["doctorId", "slotTime", "lockedByName", "lockedByUid", "lockedAt"]
+    },
+    "SlotAvailability": {
+      "title": "SlotAvailability",
+      "description": "Anonymized upcoming occupied time slots without any patient PII for Patient Portal availability checks",
+      "type": "object",
+      "properties": {
+        "doctorId": { "type": "string" },
+        "startTime": { "type": "string", "format": "date-time" },
+        "endTime": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["scheduled", "pending_validation"] }
+      },
+      "required": ["doctorId", "startTime", "endTime", "status"]
     },
     "MedicalDocument": {
       "title": "MedicalDocument",
@@ -343,6 +359,10 @@
     "/slot_locks/{lockId}": {
       "schema": "SlotLock",
       "description": "Active slot reservations in the scheduler"
+    },
+    "/slot_availability/{slotId}": {
+      "schema": "SlotAvailability",
+      "description": "Anonymized upcoming occupied time slots without any PII for Patient Portal"
     },
     "/medicalDocuments/{documentId}": {
       "schema": "MedicalDocument",

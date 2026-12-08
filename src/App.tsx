@@ -1378,7 +1378,25 @@ export default function App() {
 
   const [receptionAlerts, setReceptionAlerts] = useState<any[]>([]);
   const [nowTick, setNowTick] = useState<number>(Date.now());
-  const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>(() => {
+    try {
+      const saved = sessionStorage.getItem("clinic_dismissed_alert_ids");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed.filter((id) => typeof id === "string");
+      }
+    } catch {}
+    return [];
+  });
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        "clinic_dismissed_alert_ids",
+        JSON.stringify(dismissedAlertIds.slice(-50)),
+      );
+    } catch {}
+  }, [dismissedAlertIds]);
 
   const [recaptchaVerifying, setRecaptchaVerifying] = useState(false);
 
@@ -1413,7 +1431,8 @@ export default function App() {
       !profile ||
       (profile.role !== "admin" &&
         profile.role !== "frontdesk" &&
-        profile.role !== "seller")
+        profile.role !== "seller" &&
+        profile.role !== "tv")
     ) {
       setReceptionAlerts([]);
       return;
@@ -1430,7 +1449,11 @@ export default function App() {
       (snapshot) => {
         const alertsData: any[] = [];
         snapshot.forEach((docSnap) => {
-          alertsData.push({ id: docSnap.id, ...docSnap.data() });
+          const data = docSnap.data();
+          if (profile.role === "tv" && data?.alertType !== "custom_alert") {
+            return;
+          }
+          alertsData.push({ id: docSnap.id, ...data });
         });
         setReceptionAlerts(alertsData);
       },
@@ -1669,6 +1692,32 @@ export default function App() {
     localStorage.setItem("clinic_login_type", tab);
   };
 
+  const clearSensitiveLocalClinicCaches = useCallback(() => {
+    try {
+      sessionStorage.removeItem("clinic_user");
+      sessionStorage.removeItem("clinic_cached_users");
+      sessionStorage.removeItem("clinic_dismissed_alert_ids");
+      localStorage.removeItem("clinic_user");
+      localStorage.removeItem("clinic_cached_users_v1");
+      localStorage.removeItem("deletedOrdersBackup");
+      localStorage.removeItem("deletedPatientsBackup");
+      localStorage.removeItem("deletedAppointmentsBackup");
+      localStorage.removeItem("deleted_appointments_history_v1");
+      const keysToDelete: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (
+          k &&
+          (k.startsWith("opticenter_draft_mr_") ||
+            k.startsWith("opticenter_draft_backup_"))
+        ) {
+          keysToDelete.push(k);
+        }
+      }
+      keysToDelete.forEach((k) => localStorage.removeItem(k));
+    } catch {}
+  }, []);
+
   useEffect(() => {
     setPersistence(auth, browserLocalPersistence).catch(() => {
       setPersistence(auth, browserSessionPersistence).catch(() => {});
@@ -1738,12 +1787,11 @@ export default function App() {
       } else {
         setGoogleUser(null);
         setProfile(null);
-        sessionStorage.removeItem("clinic_user");
-        localStorage.removeItem("clinic_user");
+        clearSensitiveLocalClinicCaches();
       }
     });
     return () => unsubscribe();
-  }, []);
+  }, [clearSensitiveLocalClinicCaches]);
 
   useEffect(() => {
     const currProfile = profileRef.current;
@@ -2027,6 +2075,10 @@ export default function App() {
   const [weatherError, setWeatherError] = useState<string | null>(null);
   const [isBNRModalOpen, setIsBNRModalOpen] = useState(false);
   const [isCNASModalOpen, setIsCNASModalOpen] = useState(false);
+  const [isCustomAlertModalOpen, setIsCustomAlertModalOpen] = useState(false);
+  const [customAlertMessage, setCustomAlertMessage] = useState("");
+  const [customAlertError, setCustomAlertError] = useState<string | null>(null);
+  const [isSendingCustomAlert, setIsSendingCustomAlert] = useState(false);
   const [showAdminAppointments, setShowAdminAppointments] = useState(false);
 
   const [isWhatsAppModalOpen, setIsWhatsAppModalOpen] = useState(false);
@@ -3367,9 +3419,118 @@ export default function App() {
     setDismissedAlertIds((prev) => [...prev, alertId]);
   }, []);
 
+  const handleSendCustomAlert = async () => {
+    const rawTrimmed = customAlertMessage.trim();
+    if (!rawTrimmed) {
+      setCustomAlertError("Introduceți mesajul alertei.");
+      return;
+    }
+    const trimmedMsg =
+      rawTrimmed.charAt(0).toLocaleUpperCase("ro-RO") + rawTrimmed.slice(1);
+    setIsSendingCustomAlert(true);
+    setCustomAlertError(null);
+    try {
+      const alertDocId = `staff_alert_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const senderLabel = (
+        profile?.displayName ||
+        getRoleLabel(profile?.role || "admin") ||
+        "Personal"
+      ).slice(0, 180);
+      await setDoc(doc(db, "reception_alerts", alertDocId), {
+        id: alertDocId,
+        alertType: "custom_alert",
+        patientId: "staff_alert",
+        patientName: senderLabel,
+        message: trimmedMsg,
+        senderName: senderLabel,
+        senderRole: profile?.role || "",
+        createdAt: Date.now(),
+      });
+      setCustomAlertMessage("");
+      setIsCustomAlertModalOpen(false);
+      setSuccessMessage("Alerta a fost trimisă!");
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, "reception_alerts");
+      setCustomAlertError("Eroare la trimiterea alertei. Verificați conexiunea.");
+    } finally {
+      setIsSendingCustomAlert(false);
+    }
+  };
+
+  const resolveMedicalRecordForAlert = useCallback(
+    async (alertItem: any): Promise<MedicalRecord | null> => {
+      const targetId = typeof alertItem?.patientId === "string" ? alertItem.patientId.trim() : "";
+      const targetName = typeof alertItem?.patientName === "string" ? alertItem.patientName.trim() : "";
+
+      let record: MedicalRecord | undefined =
+        (targetId ? medicalRecords.find((r) => r.id === targetId) : undefined) ||
+        (targetName
+          ? medicalRecords.find(
+              (r) =>
+                r.patientName &&
+                (arePatientNamesMatching(r.patientName, targetName) ||
+                  r.patientName.toLowerCase().trim() === targetName.toLowerCase()),
+            )
+          : undefined);
+
+      if (!record && targetId && targetId !== "staff_alert") {
+        try {
+          const recSnap = await getDoc(doc(db, "medicalRecords", targetId));
+          if (recSnap.exists()) {
+            record = { id: recSnap.id, ...(recSnap.data() as any) } as MedicalRecord;
+          }
+        } catch (err) {
+          console.warn("Notice fetching medical record from alert ID:", err);
+        }
+      }
+
+      if (!record && targetName) {
+        try {
+          const nameVariants = Array.from(
+            new Set([targetName, targetName.toUpperCase()]),
+          );
+          for (const variant of nameVariants) {
+            const qSnap = await getDocs(
+              query(
+                collection(db, "medicalRecords"),
+                where("patientName", "==", variant),
+                limit(5),
+              ),
+            );
+            const matchedDoc = qSnap.docs.find((d) => {
+              const data = d.data();
+              return (
+                data?.patientName &&
+                arePatientNamesMatching(data.patientName, targetName)
+              );
+            });
+            if (matchedDoc) {
+              record = { id: matchedDoc.id, ...(matchedDoc.data() as any) } as MedicalRecord;
+              break;
+            }
+          }
+        } catch (err) {
+          console.warn("Notice querying medical record from alert name:", err);
+        }
+      }
+
+      if (!record) return null;
+
+      setMedicalRecords((prev) => {
+        if (prev.some((r) => r.id === record!.id)) {
+          return prev.map((r) => (r.id === record!.id ? record! : r));
+        }
+        return [record!, ...prev];
+      });
+
+      return record;
+    },
+    [medicalRecords],
+  );
+
   const handleOpenRecordFromAlert = useCallback(
-    (alertItem: any) => {
-      const record = medicalRecords.find((r) => r.id === alertItem.patientId);
+    async (alertItem: any) => {
+      const record = await resolveMedicalRecordForAlert(alertItem);
       if (record) {
         if (closeModalTimeoutRef.current) {
           clearTimeout(closeModalTimeoutRef.current);
@@ -3390,25 +3551,15 @@ export default function App() {
         setIsMedicalRecordModalOpen(true);
       }
     },
-    [medicalRecords, appointments],
+    [resolveMedicalRecordForAlert, appointments],
   );
 
   const handleOpenNewOrderFromAlert = useCallback(
-    (alertItem: any) => {
-      const record =
-        medicalRecords.find((r) => r.id === alertItem.patientId) ||
-        medicalRecords.find(
-          (r) =>
-            r.patientName &&
-            alertItem.patientName &&
-            r.patientName.toLowerCase().trim() ===
-              alertItem.patientName.toLowerCase().trim(),
-        );
+    async (alertItem: any) => {
+      const record = await resolveMedicalRecordForAlert(alertItem);
       if (record) {
-        const apt = appointments.find(
-          (a) =>
-            a.patientName === record.patientName &&
-            a.patientPhone === record.patientPhone,
+        const apt = appointments.find((a) =>
+          isMedicalRecordMatchForAppointment(record, a),
         );
         setCurrentMedicalRecord(normalizeMedicalRecordShape(record));
         setActiveAppointment(apt || null);
@@ -3425,7 +3576,7 @@ export default function App() {
         setIsNewOrderPatientModalOpen(true);
       }
     },
-    [medicalRecords, appointments],
+    [resolveMedicalRecordForAlert, appointments],
   );
 
   const auditFilteredLogs = useMemo(() => {
@@ -5045,7 +5196,7 @@ export default function App() {
         if (Array.isArray(parsed) && parsed.length > 0) {
           const sanitized = parsed
             .filter((u: any) => !isLegacyPhantomReceptionUser(u))
-            .map(({ pass: _plainPass, ...rest }: any) => rest);
+            .map(({ pass: _plainPass, passHash: _passHash, ...rest }: any) => rest);
           if (sanitized.length > 0) {
             return deduplicateUsers(sanitized);
           }
@@ -5077,7 +5228,7 @@ export default function App() {
           return u;
         });
         try {
-          const cacheSafe = cleanNext.map(({ pass: _plainPass, ...rest }) => rest);
+          const cacheSafe = cleanNext.map(({ pass: _plainPass, passHash: _passHash, ...rest }) => rest);
           const serialized = JSON.stringify(cacheSafe);
           sessionStorage.setItem("clinic_cached_users", serialized);
           localStorage.setItem("clinic_cached_users_v1", serialized);
@@ -5472,6 +5623,11 @@ export default function App() {
     orderNumber: string;
     patientName: string;
   } | null>(null);
+  const [slotAvailability, setSlotAvailability] = useState<
+    { id: string; doctorId: string; startTime: string; endTime: string; status: string }[]
+  >([]);
+  const syncedSlotAvailabilityRef = useRef<Record<string, string>>({});
+  const hasReconciledAvailabilityRef = useRef<boolean>(false);
   const [standalonePortalBypass, setStandalonePortalBypass] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     return (
@@ -5909,6 +6065,8 @@ export default function App() {
   useEffect(() => {
     syncClinicSettingsFromFirebase(isAuthorizedClinicStaffEmail(googleUser?.email));
   }, [syncClinicSettingsFromFirebase, googleUser?.email]);
+
+  const probedNoShowRecKeysRef = useRef<Set<string>>(new Set());
 
   // La deschiderea configurărilor sau gestiunii, folosim cache-ul de 30 minute dacă datele sunt deja proaspete
   useEffect(() => {
@@ -7366,8 +7524,22 @@ export default function App() {
     failedAttempts: number;
     blockedUntil: number;
   }>({ failedAttempts: 0, blockedUntil: 0 });
+  const [lockNowTs, setLockNowTs] = useState<number>(() => Date.now());
 
-  const isLoginBlocked = false;
+  const isLoginBlocked = loginLockData.blockedUntil > lockNowTs;
+
+  useEffect(() => {
+    if (loginLockData.blockedUntil <= Date.now()) return;
+    setLockNowTs(Date.now());
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setLockNowTs(now);
+      if (now >= loginLockData.blockedUntil) {
+        clearInterval(timer);
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [loginLockData.blockedUntil]);
 
   useEffect(() => {
     if (isLoginBlocked) {
@@ -8920,6 +9092,7 @@ export default function App() {
 
     if ((!profile && !(standalonePortalBypass && (googleUser || auth.currentUser))) || (!googleUser && !auth.currentUser)) {
       setAppointments([]);
+      setSlotAvailability([]);
       setConfigs([]);
       setMedicalRecords([]);
       setMedicalDocuments([]);
@@ -8927,34 +9100,181 @@ export default function App() {
       return;
     }
 
-    // 2. Appointments (Smart / Lazy Loading)
-    // Ecranul TV încarcă exclusiv programările începând de astăzi; celelalte roluri încarcă ultimele 30 de zile + viitor.
-    const thirtyDaysAgoISO = subDays(startOfDay(new Date()), 30).toISOString();
-    const appointmentsStartISO =
-      profile?.role === "tv"
-        ? startOfDay(new Date()).toISOString()
-        : thirtyDaysAgoISO;
-    const unsubAppointments = onSnapshot(
-      query(
-        collection(db, "appointments"),
-        where("startTime", ">=", appointmentsStartISO),
-      ),
-      (snapshot) => {
-        setAppointments((prev) => {
-          const fresh = snapshot.docs.map(
-            (doc) => ({ id: doc.id, ...doc.data() }) as Appointment,
+    const activeEmailForListeners = googleUser?.email || auth.currentUser?.email;
+    const activeUidForListeners = googleUser?.uid || auth.currentUser?.uid || "";
+    const isClinicStaffSession =
+      isAuthorizedClinicStaffEmail(activeEmailForListeners) &&
+      profile?.role !== "patient" &&
+      !(standalonePortalBypass && !profile);
+
+    // 2. Appointments / Slot Availability (PII isolated from Patient Portal)
+    let unsubAppointments: () => void = () => {};
+    let unsubSlotAvailability: () => void = () => {};
+
+    if (!isClinicStaffSession) {
+      hasReconciledAvailabilityRef.current = false;
+      syncedSlotAvailabilityRef.current = {};
+      // Patient Portal: read strictly anonymized slot availability + ONLY own bookedByUid appointments
+      const todayStartISO = startOfDay(new Date()).toISOString();
+      unsubSlotAvailability = onSnapshot(
+        query(
+          collection(db, "slot_availability"),
+          where("startTime", ">=", todayStartISO),
+        ),
+        (snapshot) => {
+          setSlotAvailability(
+            snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as any) })),
           );
-          const freshIds = new Set(fresh.map((a) => a.id));
-          const preservedOlder = prev.filter(
-            (a) => !freshIds.has(a.id) && a.startTime < appointmentsStartISO,
-          );
-          return [...fresh, ...preservedOlder];
-        });
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, "appointments");
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.GET, "slot_availability");
+        },
+      );
+
+      if (activeUidForListeners) {
+        unsubAppointments = onSnapshot(
+          query(
+            collection(db, "appointments"),
+            where("bookedByUid", "==", activeUidForListeners),
+          ),
+          (snapshot) => {
+            setAppointments(
+              snapshot.docs.map(
+                (doc) => ({ id: doc.id, ...doc.data() }) as Appointment,
+              ),
+            );
+          },
+          (error) => {
+            handleFirestoreError(error, OperationType.GET, "appointments");
+          },
+        );
+      } else {
+        setAppointments([]);
       }
-    );
+    } else {
+      // Clinic Staff / TV: load appointments (TV starting today, staff last 30 days + future)
+      const todayStartISO = startOfDay(new Date()).toISOString();
+      const thirtyDaysAgoISO = subDays(startOfDay(new Date()), 30).toISOString();
+      const appointmentsStartISO =
+        profile?.role === "tv" ? todayStartISO : thirtyDaysAgoISO;
+      unsubAppointments = onSnapshot(
+        query(
+          collection(db, "appointments"),
+          where("startTime", ">=", appointmentsStartISO),
+        ),
+        (snapshot) => {
+          setAppointments((prev) => {
+            const fresh = snapshot.docs.map(
+              (doc) => ({ id: doc.id, ...doc.data() }) as Appointment,
+            );
+            const freshIds = new Set(fresh.map((a) => a.id));
+            const preservedOlder = prev.filter(
+              (a) => !freshIds.has(a.id) && a.startTime < appointmentsStartISO,
+            );
+            return [...fresh, ...preservedOlder];
+          });
+
+          // Keep anonymized slot_availability synchronized for Patient Portal (staff roles only, not TV)
+          if (profile?.role && profile.role !== "tv") {
+            const buildAvailPayload = (data: any) => {
+              if (
+                !data ||
+                typeof data.doctorId !== "string" ||
+                !data.doctorId.trim() ||
+                typeof data.startTime !== "string" ||
+                !data.startTime.trim() ||
+                data.startTime < todayStartISO ||
+                (data.status !== "scheduled" && data.status !== "pending_validation")
+              ) {
+                return null;
+              }
+              const parsedStartMs = Date.parse(data.startTime);
+              const computedEnd =
+                typeof data.endTime === "string" && data.endTime.trim()
+                  ? data.endTime.trim().slice(0, 60)
+                  : Number.isFinite(parsedStartMs)
+                    ? new Date(parsedStartMs + 30 * 60_000).toISOString()
+                    : data.startTime.trim().slice(0, 60);
+              return {
+                doctorId: data.doctorId.trim().slice(0, 60),
+                startTime: data.startTime.trim().slice(0, 60),
+                endTime: computedEnd,
+                status: data.status as "scheduled" | "pending_validation",
+              };
+            };
+
+            if (!hasReconciledAvailabilityRef.current) {
+              hasReconciledAvailabilityRef.current = true;
+              const upcomingActiveMap = new Map<string, ReturnType<typeof buildAvailPayload>>();
+              snapshot.docs.forEach((d) => {
+                const payload = buildAvailPayload(d.data());
+                if (payload) {
+                  upcomingActiveMap.set(d.id, payload);
+                }
+              });
+              getDocs(
+                query(
+                  collection(db, "slot_availability"),
+                  where("startTime", ">=", todayStartISO),
+                ),
+              )
+                .then(async (availSnap) => {
+                  const existingMap = new Map<string, any>();
+                  availSnap.docs.forEach((d) => existingMap.set(d.id, d.data()));
+                  const ops: Array<() => Promise<void>> = [];
+                  upcomingActiveMap.forEach((payload, id) => {
+                    if (!payload) return;
+                    const sig = `${payload.doctorId}|${payload.startTime}|${payload.endTime}|${payload.status}`;
+                    const existing = existingMap.get(id);
+                    const existingSig = existing
+                      ? `${existing.doctorId}|${existing.startTime}|${existing.endTime}|${existing.status}`
+                      : "";
+                    syncedSlotAvailabilityRef.current[id] = sig;
+                    if (sig !== existingSig) {
+                      ops.push(() => setDoc(doc(db, "slot_availability", id), payload));
+                    }
+                  });
+                  existingMap.forEach((_val, id) => {
+                    if (!upcomingActiveMap.has(id)) {
+                      syncedSlotAvailabilityRef.current[id] = "DELETED";
+                      ops.push(() => deleteDoc(doc(db, "slot_availability", id)));
+                    }
+                  });
+                  for (let i = 0; i < ops.length; i += 20) {
+                    await Promise.allSettled(ops.slice(i, i + 20).map((fn) => fn()));
+                  }
+                })
+                .catch(() => {});
+            } else {
+              snapshot.docChanges().forEach((change) => {
+                const docId = change.doc.id;
+                if (change.type === "removed") {
+                  if (syncedSlotAvailabilityRef.current[docId] !== "DELETED") {
+                    syncedSlotAvailabilityRef.current[docId] = "DELETED";
+                    deleteDoc(doc(db, "slot_availability", docId)).catch(() => {});
+                  }
+                } else {
+                  const payload = buildAvailPayload(change.doc.data());
+                  if (payload) {
+                    const sig = `${payload.doctorId}|${payload.startTime}|${payload.endTime}|${payload.status}`;
+                    if (syncedSlotAvailabilityRef.current[docId] !== sig) {
+                      syncedSlotAvailabilityRef.current[docId] = sig;
+                      setDoc(doc(db, "slot_availability", docId), payload).catch(() => {});
+                    }
+                  } else if (syncedSlotAvailabilityRef.current[docId] !== "DELETED") {
+                    syncedSlotAvailabilityRef.current[docId] = "DELETED";
+                    deleteDoc(doc(db, "slot_availability", docId)).catch(() => {});
+                  }
+                }
+              });
+            }
+          }
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.GET, "appointments");
+        }
+      );
+    }
 
     // 3. Configs
     const unsubConfigs = onSnapshot(
@@ -8995,6 +9315,7 @@ export default function App() {
       setNonGrataPatients([]);
       return () => {
         unsubAppointments();
+        unsubSlotAvailability();
         unsubConfigs();
       };
     }
@@ -9135,6 +9456,7 @@ export default function App() {
 
     return () => {
       unsubAppointments();
+      unsubSlotAvailability();
       unsubConfigs();
       unsubMedicalRecords();
       unsubMedicalDocuments();
@@ -9151,12 +9473,16 @@ export default function App() {
 
     const emailKey = googleUser.email.toLowerCase().replace(/[^a-z0-9]/g, "_");
 
-    setLoginLockData({ failedAttempts: 0, blockedUntil: 0 });
     try {
-      localStorage.setItem(`clinic_login_failed_attempts_${emailKey}`, "0");
-      localStorage.setItem(`clinic_login_blocked_until_${emailKey}`, "0");
+      const cachedAttempts = Number(localStorage.getItem(`clinic_login_failed_attempts_${emailKey}`) || "0") || 0;
+      const cachedBlockedUntil = Number(localStorage.getItem(`clinic_login_blocked_until_${emailKey}`) || "0") || 0;
+      if (cachedBlockedUntil > Date.now()) {
+        setLoginLockData({ failedAttempts: cachedAttempts, blockedUntil: cachedBlockedUntil });
+      } else {
+        setLoginLockData({ failedAttempts: cachedAttempts, blockedUntil: 0 });
+      }
     } catch {
-      // ignore
+      setLoginLockData({ failedAttempts: 0, blockedUntil: 0 });
     }
 
     const unsubLock = onSnapshot(
@@ -10103,7 +10429,7 @@ export default function App() {
   };
 
   const handleLogin = async () => {
-    if (!selectedLoginUser) return;
+    if (!selectedLoginUser || isLoginBlocked) return;
 
     try {
       setRecaptchaVerifying(true);
@@ -10364,14 +10690,22 @@ export default function App() {
       } else {
         setLoginError(true);
         const emailKey = (googleUser?.email || auth.currentUser?.email || "unknown").toLowerCase().replace(/[^a-z0-9]/g, "_");
-        const updatedLock = { failedAttempts: 0, blockedUntil: 0 };
+        const MAX_FAILED_ATTEMPTS = 5;
+        const LOCK_DURATION_MS = 2 * 60 * 1000;
+        const baseFailed = loginLockData.blockedUntil > Date.now()
+          ? loginLockData.failedAttempts
+          : (loginLockData.failedAttempts >= MAX_FAILED_ATTEMPTS ? 0 : (loginLockData.failedAttempts || 0));
+        const nextFailed = baseFailed + 1;
+        const nextBlockedUntil = nextFailed >= MAX_FAILED_ATTEMPTS ? Date.now() + LOCK_DURATION_MS : 0;
+        const updatedLock = { failedAttempts: nextFailed, blockedUntil: nextBlockedUntil };
         setLoginLockData(updatedLock);
         setDoc(doc(db, "settings", `login_lock_${emailKey}`), updatedLock, { merge: true }).catch((dbErr) =>
-          console.error("Error resetting login lock status:", dbErr)
+          console.error("Error updating login lock status:", dbErr)
         );
-        localStorage.setItem(`clinic_login_failed_attempts_${emailKey}`, "0");
-        localStorage.setItem(`clinic_login_blocked_until_${emailKey}`, "0");
-        alert("Parolă incorectă!");
+        try {
+          localStorage.setItem(`clinic_login_failed_attempts_${emailKey}`, String(nextFailed));
+          localStorage.setItem(`clinic_login_blocked_until_${emailKey}`, String(nextBlockedUntil));
+        } catch {}
       }
     } catch (error) {
       console.error("Login error:", error);
@@ -10852,8 +11186,10 @@ export default function App() {
     try {
       setProfile(null);
       setShowAdminAppointments(false);
-      sessionStorage.removeItem("clinic_user");
-      localStorage.removeItem("clinic_user");
+      setDeletedOrdersBackup(null);
+      setDeletedPatientsBackup([]);
+      setDeletedAppointmentsBackup([]);
+      clearSensitiveLocalClinicCaches();
       setGoogleUser(null);
       await signOut(auth);
     } catch (err) {
@@ -14912,6 +15248,72 @@ export default function App() {
       .sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime());
   }, [appointments, slotMetadataMap, medicalRecords]);
 
+  useEffect(() => {
+    if (!isConfigModalOpen || configActiveTab !== "noshow" || noShowAppointments.length === 0) return;
+    if (!profile || profile.role === "tv" || profile.role === "patient") return;
+
+    const candidatesToFetch: Appointment[] = [];
+    for (const app of noShowAppointments) {
+      const slotMeta = slotMetadataMap.get(app.id);
+      if (slotMeta?.matchingRecord) continue;
+      const medId = (app as any).medicalRecordId || "";
+      const probeKey =
+        medId ||
+        `${(app.patientName || "").trim().toLowerCase()}_${(app.patientPhone || "").replace(/\D/g, "")}`;
+      if (!probeKey || probeKey === "_" || probedNoShowRecKeysRef.current.has(probeKey)) continue;
+      probedNoShowRecKeysRef.current.add(probeKey);
+      candidatesToFetch.push(app);
+      if (candidatesToFetch.length >= 25) break;
+    }
+
+    if (candidatesToFetch.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      const discovered: MedicalRecord[] = [];
+      for (const app of candidatesToFetch) {
+        if (cancelled) return;
+        try {
+          let found: MedicalRecord | null = null;
+          const medId = (app as any).medicalRecordId;
+          if (medId) {
+            const snap = await getDoc(doc(db, "medicalRecords", medId)).catch(() => null);
+            if (snap && snap.exists()) {
+              found = { id: snap.id, ...(snap.data() as any) } as MedicalRecord;
+            }
+          }
+          if (!found && app.patientName?.trim()) {
+            const stdId = `${app.patientName.trim()}_${(app.patientPhone || "").trim()}`
+              .replace(/\s+/g, "_")
+              .toLowerCase();
+            if (stdId && stdId !== "_") {
+              const snap = await getDoc(doc(db, "medicalRecords", stdId)).catch(() => null);
+              if (snap && snap.exists()) {
+                const rec = { id: snap.id, ...(snap.data() as any) } as MedicalRecord;
+                if (isMedicalRecordMatchForAppointment(rec, app)) {
+                  found = rec;
+                }
+              }
+            }
+          }
+          if (found) discovered.push(found);
+        } catch {}
+      }
+
+      if (!cancelled && discovered.length > 0) {
+        setMedicalRecords((prev) => {
+          const map = new Map(prev.map((r) => [r.id, r]));
+          discovered.forEach((r) => map.set(r.id, r));
+          return Array.from(map.values());
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isConfigModalOpen, configActiveTab, noShowAppointments, slotMetadataMap, profile?.role]);
+
   const handleMarkNoShowAsPresent = async (app: Appointment) => {
     if (!app?.id || markingNoShowId === app.id) return;
     setMarkingNoShowId(app.id);
@@ -14936,7 +15338,7 @@ export default function App() {
       );
 
       const slotMeta = slotMetadataMap.get(app.id);
-      const matchingRec =
+      let matchingRec: MedicalRecord | null =
         slotMeta?.matchingRecord ||
         findPatientMedicalRecord(
           app.patientName,
@@ -14946,6 +15348,52 @@ export default function App() {
           app.patientBirthDate
         ) ||
         null;
+
+      if (!matchingRec) {
+        const medId = (app as any).medicalRecordId;
+        if (medId) {
+          const snap = await getDoc(doc(db, "medicalRecords", medId)).catch(() => null);
+          if (snap && snap.exists()) {
+            matchingRec = { id: snap.id, ...(snap.data() as any) } as MedicalRecord;
+          }
+        }
+        if (!matchingRec && app.patientName?.trim()) {
+          const stdId = `${app.patientName.trim()}_${(app.patientPhone || "").trim()}`
+            .replace(/\s+/g, "_")
+            .toLowerCase();
+          if (stdId && stdId !== "_") {
+            const snap = await getDoc(doc(db, "medicalRecords", stdId)).catch(() => null);
+            if (snap && snap.exists()) {
+              const candidate = { id: snap.id, ...(snap.data() as any) } as MedicalRecord;
+              if (isMedicalRecordMatchForAppointment(candidate, app)) {
+                matchingRec = candidate;
+              }
+            }
+          }
+        }
+        if (!matchingRec && app.patientName?.trim()) {
+          const qSnap = await getDocs(
+            query(
+              collection(db, "medicalRecords"),
+              where("patientName", "==", app.patientName.trim()),
+              limit(5),
+            ),
+          ).catch(() => null);
+          if (qSnap && !qSnap.empty) {
+            const candidates = qSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }) as MedicalRecord);
+            matchingRec =
+              candidates.find((r) => isMedicalRecordMatchForAppointment(r, app)) ||
+              findPatientMedicalRecord(
+                app.patientName,
+                app.patientPhone,
+                app.patientCnp,
+                candidates,
+                app.patientBirthDate,
+              ) ||
+              null;
+          }
+        }
+      }
 
       if (matchingRec) {
         const existingHistory: PrescriptionHistoryItem[] = Array.isArray(matchingRec.prescriptionHistory)
@@ -15010,7 +15458,9 @@ export default function App() {
         };
 
         setMedicalRecords((prev) =>
-          prev.map((r) => (r.id === matchingRec.id ? updatedRecObj : r))
+          prev.some((r) => r.id === matchingRec!.id)
+            ? prev.map((r) => (r.id === matchingRec!.id ? updatedRecObj : r))
+            : [updatedRecObj, ...prev]
         );
 
         if (currentMedicalRecordRef.current?.id === matchingRec.id) {
@@ -22954,6 +23404,7 @@ export default function App() {
       <PatientPortal
         db={db}
         appointments={appointments}
+        slotAvailability={slotAvailability}
         configs={configs}
         availableUsers={availableUsers}
         profile={activePatientProfile}
@@ -23482,11 +23933,11 @@ export default function App() {
 
                   {isLoginBlocked ? (
                     <p className="text-[11px] text-red-500 font-bold bg-red-500/10 p-2 rounded-lg border border-red-500/20">
-                      ⚠️ Ai introdus parola greșită și ești blocat!
+                      ⚠️ Acces blocat temporar ({Math.max(1, Math.ceil((loginLockData.blockedUntil - lockNowTs) / 1000))}s)!
                     </p>
                   ) : loginError ? (
                     <p className="text-[11px] text-red-400 font-bold">
-                      Parolă incorectă!
+                      Parolă incorectă! ({Math.max(0, 5 - loginLockData.failedAttempts)} încercări rămase)
                     </p>
                   ) : null}
 
@@ -23633,11 +24084,11 @@ export default function App() {
 
                         {isLoginBlocked ? (
                           <p className="text-[10px] text-red-500 font-bold bg-red-500/10 p-1.5 rounded">
-                            ⚠️ Blocat temporar!
+                            ⚠️ Blocat temporar ({Math.max(1, Math.ceil((loginLockData.blockedUntil - lockNowTs) / 1000))}s)!
                           </p>
                         ) : loginError ? (
                           <p className="text-[10px] text-red-400 font-bold">
-                            Parolă incorectă!
+                            Parolă incorectă! ({Math.max(0, 5 - loginLockData.failedAttempts)} încercări rămase)
                           </p>
                         ) : null}
 
@@ -23733,7 +24184,7 @@ export default function App() {
                     darkMode ? "text-red-300" : "text-red-700"
                   )}
                 >
-                  Ai introdus parola greșită și ești blocat!
+                  Prea multe parole greșite. Reîncercați în {Math.max(1, Math.ceil((loginLockData.blockedUntil - lockNowTs) / 1000))} secunde.
                 </p>
               </div>
             )}
@@ -23837,6 +24288,7 @@ export default function App() {
       <PatientPortal
         db={db}
         appointments={appointments}
+        slotAvailability={slotAvailability}
         configs={configs}
         availableUsers={availableUsers}
         profile={profile}
@@ -25018,8 +25470,8 @@ export default function App() {
       </nav>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-8">
-        {/* Reception Alerts Popups */}
-        {profile?.role !== "tv" && activeAlerts.length > 0 && (
+        {/* Reception & TV Alerts Popups */}
+        {activeAlerts.length > 0 && (
           <ReceptionAlertsBanner
             activeAlerts={activeAlerts}
             medicalRecords={medicalRecords}
@@ -29239,6 +29691,103 @@ export default function App() {
             />
           )}
 
+        {isCustomAlertModalOpen && (
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
+            <div
+              className={cn(
+                "w-full max-w-md rounded-2xl border shadow-2xl p-5 space-y-4",
+                darkMode
+                  ? "bg-[#111827] border-slate-800 text-slate-100"
+                  : "bg-white border-slate-200 text-slate-900",
+              )}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-red-600 text-white">
+                    <AlertTriangle className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-black uppercase tracking-wide text-red-600 dark:text-red-400">
+                      Trimite Alertă
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Apare sus pe TV, Recepție și Administrator.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsCustomAlertModalOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  title="Închide"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <textarea
+                  value={customAlertMessage}
+                  autoCapitalize="sentences"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const formatted = val.replace(
+                      /^(\s*)(\S)/,
+                      (_, ws, ch) => ws + ch.toLocaleUpperCase("ro-RO"),
+                    );
+                    setCustomAlertMessage(formatted);
+                    if (customAlertError) setCustomAlertError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      if (!isSendingCustomAlert) handleSendCustomAlert();
+                    }
+                  }}
+                  maxLength={500}
+                  rows={3}
+                  autoFocus
+                  placeholder="Scrieți mesajul alertei..."
+                  className={cn(
+                    "w-full p-3 rounded-xl border text-xs font-medium outline-none focus:ring-2 focus:ring-red-500 resize-none",
+                    darkMode
+                      ? "bg-slate-900 border-slate-700 text-slate-100 placeholder:text-slate-500"
+                      : "bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400",
+                  )}
+                />
+                {customAlertError && (
+                  <p className="text-[11px] font-bold text-red-600 dark:text-red-400">
+                    {customAlertError}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsCustomAlertModalOpen(false)}
+                  className={cn(
+                    "px-4 py-2 rounded-xl text-xs font-bold border cursor-pointer transition-colors",
+                    darkMode
+                      ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
+                      : "bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200",
+                  )}
+                >
+                  Anulează
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSendCustomAlert}
+                  disabled={isSendingCustomAlert || !customAlertMessage.trim()}
+                  className="px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider bg-red-600 hover:bg-red-700 text-white cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  {isSendingCustomAlert ? "Se trimite..." : "Trimite Alertă"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
       {/* Phone Edit Modal */}
       <PhoneEditModal
         isOpen={isPhoneEditModalOpen}
@@ -29342,6 +29891,29 @@ export default function App() {
               </span>
             </button>
           )}
+
+          {/* ALERT Button (Above CNAS if present, or above PNG) */}
+          {profile?.role &&
+            (profile.role as Role) !== "tv" &&
+            (profile.role as Role) !== "patient" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomAlertMessage("");
+                  setCustomAlertError(null);
+                  setIsCustomAlertModalOpen(true);
+                }}
+                className={cn(
+                  "w-12 h-12 rounded-full border shadow-sm flex items-center justify-center text-[11px] font-black uppercase tracking-wider cursor-pointer transition-colors shrink-0",
+                  darkMode
+                    ? "bg-red-600 border-red-500 hover:bg-red-500 text-white"
+                    : "bg-red-600 border-red-700 hover:bg-red-700 text-white",
+                )}
+                title="Trimite Alertă către TV, Recepție și Administrator"
+              >
+                ALERT
+              </button>
+            )}
 
           {/* CNAS Codes Button (Doctors Only) */}
           {isDoctor && (

@@ -26,6 +26,47 @@ export const ReceptionAlertsBanner: React.FC<ReceptionAlertsBannerProps> = React
   return (
     <div className="mb-3 space-y-2.5">
       {activeAlerts.map((alert, alertIdx) => {
+        if (alert.alertType === "custom_alert") {
+          return (
+            <div
+              key={`reception-alert-${alert.id || "alert"}-${alertIdx}`}
+              title={alert.senderName ? `Trimis de ${alert.senderName}` : undefined}
+              className={cn(
+                "py-2.5 px-4 rounded-xl border border-l-4 border-l-red-600 flex items-center gap-3 shadow-xs relative overflow-hidden animate-allergy-blink",
+                darkMode
+                  ? "bg-red-950/35 border-red-500 text-red-300"
+                  : "bg-red-50 border-red-500 text-red-700"
+              )}
+            >
+              <div className="p-1.5 rounded-lg bg-red-600 text-white shrink-0">
+                <AlertTriangle className="w-4 h-4" />
+              </div>
+
+              <div className="flex-1 min-w-0 pr-8 flex items-center gap-x-3 gap-y-1.5 flex-wrap text-xs font-medium">
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="font-extrabold text-xs uppercase tracking-wide text-red-700 dark:text-red-300">
+                    ALERT
+                  </span>
+                </div>
+
+                <span className="text-red-400 dark:text-red-700 hidden md:inline">|</span>
+
+                <span className="font-semibold text-xs text-red-700 dark:text-red-200 break-words">
+                  {alert.message || alert.patientName}
+                </span>
+              </div>
+
+              <button
+                onClick={() => onDismissAlert(alert.id)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-full transition-colors hover:bg-red-200/70 dark:hover:bg-red-900/40 text-red-600 hover:text-red-800 dark:text-red-400 dark:hover:text-red-200 cursor-pointer"
+                title="Ascunde"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        }
+
         const recDetails: string[] = [];
         const patientRecord = medicalRecords.find((r) => r.id === alert.patientId);
         const prescriptions = patientRecord?.prescriptionHistory || [];
