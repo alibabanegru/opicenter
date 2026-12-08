@@ -217,14 +217,6 @@ export const normalizeDiacritics = (str: string): string => {
     .replace(/[îÎ]/g, (c) => (c === "Î" ? "I" : "i"));
 };
 
-export const normalizeNameWords = (n: string): string[] => {
-  const normalized = normalizeDiacritics(n).toLowerCase().trim();
-  return normalized
-    .replace(/[-_//\\+]/g, " ")
-    .split(/\s+/)
-    .filter(Boolean);
-};
-
 /**
  * Searches for a query string anywhere within a patient name.
  * Supports:
@@ -1493,21 +1485,6 @@ export const calculateDetailedAge = (
   return `${years}${yearText},${months}${monthText}`;
 };
 
-export const calculateTurningAge = (
-  birthDate?: string,
-  patientAge?: number,
-  referenceDate: Date = new Date(),
-): number | undefined => {
-  if (birthDate) {
-    const age = calculateAge(birthDate, referenceDate);
-    if (age !== undefined) return age + 1;
-  }
-  if (patientAge !== undefined && patientAge !== null && !isNaN(patientAge) && patientAge > 0) {
-    return Number(patientAge) + 1;
-  }
-  return undefined;
-};
-
 export const isValidPhone = (phone: string) => {
   if (!phone) return false;
   let digits = phone.replace(/\D/g, "");
@@ -1552,8 +1529,6 @@ export const DEFAULT_EXAMINATIONS: Examinations = {
   capsulotomieLaser: "",
   slt: "",
 };
-
-export const TODAY_STR = new Date().toISOString().split("T")[0];
 
 export const MYOPIA_GIRLS_DATA = [
   {
@@ -2559,33 +2534,6 @@ export const getRomanianPublicHoliday = (day: Date): string | null => {
 
   return null;
 };
-
-export function deformPoint(
-  x: number,
-  y: number,
-  deforms: { x: number; y: number; angle: number }[]
-): { x: number; y: number } {
-  let curX = x;
-  let curY = y;
-  for (const def of deforms) {
-    if (def.x === 0 && def.y === 0) continue;
-
-    // Protection for nasal bridge (DBL): if deformation point is on nasal side (cos(angle) > 0),
-    // clamp def.x so it cannot expand into the nasal bridge area between lenses
-    let defX = def.x;
-    if (Math.cos(def.angle) > 0 && defX > 0) {
-      defX = 0;
-    }
-
-    const theta = Math.atan2(y - 25, x - 40);
-    const diff = Math.abs(theta - def.angle);
-    const wrappedDiff = Math.min(diff, 2 * Math.PI - diff);
-    const weight = Math.pow(Math.max(0, Math.cos(wrappedDiff)), 2.5);
-    curX += defX * weight;
-    curY += def.y * weight;
-  }
-  return { x: curX, y: curY };
-}
 
 export function deformPath(
   pathStr: string,

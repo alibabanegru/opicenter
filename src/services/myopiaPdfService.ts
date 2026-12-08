@@ -1,19 +1,12 @@
 import jsPDF from "jspdf";
 import { format } from "date-fns";
 import {
-  calculateAge,
   calculateDetailedAge,
   MYOPIA_BOYS_DATA,
   MYOPIA_GIRLS_DATA,
   BOYS_RISK,
   GIRLS_RISK,
 } from "../appConstants";
-
-export interface MyopiaChartPdfOptions {
-  currentMedicalRecord: any;
-  myopiaChartEye: string;
-  getActiveDate?: (rec?: any) => Date;
-}
 
 export interface BothMyopiaChartsA4Options {
   record: any;
@@ -232,127 +225,6 @@ export const drawMyopiaGraph = (
       startX + width / 2,
       startY + height - 5,
       { align: "center" },
-    );
-  };
-
-export const generateMyopiaChartPdf = ({
-  currentMedicalRecord,
-  myopiaChartEye,
-  getActiveDate = (_d?: any) => new Date(),
-}: MyopiaChartPdfOptions) => {
-    if (!currentMedicalRecord) return;
-
-    const doc = new jsPDF({
-      orientation: "landscape",
-      unit: "mm",
-      format: "a5",
-    });
-    const pageWidth = doc.internal.pageSize.getWidth();
-    const pageHeight = doc.internal.pageSize.getHeight();
-
-    doc.setFontSize(14);
-    doc.setFont("helvetica", "bold");
-    doc.text(
-      cleanStrForMyopia(`Management Miopie - ${currentMedicalRecord.patientName}`),
-      pageWidth / 2,
-      15,
-      { align: "center" },
-    );
-    doc.setFontSize(10);
-    const displayAge = currentMedicalRecord.patientBirthDate
-      ? calculateDetailedAge(currentMedicalRecord.patientBirthDate)
-      : `${currentMedicalRecord.patientAge} ani`;
-    doc.text(
-      cleanStrForMyopia(
-        `Sex: ${currentMedicalRecord.patientSex === "M" ? "Masculin" : "Feminin"} | Vârstă: ${displayAge}`,
-      ),
-      pageWidth / 2,
-      22,
-      { align: "center" },
-    );
-    doc.text(
-      cleanStrForMyopia(
-        `Ochi: ${myopiaChartEye} | Data: ${format(getActiveDate(), "dd.MM.yyyy")}`,
-      ),
-      pageWidth / 2,
-      27,
-      { align: "center" },
-    );
-
-    const eye = myopiaChartEye;
-    const history = currentMedicalRecord.prescriptionHistory || [];
-    const patientData = history
-      .filter((item) => item.axialLength?.[eye.toLowerCase() as "od" | "os"])
-      .map((item) => ({
-        age: currentMedicalRecord.patientBirthDate
-          ? calculateAge(
-              currentMedicalRecord.patientBirthDate,
-              new Date(item.date),
-            )
-          : currentMedicalRecord.patientAge,
-        axialLength: parseFloat(
-          item.axialLength?.[eye.toLowerCase() as "od" | "os"] || "0",
-        ),
-      }))
-      .filter((item) => item.axialLength > 0);
-
-    const currentAL =
-      currentMedicalRecord.axialLength?.[eye.toLowerCase() as "od" | "os"];
-    if (currentAL) {
-      const currentAge = currentMedicalRecord.patientBirthDate
-        ? calculateAge(currentMedicalRecord.patientBirthDate)
-        : currentMedicalRecord.patientAge;
-      const currentVal = parseFloat(currentAL);
-      if (currentVal > 0 && !patientData.some((d) => d.age === currentAge)) {
-        patientData.push({ age: currentAge || 0, axialLength: currentVal });
-      }
-    }
-
-    drawMyopiaGraph(
-      doc,
-      10,
-      35,
-      pageWidth - 20,
-      pageHeight - 50,
-      currentMedicalRecord.patientSex || "F",
-      patientData,
-    );
-
-    const riskLabels =
-      currentMedicalRecord.patientSex === "M" ? BOYS_RISK : GIRLS_RISK;
-    const chartD =
-      currentMedicalRecord.patientSex === "M"
-        ? MYOPIA_BOYS_DATA
-        : MYOPIA_GIRLS_DATA;
-    const sortedData = [...patientData].sort((a, b) => a.age - b.age);
-    if (sortedData.length > 0) {
-      const lastM = sortedData[sortedData.length - 1];
-      const agePoint = chartD.reduce((prev, curr) =>
-        Math.abs(curr.age - lastM.age) < Math.abs(prev.age - lastM.age)
-          ? curr
-          : prev,
-      );
-      const percentiles = [98, 95, 90, 75, 50, 25, 10, 5, 2];
-      let closestP = 2;
-      for (const p of percentiles) {
-        if (lastM.axialLength >= (agePoint as any)[`p${p}`]) {
-          closestP = p;
-          break;
-        }
-      }
-      doc.setFontSize(9);
-      doc.setFont("helvetica", "bold");
-      doc.text(
-        cleanStrForMyopia(`Analiză Risc (Percentila ${closestP})`),
-        15,
-        pageHeight - 12,
-      );
-      doc.setFont("helvetica", "normal");
-      doc.text(cleanStrForMyopia(riskLabels[`p${closestP}`]), 15, pageHeight - 7);
-    }
-
-    doc.save(
-      `Miopie_${currentMedicalRecord.patientName.replace(/\s+/g, "_")}_${myopiaChartEye}.pdf`,
     );
   };
 

@@ -62,7 +62,6 @@ import {
   Download,
   AlertCircle,
   AlertTriangle,
-  Store,
   CheckCircle2,
   Glasses,
   Cake,
@@ -104,6 +103,7 @@ import {
   startOfMonth,
   endOfMonth,
   startOfDay,
+  endOfDay,
   isSameDay,
   parseISO,
   setHours,
@@ -269,16 +269,6 @@ import {
   normalizeRomanianDiacritics,
   stripDiacritics,
 } from "./utils/whatsappUtils";
-
-const cleanString = (s: string) =>
-  s
-    ? s
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, "")
-        .trim()
-    : "";
 
 interface CustomDateItemRowProps {
   role: Role;
@@ -1523,14 +1513,26 @@ export default function App() {
     }
   }, [receptionAlerts, nowTick, dismissedAlertIds]);
 
-  const fetchBannedEmailsOnce = useCallback(async () => {
+  const lastBannedEmailsFetchRef = useRef<{ email: string; fetchedAt: number } | null>(null);
+
+  const fetchBannedEmailsOnce = useCallback(async (force = false) => {
     const currentEmail = (auth.currentUser?.email || "").trim().toLowerCase();
     if (!currentEmail) return;
+    const now = Date.now();
+    if (
+      !force &&
+      lastBannedEmailsFetchRef.current &&
+      lastBannedEmailsFetchRef.current.email === currentEmail &&
+      now - lastBannedEmailsFetchRef.current.fetchedAt < 5 * 60 * 1000
+    ) {
+      return;
+    }
     try {
       const q = isAuthorizedClinicStaffEmail(currentEmail)
         ? collection(db, "banned_emails")
         : query(collection(db, "banned_emails"), where("email", "==", currentEmail));
       const snapshot = await getDocs(q);
+      lastBannedEmailsFetchRef.current = { email: currentEmail, fetchedAt: Date.now() };
       const list = snapshot.docs.map((d) => ({
         id: d.id,
         ...d.data(),
@@ -1563,10 +1565,11 @@ export default function App() {
 
   useEffect(() => {
     if (!googleUser) {
+      lastBannedEmailsFetchRef.current = null;
       setBannedEmails([]);
       return;
     }
-    fetchBannedEmailsOnce();
+    fetchBannedEmailsOnce(false);
   }, [googleUser?.uid, googleUser?.email, fetchBannedEmailsOnce]);
 
   const banEmailAddress = async (
@@ -2699,10 +2702,10 @@ export default function App() {
       const foundMap = new Map<string, any>();
 
       try {
-        const queries: Promise<void>[] = [];
+        const tier1Queries: Promise<void>[] = [];
 
         if (cleanId) {
-          queries.push(
+          tier1Queries.push(
             getDocs(
               query(collection(db, "medicalDocuments"), where("patientId", "==", cleanId))
             )
@@ -2717,7 +2720,7 @@ export default function App() {
         }
 
         if (cleanCnp.length >= 6) {
-          queries.push(
+          tier1Queries.push(
             getDocs(
               query(collection(db, "medicalDocuments"), where("patientCnp", "==", cleanCnp))
             )
@@ -2729,7 +2732,7 @@ export default function App() {
               })
               .catch(() => {})
           );
-          queries.push(
+          tier1Queries.push(
             getDocs(
               query(
                 collection(db, "medicalDocuments"),
@@ -2746,70 +2749,29 @@ export default function App() {
           );
         }
 
-        if (cleanPhone.length >= 5) {
-          const digitsOnly = normalizePhone(cleanPhone);
-          const phoneVariants = Array.from(
-            new Set([
-              cleanPhone,
-              digitsOnly,
-              digitsOnly.startsWith("0") && digitsOnly.length === 10
-                ? `+4${digitsOnly}`
-                : "",
-            ].filter((p) => p.length >= 5))
-          );
-          phoneVariants.forEach((pVar) => {
-            queries.push(
-              getDocs(
-                query(collection(db, "medicalDocuments"), where("patientPhone", "==", pVar))
-              )
-                .then((snap) => {
-                  snap.forEach((d) => {
-                    const data = d.data() as any;
-                    if (!data.isDeleted) foundMap.set(d.id, { id: d.id, ...data });
-                  });
-                })
-                .catch(() => {})
-            );
-          });
+        if (tier1Queries.length > 0) {
+          await Promise.all(tier1Queries);
         }
 
-        if (cleanName.length >= 2) {
-          const nameVariants = Array.from(
-            new Set(
-              [cleanName, capitalizeWords(cleanName), cleanName.toUpperCase()].filter(
-                (v) => v.length >= 2
-              )
-            )
-          );
-          nameVariants.forEach((nVar) => {
-            queries.push(
-              getDocs(
-                query(collection(db, "medicalDocuments"), where("patientName", "==", nVar))
-              )
-                .then((snap) => {
-                  snap.forEach((d) => {
-                    const data = d.data() as any;
-                    if (!data.isDeleted) foundMap.set(d.id, { id: d.id, ...data });
-                  });
-                })
-                .catch(() => {})
-            );
-          });
+        // Tier 2: Phone & exact name fallback ONLY when Tier 1 (patientId / CNP) found nothing
+        if (foundMap.size === 0) {
+          const tier2Queries: Promise<void>[] = [];
 
-          const firstWord = cleanName.split(/\s+/)[0] || "";
-          if (firstWord.length >= 3) {
-            const firstPrefixes = Array.from(
-              new Set([capitalizeWords(firstWord), firstWord.toUpperCase()])
+          if (cleanPhone.length >= 5) {
+            const digitsOnly = normalizePhone(cleanPhone);
+            const phoneVariants = Array.from(
+              new Set([
+                cleanPhone,
+                digitsOnly,
+                digitsOnly.startsWith("0") && digitsOnly.length === 10
+                  ? `+4${digitsOnly}`
+                  : "",
+              ].filter((p) => p.length >= 5))
             );
-            firstPrefixes.forEach((prefix) => {
-              queries.push(
+            phoneVariants.forEach((pVar) => {
+              tier2Queries.push(
                 getDocs(
-                  query(
-                    collection(db, "medicalDocuments"),
-                    where("patientName", ">=", prefix),
-                    where("patientName", "<=", `${prefix}\uf8ff`),
-                    limit(40)
-                  )
+                  query(collection(db, "medicalDocuments"), where("patientPhone", "==", pVar))
                 )
                   .then((snap) => {
                     snap.forEach((d) => {
@@ -2821,9 +2783,64 @@ export default function App() {
               );
             });
           }
-        }
 
-        await Promise.all(queries);
+          if (cleanName.length >= 2) {
+            const nameVariants = Array.from(
+              new Set(
+                [capitalizeWords(cleanName), cleanName.toUpperCase(), cleanName].filter(
+                  (v) => v.length >= 2
+                )
+              )
+            ).slice(0, 2);
+            nameVariants.forEach((nVar) => {
+              tier2Queries.push(
+                getDocs(
+                  query(collection(db, "medicalDocuments"), where("patientName", "==", nVar))
+                )
+                  .then((snap) => {
+                    snap.forEach((d) => {
+                      const data = d.data() as any;
+                      if (!data.isDeleted) foundMap.set(d.id, { id: d.id, ...data });
+                    });
+                  })
+                  .catch(() => {})
+              );
+            });
+          }
+
+          if (tier2Queries.length > 0) {
+            await Promise.all(tier2Queries);
+          }
+
+          // Tier 3: First-word prefix fallback ONLY if Tier 1 & Tier 2 returned nothing
+          if (foundMap.size === 0 && cleanName.length >= 2) {
+            const firstWord = cleanName.split(/\s+/)[0] || "";
+            if (firstWord.length >= 3) {
+              const firstPrefixes = Array.from(
+                new Set([capitalizeWords(firstWord), firstWord.toUpperCase()])
+              );
+              await Promise.all(
+                firstPrefixes.map((prefix) =>
+                  getDocs(
+                    query(
+                      collection(db, "medicalDocuments"),
+                      where("patientName", ">=", prefix),
+                      where("patientName", "<=", `${prefix}\uf8ff`),
+                      limit(40)
+                    )
+                  )
+                    .then((snap) => {
+                      snap.forEach((d) => {
+                        const data = d.data() as any;
+                        if (!data.isDeleted) foundMap.set(d.id, { id: d.id, ...data });
+                      });
+                    })
+                    .catch(() => {})
+                )
+              );
+            }
+          }
+        }
         const fetched = Array.from(foundMap.values());
         if (fetched.length > 0) {
           setMedicalDocuments((prev) => {
@@ -2918,18 +2935,23 @@ export default function App() {
         return { apps: [], meds: [], docs: [] };
       }
 
-      const namePrefixes = Array.from(
-        new Set(
-          [trimmed, capitalizeWords(trimmed), trimmed.toUpperCase()].filter(
-            (s) => s.length >= 3 && /[a-zA-ZăâîșțĂÂÎȘȚ]/.test(s)
-          )
-        )
-      ).slice(0, 3);
+      const hasLetters = trimmed.length >= 3 && /[a-zA-ZăâîșțĂÂÎȘȚ]/.test(trimmed);
+      const primaryPrefixes = hasLetters
+        ? Array.from(
+            new Set(
+              [capitalizeWords(trimmed), trimmed.toUpperCase()].filter(
+                (s) => s.length >= 3
+              )
+            )
+          ).slice(0, 2)
+        : [];
+      const rawPrefixFallback =
+        hasLetters && !primaryPrefixes.includes(trimmed) ? trimmed : null;
 
       const tasks: Promise<void>[] = [];
 
       if (mode === "all") {
-        namePrefixes.forEach((prefix) => {
+        primaryPrefixes.forEach((prefix) => {
           const endPrefix = `${prefix}\uf8ff`;
           tasks.push(
             getDocs(
@@ -3009,7 +3031,7 @@ export default function App() {
           );
         }
       } else {
-        namePrefixes.forEach((prefix) => {
+        primaryPrefixes.forEach((prefix) => {
           const endPrefix = `${prefix}\uf8ff`;
           tasks.push(
             getDocs(
@@ -3034,6 +3056,61 @@ export default function App() {
       }
 
       await Promise.all(tasks);
+
+      // Fallback only if primary Title Case / UPPERCASE queries returned nothing
+      if (rawPrefixFallback && appsMap.size === 0 && medsMap.size === 0 && docsMap.size === 0) {
+        const endPrefix = `${rawPrefixFallback}\uf8ff`;
+        const fallbackTasks: Promise<void>[] = [];
+        if (mode === "all") {
+          fallbackTasks.push(
+            getDocs(
+              query(
+                collection(db, "appointments"),
+                where("patientName", ">=", rawPrefixFallback),
+                where("patientName", "<=", endPrefix),
+                limit(15)
+              )
+            )
+              .then((snap) => {
+                snap.forEach((d) => appsMap.set(d.id, { id: d.id, ...d.data() } as Appointment));
+              })
+              .catch(() => {}),
+            getDocs(
+              query(
+                collection(db, "medicalRecords"),
+                where("patientName", ">=", rawPrefixFallback),
+                where("patientName", "<=", endPrefix),
+                limit(15)
+              )
+            )
+              .then((snap) => {
+                snap.forEach((d) => medsMap.set(d.id, { id: d.id, ...d.data() } as MedicalRecord));
+              })
+              .catch(() => {})
+          );
+        } else {
+          fallbackTasks.push(
+            getDocs(
+              query(
+                collection(db, "medicalDocuments"),
+                where("patientName", ">=", rawPrefixFallback),
+                where("patientName", "<=", endPrefix),
+                limit(20)
+              )
+            )
+              .then((snap) => {
+                snap.forEach((d) => {
+                  const data = d.data() as any;
+                  if (!data.isDeleted) {
+                    docsMap.set(d.id, { id: d.id, ...data });
+                  }
+                });
+              })
+              .catch(() => {})
+          );
+        }
+        await Promise.all(fallbackTasks);
+      }
 
       const apps = Array.from(appsMap.values());
       const meds = Array.from(medsMap.values());
@@ -6063,7 +6140,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    syncClinicSettingsFromFirebase(isAuthorizedClinicStaffEmail(googleUser?.email));
+    syncClinicSettingsFromFirebase(false);
   }, [syncClinicSettingsFromFirebase, googleUser?.email]);
 
   const probedNoShowRecKeysRef = useRef<Set<string>>(new Set());
@@ -6074,12 +6151,11 @@ export default function App() {
       syncClinicSettingsFromFirebase(false);
       setPasswordDrafts({});
       setEditingUserId(null);
-      refreshUsersFromFirestore();
     } else {
       setPasswordDrafts({});
       setEditingUserId(null);
     }
-  }, [isConfigModalOpen, syncClinicSettingsFromFirebase, refreshUsersFromFirestore]);
+  }, [isConfigModalOpen, syncClinicSettingsFromFirebase]);
 
   const saveTreatmentCategories = async (
     newCategories: Record<
@@ -9042,8 +9118,6 @@ export default function App() {
       return;
     }
 
-    refreshUsersFromFirestore();
-
     const unsubUsers = onSnapshot(
       collection(db, "users"),
       (snapshot) => {
@@ -9083,13 +9157,10 @@ export default function App() {
     return () => {
       unsubUsers();
     };
-  }, [googleUser?.uid, googleUser?.email, refreshUsersFromFirestore, updateUsersStateAndCache]);
+  }, [googleUser?.uid, googleUser?.email, updateUsersStateAndCache]);
 
   // Sincronizare în timp real (real-time push synchronization) a datelor din Firebase
   useEffect(() => {
-    // 1. Users loader
-    refreshUsersFromFirestore();
-
     if ((!profile && !(standalonePortalBypass && (googleUser || auth.currentUser))) || (!googleUser && !auth.currentUser)) {
       setAppointments([]);
       setSlotAvailability([]);
@@ -9174,8 +9245,11 @@ export default function App() {
             return [...fresh, ...preservedOlder];
           });
 
-          // Keep anonymized slot_availability synchronized for Patient Portal (staff roles only, not TV)
+          // Keep anonymized slot_availability synchronized for Patient Portal
+          // Full catch-up reconciliation runs ONLY on admin/frontdesk (never on doctor/seller/tv accounts)
           if (profile?.role && profile.role !== "tv") {
+            const canReconcileAvailability =
+              profile.role === "admin" || profile.role === "frontdesk";
             const buildAvailPayload = (data: any) => {
               if (
                 !data ||
@@ -9203,7 +9277,38 @@ export default function App() {
               };
             };
 
-            if (!hasReconciledAvailabilityRef.current) {
+            if (!canReconcileAvailability) {
+              if (Object.keys(syncedSlotAvailabilityRef.current).length === 0) {
+                snapshot.docs.forEach((d) => {
+                  const payload = buildAvailPayload(d.data());
+                  syncedSlotAvailabilityRef.current[d.id] = payload
+                    ? `${payload.doctorId}|${payload.startTime}|${payload.endTime}|${payload.status}`
+                    : "DELETED";
+                });
+              } else {
+                snapshot.docChanges().forEach((change) => {
+                  const docId = change.doc.id;
+                  if (change.type === "removed") {
+                    if (syncedSlotAvailabilityRef.current[docId] !== "DELETED") {
+                      syncedSlotAvailabilityRef.current[docId] = "DELETED";
+                      deleteDoc(doc(db, "slot_availability", docId)).catch(() => {});
+                    }
+                  } else {
+                    const payload = buildAvailPayload(change.doc.data());
+                    if (payload) {
+                      const sig = `${payload.doctorId}|${payload.startTime}|${payload.endTime}|${payload.status}`;
+                      if (syncedSlotAvailabilityRef.current[docId] !== sig) {
+                        syncedSlotAvailabilityRef.current[docId] = sig;
+                        setDoc(doc(db, "slot_availability", docId), payload).catch(() => {});
+                      }
+                    } else if (syncedSlotAvailabilityRef.current[docId] !== "DELETED") {
+                      syncedSlotAvailabilityRef.current[docId] = "DELETED";
+                      deleteDoc(doc(db, "slot_availability", docId)).catch(() => {});
+                    }
+                  }
+                });
+              }
+            } else if (!hasReconciledAvailabilityRef.current) {
               hasReconciledAvailabilityRef.current = true;
               const upcomingActiveMap = new Map<string, ReturnType<typeof buildAvailPayload>>();
               snapshot.docs.forEach((d) => {
@@ -9518,6 +9623,8 @@ export default function App() {
     return () => unsubLock();
   }, [googleUser]);
 
+  const hasCheckedLegacyClinicConfigRef = useRef(false);
+
   // Ascultător permanent pentru setările și logo-urile clinicii (nu se re-abonă la schimbarea profilului)
   useEffect(() => {
     const unsubClinicConfig = onSnapshot(
@@ -9525,7 +9632,8 @@ export default function App() {
       async (snapshot) => {
         if (snapshot.exists()) {
           const cfg = snapshot.data() as ClinicConfig;
-          if (!cfg.logoUrl && !cfg.secondaryLogoUrl) {
+          if (!cfg.logoUrl && !cfg.secondaryLogoUrl && !hasCheckedLegacyClinicConfigRef.current) {
+            hasCheckedLegacyClinicConfigRef.current = true;
             try {
               const fallbackSnap = await getDoc(doc(db, "clinic_config", "main")).catch(() => null);
               if (fallbackSnap && fallbackSnap.exists()) {
@@ -9551,7 +9659,8 @@ export default function App() {
             localStorage.setItem("clinic_config_cache", JSON.stringify(cfg));
             localStorage.setItem("opticenter_clinic_config", JSON.stringify(cfg));
           } catch {}
-        } else {
+        } else if (!hasCheckedLegacyClinicConfigRef.current) {
+          hasCheckedLegacyClinicConfigRef.current = true;
           try {
             const fallbackSnap = await getDoc(doc(db, "clinic_config", "main")).catch(() => null);
             if (fallbackSnap && fallbackSnap.exists()) {
@@ -9582,55 +9691,18 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const activeUid = profile?.uid;
-    const activeRole = profile?.role;
-    const activeEmail = googleUser?.email || auth.currentUser?.email;
-    if ((!googleUser && !auth.currentUser) || !activeUid || activeRole === "patient" || activeRole === "tv" || !isAuthorizedClinicStaffEmail(activeEmail)) return;
-
-    const unsubCurrentProfile = onSnapshot(
-      doc(db, "users", activeUid),
-      (snapshot) => {
-        const currProfile = profileRef.current;
-        if (!currProfile || currProfile.uid !== activeUid) return;
-        if (snapshot.exists()) {
-          const data = snapshot.data();
-          if (data.name && data.name !== currProfile.displayName) {
-            const updatedProfile = { ...currProfile, displayName: data.name };
-            setProfile(updatedProfile);
-            try {
-              sessionStorage.setItem("clinic_user", JSON.stringify(updatedProfile));
-              localStorage.setItem("clinic_user", JSON.stringify(updatedProfile));
-            } catch {}
-          }
-          if (data.pass !== undefined || data.passHash !== undefined || data.name !== undefined) {
-            updateUsersStateAndCache((prev) =>
-              prev.map((u) =>
-                u.id === activeUid
-                  ? {
-                      ...u,
-                      ...(data.name ? { name: data.name } : {}),
-                      ...(data.passHash !== undefined ? { passHash: data.passHash } : {}),
-                      ...(data.pass !== undefined && !data.passHash ? { pass: data.pass } : {}),
-                    }
-                  : u,
-              ),
-            );
-          }
-        }
-      },
-      (error) => {
-        handleFirestoreError(
-          error,
-          OperationType.GET,
-          `users/${activeUid}`,
-        );
-      },
-    );
-
-    return () => {
-      unsubCurrentProfile();
-    };
-  }, [profile?.uid, profile?.role, googleUser?.uid]);
+    const currProfile = profileRef.current;
+    if (!currProfile || currProfile.role === "patient" || currProfile.role === "tv") return;
+    const matchedUser = availableUsers.find((u) => u.id === currProfile.uid);
+    if (matchedUser?.name && matchedUser.name !== currProfile.displayName) {
+      const updatedProfile = { ...currProfile, displayName: matchedUser.name };
+      setProfile(updatedProfile);
+      try {
+        sessionStorage.setItem("clinic_user", JSON.stringify(updatedProfile));
+        localStorage.setItem("clinic_user", JSON.stringify(updatedProfile));
+      } catch {}
+    }
+  }, [availableUsers, profile?.uid, profile?.role]);
 
   useEffect(() => {
     const currProfile = profileRef.current;
@@ -9676,7 +9748,7 @@ export default function App() {
   useEffect(() => {
     if (profile?.role !== "admin" || !isConfigModalOpen || configActiveTab !== "settings") return;
 
-    fetchBannedEmailsOnce();
+    fetchBannedEmailsOnce(false);
 
     const q = query(
       collection(db, "connection_logs"),
@@ -11176,7 +11248,6 @@ export default function App() {
       setShowAdminAppointments(false);
       sessionStorage.removeItem("clinic_user");
       localStorage.removeItem("clinic_user");
-      refreshUsersFromFirestore();
     } catch (err) {
       console.error("Logout error:", err);
     }
@@ -16358,7 +16429,45 @@ export default function App() {
         }
       }
 
-      const qRecords = query(collection(db, "medicalRecords"));
+      const getDeleterDateBounds = (): { startISO: string; endISO: string } | null => {
+        if (deleteOption === "all") return null;
+        try {
+          let baseDate: Date;
+          if (deleteOption === "today") {
+            baseDate = new Date();
+          } else if (deleteOption === "month") {
+            baseDate = parseISO(`${deleteDate.substring(0, 7)}-01`);
+          } else if (deleteOption === "year") {
+            baseDate = parseISO(`${deleteDate.substring(0, 4)}-01-01`);
+          } else {
+            baseDate = parseISO(deleteDate);
+          }
+          if (isNaN(baseDate.getTime())) return null;
+          let rangeStart: Date;
+          let rangeEnd: Date;
+          if (deleteOption === "month") {
+            rangeStart = startOfMonth(baseDate);
+            rangeEnd = endOfMonth(baseDate);
+          } else if (deleteOption === "year") {
+            rangeStart = new Date(baseDate.getFullYear(), 0, 1, 0, 0, 0, 0);
+            rangeEnd = new Date(baseDate.getFullYear(), 11, 31, 23, 59, 59, 999);
+          } else {
+            rangeStart = startOfDay(baseDate);
+            rangeEnd = endOfDay(baseDate);
+          }
+          return {
+            startISO: subDays(rangeStart, 2).toISOString(),
+            endISO: addDays(rangeEnd, 2).toISOString(),
+          };
+        } catch {
+          return null;
+        }
+      };
+
+      const bounds = getDeleterDateBounds();
+      const qRecords = bounds
+        ? query(collection(db, "medicalRecords"), where("updatedAt", ">=", bounds.startISO))
+        : query(collection(db, "medicalRecords"));
       const querySnapshot = await getDocs(qRecords);
 
       for (const recordDoc of querySnapshot.docs) {
@@ -16542,13 +16651,71 @@ export default function App() {
 
     setLoading(true);
     try {
-      const qRecords = query(collection(db, "medicalRecords"));
-      const querySnapshot = await getDocs(qRecords);
+      const getPatientDeleterBounds = (): { startISO: string; endISO: string } | null => {
+        if (deleteOption === "all") return null;
+        try {
+          let baseDate: Date;
+          if (deleteOption === "today") {
+            baseDate = new Date();
+          } else if (deleteOption === "month") {
+            baseDate = parseISO(`${deleteDate.substring(0, 7)}-01`);
+          } else if (deleteOption === "year") {
+            baseDate = parseISO(`${deleteDate.substring(0, 4)}-01-01`);
+          } else {
+            baseDate = parseISO(deleteDate);
+          }
+          if (isNaN(baseDate.getTime())) return null;
+          let rangeStart: Date;
+          let rangeEnd: Date;
+          if (deleteOption === "month") {
+            rangeStart = startOfMonth(baseDate);
+            rangeEnd = endOfMonth(baseDate);
+          } else if (deleteOption === "year") {
+            rangeStart = new Date(baseDate.getFullYear(), 0, 1, 0, 0, 0, 0);
+            rangeEnd = new Date(baseDate.getFullYear(), 11, 31, 23, 59, 59, 999);
+          } else {
+            rangeStart = startOfDay(baseDate);
+            rangeEnd = endOfDay(baseDate);
+          }
+          return {
+            startISO: subDays(rangeStart, 2).toISOString(),
+            endISO: addDays(rangeEnd, 2).toISOString(),
+          };
+        } catch {
+          return null;
+        }
+      };
+
+      const bounds = getPatientDeleterBounds();
+      const recordDocsMap = new Map<string, any>();
+
+      if (!bounds) {
+        const querySnapshot = await getDocs(query(collection(db, "medicalRecords")));
+        querySnapshot.docs.forEach((d) => recordDocsMap.set(d.id, d.data()));
+      } else {
+        const [createdSnap, updatedSnap] = await Promise.all([
+          getDocs(
+            query(
+              collection(db, "medicalRecords"),
+              where("createdAt", ">=", bounds.startISO),
+              where("createdAt", "<=", bounds.endISO),
+            ),
+          ),
+          getDocs(
+            query(
+              collection(db, "medicalRecords"),
+              where("updatedAt", ">=", bounds.startISO),
+              where("updatedAt", "<=", bounds.endISO),
+            ),
+          ),
+        ]);
+        createdSnap.docs.forEach((d) => recordDocsMap.set(d.id, d.data()));
+        updatedSnap.docs.forEach((d) => recordDocsMap.set(d.id, d.data()));
+      }
 
       const targetPatients: { id: string; data: any }[] = [];
 
-      querySnapshot.docs.forEach((recordDoc) => {
-        const recordData = recordDoc.data() as MedicalRecord;
+      recordDocsMap.forEach((recordData, id) => {
         const targetDate = recordData.createdAt || recordData.updatedAt;
         let shouldRemove = false;
 
@@ -16570,17 +16737,76 @@ export default function App() {
         }
 
         if (shouldRemove) {
-          targetPatients.push({ id: recordDoc.id, data: recordData });
+          targetPatients.push({ id, data: recordData });
         }
       });
 
-      const qAppointments = query(collection(db, "appointments"));
-      const appSnapshot = await getDocs(qAppointments);
+      const appDocsMap = new Map<string, any>();
+      if (!bounds) {
+        const appSnapshot = await getDocs(query(collection(db, "appointments")));
+        appSnapshot.docs.forEach((d) => appDocsMap.set(d.id, d.data()));
+      } else {
+        const appQueries: Promise<any>[] = [
+          getDocs(
+            query(
+              collection(db, "appointments"),
+              where("startTime", ">=", bounds.startISO),
+              where("startTime", "<=", bounds.endISO),
+            ),
+          ),
+          getDocs(
+            query(
+              collection(db, "appointments"),
+              where("createdAt", ">=", bounds.startISO),
+              where("createdAt", "<=", bounds.endISO),
+            ),
+          ),
+        ];
+
+        if (targetPatients.length > 0 && targetPatients.length <= 150) {
+          const targetRecIds = Array.from(new Set(targetPatients.map((p) => p.id).filter(Boolean)));
+          const targetNameVariants = Array.from(
+            new Set(
+              targetPatients.flatMap((p) => {
+                const raw = (p.data?.patientName || "").trim();
+                return raw ? [raw, raw.toUpperCase(), capitalizeWords(raw)] : [];
+              }),
+            ),
+          );
+          for (let i = 0; i < targetRecIds.length; i += 10) {
+            const chunk = targetRecIds.slice(i, i + 10);
+            appQueries.push(
+              getDocs(query(collection(db, "appointments"), where("medicalRecordId", "in", chunk))).catch(() => null),
+            );
+          }
+          for (let i = 0; i < targetNameVariants.length; i += 10) {
+            const chunk = targetNameVariants.slice(i, i + 10);
+            appQueries.push(
+              getDocs(query(collection(db, "appointments"), where("patientName", "in", chunk))).catch(() => null),
+            );
+          }
+          const snaps = await Promise.all(appQueries);
+          snaps.forEach((snap) => {
+            if (snap && Array.isArray(snap.docs)) {
+              snap.docs.forEach((d: any) => appDocsMap.set(d.id, d.data()));
+            }
+          });
+        } else if (targetPatients.length > 150) {
+          const fullAppSnap = await getDocs(query(collection(db, "appointments")));
+          fullAppSnap.docs.forEach((d) => appDocsMap.set(d.id, d.data()));
+        } else {
+          const snaps = await Promise.all(appQueries);
+          snaps.forEach((snap) => {
+            if (snap && Array.isArray(snap.docs)) {
+              snap.docs.forEach((d: any) => appDocsMap.set(d.id, d.data()));
+            }
+          });
+        }
+      }
 
       const targetAppointments: { id: string; data: any }[] = [];
 
-      appSnapshot.docs.forEach((appDoc) => {
-        const appData = appDoc.data();
+      appDocsMap.forEach((appData, id) => {
         const targetDate = appData.startTime || appData.createdAt;
         let shouldRemove = false;
 
@@ -16616,7 +16842,7 @@ export default function App() {
         }
 
         if (shouldRemove || matchesDeletedPatient) {
-          targetAppointments.push({ id: appDoc.id, data: appData });
+          targetAppointments.push({ id, data: appData });
         }
       });
 
@@ -22831,10 +23057,6 @@ export default function App() {
     await setDoc(doc(db, "settings", "clinic"), removeUndefined(updates), {
       merge: true,
     });
-    // Sincronizare redundantă în clinic_config/main pentru siguranță completă
-    await setDoc(doc(db, "clinic_config", "main"), removeUndefined(updates), {
-      merge: true,
-    }).catch(() => {});
   };
 
   const [isCleaningLogs, setIsCleaningLogs] = useState(false);

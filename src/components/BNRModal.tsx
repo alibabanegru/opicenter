@@ -9,7 +9,7 @@ import {
   TrendingUp,
   TrendingDown,
 } from "lucide-react";
-import { format, subDays, subMonths, subYears, parseISO } from "date-fns";
+import { format, subDays, subMonths, subYears } from "date-fns";
 import { ro } from "date-fns/locale";
 import {
   ResponsiveContainer,

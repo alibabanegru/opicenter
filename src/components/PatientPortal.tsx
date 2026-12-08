@@ -377,8 +377,13 @@ export function PatientPortal({
       const currentUid = auth.currentUser?.uid || profile?.uid || "patient_portal";
       // 1. Check 1-hour cooldown condition against patient's own bookings (complies with Firestore PII isolation rules)
       const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+      const oneHourAgoISO = oneHourAgo.toISOString();
       const ownBookingsSnap = await getDocs(
-        query(collection(db, "appointments"), where("bookedByUid", "==", currentUid)),
+        query(
+          collection(db, "appointments"),
+          where("bookedByUid", "==", currentUid),
+          where("createdAt", ">=", oneHourAgoISO),
+        ),
       ).catch(() => null);
 
       const remoteOwnApps = ownBookingsSnap ? ownBookingsSnap.docs.map((d) => d.data()) : [];
@@ -394,15 +399,22 @@ export function PatientPortal({
         return;
       }
 
-      // 2. Check Firestore overlap via anonymized slot_availability and reserve slot atomically via transaction
+      // 2. Check Firestore overlap via anonymized slot_availability (bounded to target day window) and reserve slot atomically via transaction
       const calculatedAge = calculateAge(patientBirthDate);
       const appDuration = slotIntervalMinutes || 30;
       const endTime = addMinutes(selectedSlotTime, appDuration);
       const slotStartMs = selectedSlotTime.getTime();
       const slotEndMs = endTime.getTime();
 
+      const dayWindowStartISO = addDays(startOfDay(selectedSlotTime), -1).toISOString();
+      const dayWindowEndISO = addDays(startOfDay(selectedSlotTime), 2).toISOString();
       const docAppsSnap = await getDocs(
-        query(collection(db, "slot_availability"), where("doctorId", "==", selectedDoctorId)),
+        query(
+          collection(db, "slot_availability"),
+          where("doctorId", "==", selectedDoctorId),
+          where("startTime", ">=", dayWindowStartISO),
+          where("startTime", "<=", dayWindowEndISO),
+        ),
       );
       const hasOverlap = docAppsSnap.docs.some((d) => {
         const data = d.data();

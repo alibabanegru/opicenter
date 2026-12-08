@@ -73,13 +73,6 @@ export function saveCustomRawTemplates(templates: Record<string, string>): void 
   }
 }
 
-export function resetCustomRawTemplates(): Record<string, string> {
-  try {
-    localStorage.removeItem("opticenter_custom_sms_templates");
-  } catch {}
-  return { ...DEFAULT_RAW_TEMPLATES };
-}
-
 export function renderSmsTemplate(
   templateStr: string,
   params: {

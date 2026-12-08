@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { ClipboardList, X, Search, Pencil, Trash2, Loader2, Printer, Database } from "lucide-react";
-import { format } from "date-fns";
 import { ro } from "date-fns/locale";
 import { doc, deleteDoc } from "firebase/firestore";
 import { db } from "../firebase";
