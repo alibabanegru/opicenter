@@ -39,8 +39,20 @@ export const drawGlassesCanvas = (order: any, isNear: boolean): string | null =>
   const rotationField = isNear ? "nearFrameRotation" : "frameRotation";
   const frameRotation = Number(order[rotationField]) || 0;
 
+  const bridgeAngleField = isNear ? "nearBridgeAngle" : "bridgeAngle";
+  const bridgeAngle = Number(order[bridgeAngleField]) || 0;
+
   const deformsListStr = (order[deformsListField] || "") as string;
-  const shapePath = deformsListStr
+  let hasDeformsList = false;
+  if (deformsListStr) {
+    try {
+      const parsedDeforms = JSON.parse(deformsListStr);
+      hasDeformsList = Array.isArray(parsedDeforms) && parsedDeforms.length > 0;
+    } catch {
+      hasDeformsList = false;
+    }
+  }
+  const shapePath = hasDeformsList
     ? deformPath(shapeObj.path, deformsListStr, frameRotation)
     : deformPath(
         shapeObj.path,
@@ -103,7 +115,7 @@ export const drawGlassesCanvas = (order: any, isNear: boolean): string | null =>
   // 1. Draw OD Eye (Right Eye on the left of drawing)
   ctx.save();
   ctx.translate(X_OD_start * scale, paddingY * scale);
-  ctx.scale((A_val / 50) * scale, (B_val / 50) * scale);
+  ctx.scale((A_val / 80) * scale, (B_val / 50) * scale);
   const path2d = new Path2D(shapePath);
 
   ctx.fillStyle = "rgba(240, 240, 240, 0.15)";
@@ -133,7 +145,7 @@ export const drawGlassesCanvas = (order: any, isNear: boolean): string | null =>
     ctx.stroke(path2d);
     ctx.restore();
 
-    const ptNasal = getPointOnPathAtAngle(shapePath, 0);
+    const ptNasal = getPointOnPathAtAngle(shapePath, bridgeAngle);
     const ptTemporal = getPointOnPathAtAngle(shapePath, Math.PI);
 
     const holes = [
@@ -156,7 +168,7 @@ export const drawGlassesCanvas = (order: any, isNear: boolean): string | null =>
   // 2. Draw OS Eye (Left Eye on the right of drawing) - Mirrored horizontally
   ctx.save();
   ctx.translate(X_OS_end * scale, paddingY * scale);
-  ctx.scale(-(A_val / 50) * scale, (B_val / 50) * scale);
+  ctx.scale(-(A_val / 80) * scale, (B_val / 50) * scale);
   ctx.fillStyle = "rgba(240, 240, 240, 0.15)";
   ctx.fill(path2d);
 
@@ -184,7 +196,7 @@ export const drawGlassesCanvas = (order: any, isNear: boolean): string | null =>
     ctx.stroke(path2d);
     ctx.restore();
 
-    const ptNasal = getPointOnPathAtAngle(shapePath, 0);
+    const ptNasal = getPointOnPathAtAngle(shapePath, bridgeAngle);
     const ptTemporal = getPointOnPathAtAngle(shapePath, Math.PI);
 
     const holes = [
@@ -206,18 +218,19 @@ export const drawGlassesCanvas = (order: any, isNear: boolean): string | null =>
 
   // 3. Draw Bridge connecting OD and OS
   ctx.save();
-  const bridgeAngle = (12 * Math.PI) / 180;
   const bridgeNasalPt = getPointOnPathAtAngle(shapePath, bridgeAngle);
+  const bridgeArcStartX = X_OD_start + (bridgeNasalPt.x / 80) * A_val;
+  const bridgeArcEndX = X_OS_start + ((80 - bridgeNasalPt.x) / 80) * A_val;
   const bridgeY = paddingY + (bridgeNasalPt.y / 50) * B_val;
 
   ctx.strokeStyle = strokeColor;
   ctx.lineWidth = selectedType === "groove" ? 1.5 : 2.5;
   ctx.beginPath();
-  ctx.moveTo(X_bridge_start * scale, bridgeY * scale);
+  ctx.moveTo((bridgeArcStartX - 1.5) * scale, bridgeY * scale);
   ctx.quadraticCurveTo(
     X_bridge_center * scale,
-    (bridgeY - 3.5) * scale,
-    X_bridge_end * scale,
+    (bridgeY - 3) * scale,
+    (bridgeArcEndX + 1.5) * scale,
     bridgeY * scale
   );
   ctx.stroke();

@@ -537,6 +537,42 @@ export const areBirthDatesMatching = (dateA?: string | null, dateB?: string | nu
   return normA === normB;
 };
 
+export const parseBirthDateToLocalDate = (dateStr?: string | null): Date | null => {
+  if (!dateStr) return null;
+  const clean = dateStr.trim().replace(/[./]/g, "-");
+  const match = clean.match(/^(\d{2,4})-(\d{2})-(\d{2,4})$/);
+  if (!match) return null;
+
+  let year: number;
+  let month: number;
+  let day: number;
+
+  if (match[1].length === 4 && match[3].length === 2) {
+    year = parseInt(match[1], 10);
+    month = parseInt(match[2], 10);
+    day = parseInt(match[3], 10);
+  } else if (match[1].length === 2 && match[3].length === 4) {
+    day = parseInt(match[1], 10);
+    month = parseInt(match[2], 10);
+    year = parseInt(match[3], 10);
+  } else {
+    return null;
+  }
+
+  if (isNaN(year) || isNaN(month) || isNaN(day)) return null;
+  if (year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+  const parsed = new Date(year, month - 1, day);
+  if (
+    parsed.getFullYear() !== year ||
+    parsed.getMonth() !== month - 1 ||
+    parsed.getDate() !== day
+  ) {
+    return null;
+  }
+  return parsed;
+};
+
 export const findPatientMedicalRecord = (
   patientName: string | undefined | null,
   patientPhone: string | undefined | null,
@@ -11969,6 +12005,7 @@ export default function App() {
 
       setCurrentMedicalRecord(checkAndRestoreDraftForRecord(recordToSet, true));
 
+      activePrescriptionIndexRef.current = targetIdx;
       setActivePrescriptionIndex(targetIdx);
     } else {
       setForceShowAddition(false);
@@ -12086,6 +12123,7 @@ export default function App() {
 
       originalPatientNameRef.current = newRec.patientName;
       setCurrentMedicalRecord(checkAndRestoreDraftForRecord(newRec, false));
+      activePrescriptionIndexRef.current = null;
       setActivePrescriptionIndex(null);
     }
     if (openMedicalRecordRequestIdRef.current !== reqId) return;
@@ -12751,18 +12789,16 @@ export default function App() {
       }
     }
 
-    const finalAge = activeRecord.patientBirthDate
-      ? calculateAge(activeRecord.patientBirthDate)
-      : activeRecord.patientAge;
-
-    if (finalAge !== undefined && finalAge > 110) {
-      setBookingError("Vârsta nu poate fi mai mare de 110 ani!");
-      setErrorMessage("Vârsta nu poate fi mai mare de 110 ani!");
-      return false;
-    }
-
-    if (activeRecord.patientBirthDate) {
-      const birthDateObj = new Date(activeRecord.patientBirthDate);
+    const birthDateTrimmed = (activeRecord.patientBirthDate || "").trim();
+    let normalizedBirthIso = birthDateTrimmed;
+    if (birthDateTrimmed) {
+      const birthDateObj = parseBirthDateToLocalDate(birthDateTrimmed);
+      if (!birthDateObj) {
+        const msg = "Data nașterii este incompletă sau invalidă! Introduceți formatul corect ZZ-LL-AAAA (ex: 15-05-1985).";
+        setBookingError(msg);
+        setErrorMessage(msg);
+        return false;
+      }
       const today = new Date();
       const todayEnd = new Date(
         today.getFullYear(),
@@ -12780,6 +12816,17 @@ export default function App() {
         setErrorMessage("Data nașterii nu poate fi mai mare decât ziua curentă!");
         return false;
       }
+      normalizedBirthIso = `${birthDateObj.getFullYear()}-${String(birthDateObj.getMonth() + 1).padStart(2, "0")}-${String(birthDateObj.getDate()).padStart(2, "0")}`;
+    }
+
+    const finalAge = birthDateTrimmed
+      ? calculateAge(normalizedBirthIso)
+      : activeRecord.patientAge;
+
+    if (finalAge !== undefined && finalAge > 110) {
+      setBookingError("Vârsta nu poate fi mai mare de 110 ani!");
+      setErrorMessage("Vârsta nu poate fi mai mare de 110 ani!");
+      return false;
     }
 
     const odDistCylNum =
@@ -17440,17 +17487,15 @@ export default function App() {
         : (dayConfig?.intervalMinutes && dayConfig.intervalMinutes > 0 ? dayConfig.intervalMinutes : 30);
     const endTime = addMinutes(selectedSlot.time, effectiveIntervalMinutes);
 
-    const calculatedAge =
-      calculateAge(patientBirthDate, selectedSlot.time) || 0;
-
-    if (calculatedAge > 110) {
-      setBookingError("Vârsta nu poate fi mai mare de 110 ani!");
+    const birthDateObj = parseBirthDateToLocalDate(patientBirthDate);
+    if (!birthDateObj) {
+      setBookingError("Data nașterii este incompletă sau invalidă! Introduceți formatul corect ZZ-LL-AAAA (ex: 15-05-1985).");
+      patientBirthDateInputRef.current?.focus();
       setLoading(false);
       setIsBookingSubmitting(false);
       return;
     }
 
-    const birthDateObj = new Date(patientBirthDate);
     const today = new Date();
     const todayEnd = new Date(
       today.getFullYear(),
@@ -17463,6 +17508,17 @@ export default function App() {
     );
     if (birthDateObj > todayEnd) {
       setBookingError("Data nașterii nu poate fi mai mare decât ziua curentă!");
+      setLoading(false);
+      setIsBookingSubmitting(false);
+      return;
+    }
+
+    const normalizedBookingBirthIso = `${birthDateObj.getFullYear()}-${String(birthDateObj.getMonth() + 1).padStart(2, "0")}-${String(birthDateObj.getDate()).padStart(2, "0")}`;
+    const calculatedAge =
+      calculateAge(normalizedBookingBirthIso, selectedSlot.time) || 0;
+
+    if (calculatedAge > 110) {
+      setBookingError("Vârsta nu poate fi mai mare de 110 ani!");
       setLoading(false);
       setIsBookingSubmitting(false);
       return;
@@ -18468,6 +18524,8 @@ export default function App() {
         currentMedicalRecord.coverTest ||
         currentMedicalRecord.ocularMotility ||
         currentMedicalRecord.stereoscopicVision ||
+        currentMedicalRecord.cycloplegia?.enabled ||
+        currentMedicalRecord.nonCycloplegic?.enabled ||
         currentMedicalRecord.isConsultComplet ||
         currentMedicalRecord.isControl ||
         currentMedicalRecord.isGratis;
@@ -18542,6 +18600,16 @@ export default function App() {
         lensMaterial: "",
         lensTreatment: "",
         lensHeliomat: "",
+        cycloplegia: {
+          enabled: false,
+          od: { sph: "", cyl: "", axis: "" },
+          os: { sph: "", cyl: "", axis: "" },
+        },
+        nonCycloplegic: {
+          enabled: false,
+          od: { sph: "", cyl: "", axis: "" },
+          os: { sph: "", cyl: "", axis: "" },
+        },
         isControl: false,
         isGratis: false,
         isConsultComplet: false,
@@ -18618,6 +18686,11 @@ export default function App() {
         lensTreatment: "",
         lensHeliomat: "",
         cycloplegia: {
+          enabled: false,
+          od: { sph: "", cyl: "", axis: "" },
+          os: { sph: "", cyl: "", axis: "" },
+        },
+        nonCycloplegic: {
           enabled: false,
           od: { sph: "", cyl: "", axis: "" },
           os: { sph: "", cyl: "", axis: "" },
@@ -18708,8 +18781,16 @@ export default function App() {
         examinations: targetItem.examinations
           ? { ...targetItem.examinations }
           : { ...DEFAULT_EXAMINATIONS },
+        examinationInterpretation: targetItem.examinationInterpretation || "",
         cycloplegia: targetItem.cycloplegia
           ? { ...targetItem.cycloplegia }
+          : {
+              enabled: false,
+              od: { sph: "", cyl: "", axis: "" },
+              os: { sph: "", cyl: "", axis: "" },
+            },
+        nonCycloplegic: targetItem.nonCycloplegic
+          ? { ...targetItem.nonCycloplegic }
           : {
               enabled: false,
               od: { sph: "", cyl: "", axis: "" },
@@ -28505,8 +28586,7 @@ export default function App() {
                                         type="button"
                                         onClick={async () => {
                                           setIsSearchModalOpen(false);
-                                          await openMedicalRecord(app);
-                                          setActivePrescriptionIndex(index);
+                                          await openMedicalRecord(app, index);
                                         }}
                                         className={cn(
                                           "flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all border self-start sm:self-auto shrink-0 cursor-pointer shadow-xs",
