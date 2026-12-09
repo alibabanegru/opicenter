@@ -11340,6 +11340,57 @@ export default function App() {
     }
   };
 
+  const handleUndoDeletePrescription = async () => {
+    const activeCur = currentMedicalRecordRef.current || currentMedicalRecord;
+    if (!activeCur) return;
+    const deletedList = [...(activeCur.deletedPrescriptions || [])];
+    if (deletedList.length === 0) return;
+
+    const restoredItem = deletedList.pop();
+    if (!restoredItem) return;
+
+    const currentIdx = activePrescriptionIndexRef.current;
+    const currentSelectedItem =
+      currentIdx !== null && activeCur.prescriptionHistory?.[currentIdx]
+        ? activeCur.prescriptionHistory[currentIdx]
+        : null;
+
+    const updatedHistory = [...(activeCur.prescriptionHistory || []), restoredItem].sort(
+      (a, b) => {
+        const tb = a.date ? new Date(a.date).getTime() : 0;
+        const ta = b.date ? new Date(b.date).getTime() : 0;
+        return (isNaN(ta) ? 0 : ta) - (isNaN(tb) ? 0 : tb);
+      },
+    );
+
+    const nextActiveIdx = currentSelectedItem
+      ? updatedHistory.indexOf(currentSelectedItem)
+      : null;
+    const resolvedIdx = nextActiveIdx !== null && nextActiveIdx >= 0 ? nextActiveIdx : null;
+
+    const updatedRecord: MedicalRecord = {
+      ...activeCur,
+      prescriptionHistory: updatedHistory,
+      deletedPrescriptions: deletedList,
+      updatedAt: new Date().toISOString(),
+    };
+
+    try {
+      await setDoc(doc(db, "medicalRecords", updatedRecord.id), removeUndefined(updatedRecord));
+      setCurrentMedicalRecord(updatedRecord);
+      setMedicalRecords((prev) =>
+        prev.map((rec) => (rec.id === updatedRecord.id ? updatedRecord : rec)),
+      );
+      draftBaselineSnapshotRef.current = JSON.stringify(updatedRecord);
+      activePrescriptionIndexRef.current = resolvedIdx;
+      setActivePrescriptionIndex(resolvedIdx);
+      setSuccessMessage("Prescripția ștearsă a fost restaurată în istoric!");
+    } catch (err: any) {
+      console.error("Eroare la restaurarea fișei:", err);
+      setErrorMessage(`Eroare la restaurarea prescripției: ${err?.message || err}`);
+    }
+  };
+
   const logout = () => {
     try {
       setProfile(null);
@@ -15869,8 +15920,14 @@ export default function App() {
 
     setLoading(true);
     const config = getDoctorConfig(doctorId);
+    const slotDateStr = format(time, "yyyy-MM-dd");
+    const customDate = config.customActiveDates?.find((c) => c.date === slotDateStr);
     const dayConfig = config.dayConfigs[getDay(time)];
-    const endTime = addMinutes(time, dayConfig.intervalMinutes);
+    const effectiveIntervalMinutes =
+      customDate && customDate.intervalMinutes > 0
+        ? customDate.intervalMinutes
+        : (dayConfig?.intervalMinutes && dayConfig.intervalMinutes > 0 ? dayConfig.intervalMinutes : 30);
+    const endTime = addMinutes(time, effectiveIntervalMinutes);
 
     const calculatedAge =
       calculateAge(quickBookingPatient.birthDate, time) || 0;
@@ -17374,8 +17431,14 @@ export default function App() {
     setIsBookingSubmitting(true);
     setLoading(true);
     const config = getDoctorConfig(selectedSlot.doctorId);
+    const slotDateStr = format(selectedSlot.time, "yyyy-MM-dd");
+    const customDate = config.customActiveDates?.find((c) => c.date === slotDateStr);
     const dayConfig = config.dayConfigs[getDay(selectedSlot.time)];
-    const endTime = addMinutes(selectedSlot.time, dayConfig.intervalMinutes);
+    const effectiveIntervalMinutes =
+      customDate && customDate.intervalMinutes > 0
+        ? customDate.intervalMinutes
+        : (dayConfig?.intervalMinutes && dayConfig.intervalMinutes > 0 ? dayConfig.intervalMinutes : 30);
+    const endTime = addMinutes(selectedSlot.time, effectiveIntervalMinutes);
 
     const calculatedAge =
       calculateAge(patientBirthDate, selectedSlot.time) || 0;
@@ -25980,16 +26043,27 @@ export default function App() {
                       const activeRightNow = allRolesToCheck.filter((role) => {
                         const config = getDoctorConfig(role);
 
+                        // Check blocked dates
+                        if (config.blockedDates?.includes(dateStr)) {
+                          return false;
+                        }
+
+                        // Check custom unique active date first
+                        const customDate = config.customActiveDates?.find(
+                          (c) => c.date === dateStr,
+                        );
+                        if (customDate) {
+                          return (
+                            currentHour >= customDate.startHour &&
+                            currentHour < customDate.endHour
+                          );
+                        }
+
                         // Check Saturday rule
                         if (dayOfWeek === 6 && role !== "admin") {
                           if (!config.activeSaturdays?.includes(dateStr)) {
                             return false;
                           }
-                        }
-
-                        // Check blocked dates
-                        if (config.blockedDates?.includes(dateStr)) {
-                          return false;
                         }
 
                         const dayConfig = config.dayConfigs[dayOfWeek];
@@ -26030,10 +26104,14 @@ export default function App() {
                       // 2. If nobody is active right now, check if anyone was scheduled for today at all
                       const scheduledToday = allRolesToCheck.filter((role) => {
                         const config = getDoctorConfig(role);
+                        if (config.blockedDates?.includes(dateStr)) return false;
+                        const customDate = config.customActiveDates?.find(
+                          (c) => c.date === dateStr,
+                        );
+                        if (customDate) return true;
                         if (dayOfWeek === 6 && role !== "admin") {
                           if (!config.activeSaturdays?.includes(dateStr)) return false;
                         }
-                        if (config.blockedDates?.includes(dateStr)) return false;
                         const dayConfig = config.dayConfigs[dayOfWeek];
                         return dayConfig && dayConfig.isAvailable;
                       });
@@ -30078,6 +30156,7 @@ export default function App() {
         startNewPrescription={startNewPrescription}
         setIsDeletePrescriptionConfirmModalOpen={setIsDeletePrescriptionConfirmModalOpen}
         setPrescriptionToDeleteIndex={setPrescriptionToDeleteIndex}
+        onUndoDeletePrescription={handleUndoDeletePrescription}
         forceShowAddition={forceShowAddition}
         setForceShowAddition={setForceShowAddition}
         isNearEmptyOnFocus={isNearEmptyOnFocus}

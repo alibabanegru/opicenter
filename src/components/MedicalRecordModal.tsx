@@ -513,6 +513,7 @@ export interface MedicalRecordModalProps {
   startNewPrescription: () => void;
   setIsDeletePrescriptionConfirmModalOpen: (val: boolean) => void;
   setPrescriptionToDeleteIndex: (idx: number | null) => void;
+  onUndoDeletePrescription?: () => Promise<void>;
   forceShowAddition: boolean;
   setForceShowAddition: (val: boolean | ((prev: boolean) => boolean)) => void;
   isNearEmptyOnFocus: boolean;
@@ -632,6 +633,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
     startNewPrescription,
     setIsDeletePrescriptionConfirmModalOpen,
     setPrescriptionToDeleteIndex,
+    onUndoDeletePrescription,
     forceShowAddition,
     setForceShowAddition,
     isNearEmptyOnFocus,
@@ -2296,34 +2298,8 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                         <button
                           type="button"
                           onClick={async () => {
-                            if (!currentMedicalRecord) return;
-                            const deletedList = [...(currentMedicalRecord.deletedPrescriptions || [])];
-                            if (deletedList.length === 0) return;
-                            // Preia ultima fișă ștearsă
-                            const restoredItem = deletedList.pop();
-                            if (!restoredItem) return;
-
-                            const updatedHistory = [...(currentMedicalRecord.prescriptionHistory || [])];
-                            // Adaugă fișa restaurată în istoric
-                            updatedHistory.push(restoredItem);
-                            // Sortează cronologic după dată
-                            updatedHistory.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
-                            const updatedRecord: MedicalRecord = {
-                              ...currentMedicalRecord,
-                              prescriptionHistory: updatedHistory,
-                              deletedPrescriptions: deletedList,
-                              updatedAt: new Date().toISOString(),
-                            };
-
-                            // Actualizează starea locală
-                            setCurrentMedicalRecord(updatedRecord);
-
-                            // Sincronizează în Firestore
-                            try {
-                              await setDoc(doc(db, "medicalRecords", updatedRecord.id), removeUndefined(updatedRecord));
-                            } catch (err) {
-                              console.error("Eroare la restaurarea fișei:", err);
+                            if (onUndoDeletePrescription) {
+                              await onUndoDeletePrescription();
                             }
                           }}
                           className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-[10px] uppercase tracking-widest rounded-xl transition-all shadow-md shadow-amber-900/20 border border-amber-400 whitespace-nowrap cursor-pointer active:scale-95"

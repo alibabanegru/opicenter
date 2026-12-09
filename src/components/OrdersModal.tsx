@@ -3229,27 +3229,58 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
                                         let updatedHistory = data.orderHistory || [];
                                         let modified = false;
 
-                                        if (data.glassesOrder?.orderNumber === order.orderNumber) {
-                                          const updated = { ...data.glassesOrder };
-                                          delete (updated as any).isDeleted;
-                                          delete (updated as any).deletedAt;
-                                          delete (updated as any).deletedBy;
-                                          updatedGlassesOrder = updated;
-                                          updatePayload.glassesOrder = updated;
+                                        const matchedMain = data.glassesOrder?.orderNumber === order.orderNumber ? data.glassesOrder : null;
+                                        const matchedHist = updatedHistory.find((o) => o.orderNumber === order.orderNumber) || null;
+                                        const hadReturnedStock = Boolean(
+                                          matchedMain?.stockReturnedOnDelete || matchedHist?.stockReturnedOnDelete
+                                        );
+
+                                        const cleanRestoredBase = (ord: any) => {
+                                          const cleaned = { ...ord };
+                                          delete cleaned.isDeleted;
+                                          delete cleaned.deletedAt;
+                                          delete cleaned.deletedBy;
+                                          delete cleaned.stockReturnedOnDelete;
+                                          if (hadReturnedStock) {
+                                            cleaned.stockDeductedFrames = [];
+                                            cleaned.stockDeducted = false;
+                                          }
+                                          return cleaned;
+                                        };
+
+                                        const sourceOrderToRestore = matchedHist || matchedMain;
+                                        let syncedRestoredOrder = sourceOrderToRestore
+                                          ? cleanRestoredBase(sourceOrderToRestore)
+                                          : null;
+
+                                        if (syncedRestoredOrder && syncOrderFrameStock) {
+                                          syncedRestoredOrder = await syncOrderFrameStock(syncedRestoredOrder);
+                                        }
+
+                                        if (matchedMain) {
+                                          const cleanedMain = cleanRestoredBase(matchedMain);
+                                          updatedGlassesOrder = syncedRestoredOrder
+                                            ? {
+                                                ...cleanedMain,
+                                                stockDeducted: syncedRestoredOrder.stockDeducted,
+                                                stockDeductedFrames: syncedRestoredOrder.stockDeductedFrames,
+                                              }
+                                            : cleanedMain;
+                                          updatePayload.glassesOrder = updatedGlassesOrder;
                                           modified = true;
                                         }
 
-                                        const hasMatchingInHistory = updatedHistory.some(
-                                          (o) => o.orderNumber === order.orderNumber
-                                        );
-                                        if (hasMatchingInHistory) {
+                                        if (matchedHist) {
                                           updatedHistory = updatedHistory.map((o) => {
                                             if (o.orderNumber === order.orderNumber) {
-                                              const updated = { ...o };
-                                              delete (updated as any).isDeleted;
-                                              delete (updated as any).deletedAt;
-                                              delete (updated as any).deletedBy;
-                                              return updated;
+                                              const cleanedHist = cleanRestoredBase(o);
+                                              return syncedRestoredOrder
+                                                ? {
+                                                    ...cleanedHist,
+                                                    stockDeducted: syncedRestoredOrder.stockDeducted,
+                                                    stockDeductedFrames: syncedRestoredOrder.stockDeductedFrames,
+                                                  }
+                                                : cleanedHist;
                                             }
                                             return o;
                                           });
@@ -3288,15 +3319,36 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
                                           if (!snapStandalone.empty) {
                                             const batch = writeBatch(db);
                                             snapStandalone.docs.forEach((d) => {
-                                              batch.update(d.ref, {
-                                                isDeleted: deleteField(),
-                                                deletedAt: deleteField(),
-                                                deletedBy: deleteField(),
-                                              });
+                                              batch.update(
+                                                d.ref,
+                                                removeUndefined({
+                                                  isDeleted: deleteField(),
+                                                  deletedAt: deleteField(),
+                                                  deletedBy: deleteField(),
+                                                  stockReturnedOnDelete: deleteField(),
+                                                  ...(syncedRestoredOrder
+                                                    ? {
+                                                        stockDeducted: syncedRestoredOrder.stockDeducted,
+                                                        stockDeductedFrames: syncedRestoredOrder.stockDeductedFrames,
+                                                      }
+                                                    : {}),
+                                                }),
+                                              );
                                             });
                                             await batch.commit();
                                           }
                                         }
+                                        if (logActivity) {
+                                          await logActivity(
+                                            "Restaurare Comandă (din Coș)",
+                                            `Comanda nr. #${order.orderNumber} pentru pacientul ${order.patientName || "Pacient"} a fost restaurată.${hadReturnedStock ? " Stocul ramei a fost resincronizat." : ""}`,
+                                          );
+                                        }
+                                        setFeedbackBanner({
+                                          text: `✓ Comanda #${order.orderNumber} a fost restaurată${hadReturnedStock ? " și stocul ramei a fost actualizat!" : "!"}`,
+                                          type: "success",
+                                        });
+                                        setTimeout(() => setFeedbackBanner(null), 4000);
                                         alert("Comandă restaurată.");
                                       }
                                     } catch (err) {
