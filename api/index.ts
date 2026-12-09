@@ -521,16 +521,21 @@ app.post(
   "/api/notify-login",
   requireClinicOriginAndHeader,
   requireFirebaseAuth,
+  requireClinicStaffEmail,
   createRateLimiter(30, 60_000),
   async (req, res) => {
     try {
       const { googleEmail, timestamp, userName, userRole } = req.body || {};
-      if (!googleEmail || typeof googleEmail !== "string") {
+      const verifiedEmail =
+        typeof (req as any).firebaseUser?.email === "string" && (req as any).firebaseUser.email.trim()
+          ? (req as any).firebaseUser.email.trim()
+          : googleEmail;
+      if (!verifiedEmail || typeof verifiedEmail !== "string") {
         return res.status(400).json({ error: "Missing googleEmail" });
       }
 
       const result = await sendLoginEmail({
-        googleEmail: googleEmail.slice(0, 200),
+        googleEmail: verifiedEmail.slice(0, 200),
         timestamp: typeof timestamp === "string" ? timestamp : new Date().toISOString(),
         userName: typeof userName === "string" && userName.trim() ? userName.slice(0, 120) : "Utilizator",
         userRole: typeof userRole === "string" && userRole.trim() ? userRole.slice(0, 60) : "unknown",
@@ -548,9 +553,19 @@ app.post(
   "/api/notify-booking",
   requireClinicOriginAndHeader,
   requireFirebaseAuth,
-  createRateLimiter(20, 60_000),
+  createRateLimiter(5, 60_000),
   async (req, res) => {
     try {
+      const firebaseUser = (req as any).firebaseUser;
+      const callerEmail = typeof firebaseUser?.email === "string" ? firebaseUser.email.toLowerCase().trim() : "";
+      const isEmailVerified = firebaseUser?.claims?.email_verified === true;
+      if (!isEmailVerified && callerEmail !== "alibabamosu@gmail.com") {
+        return res.status(403).json({
+          success: false,
+          error: "Contul Google trebuie să aibă adresa de email verificată pentru confirmarea programării.",
+        });
+      }
+
       const { patientName, patientEmail, patientPhone, startTime, doctorName } = req.body || {};
       if (!isValidEmailAddress(patientEmail)) {
         return res.status(400).json({ error: "Invalid or missing patientEmail" });
@@ -690,12 +705,13 @@ app.post(
       const isValid = !!tokenProperties.valid;
       const score = typeof riskAnalysis.score === "number" ? riskAnalysis.score : 0.0;
       const returnedAction = tokenProperties.action || "";
+      const isActionValid = !expectedAction || !returnedAction || returnedAction === expectedAction;
       const reasons = riskAnalysis.reasons || [];
 
       res.json({
-        success: isValid && score >= 0.5,
+        success: isValid && isActionValid && score >= 0.5,
         score,
-        valid: isValid,
+        valid: isValid && isActionValid,
         action: returnedAction,
         reasons,
         name: assessment.name,

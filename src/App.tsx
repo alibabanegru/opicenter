@@ -1428,11 +1428,22 @@ export default function App() {
       return;
     }
 
-    const q = query(
-      collection(db, "reception_alerts"),
-      orderBy("createdAt", "desc"),
-      limit(25)
-    );
+    const alertWindowStart = Date.now() - 10 * 60 * 1000;
+    const q =
+      profile.role === "tv"
+        ? query(
+            collection(db, "reception_alerts"),
+            where("alertType", "==", "custom_alert"),
+            where("createdAt", ">=", alertWindowStart),
+            orderBy("createdAt", "desc"),
+            limit(10)
+          )
+        : query(
+            collection(db, "reception_alerts"),
+            where("createdAt", ">=", alertWindowStart),
+            orderBy("createdAt", "desc"),
+            limit(25)
+          );
 
     const unsubscribe = onSnapshot(
       q,
@@ -1622,9 +1633,24 @@ export default function App() {
   const approveBooking = async (appId: string) => {
     try {
       setApprovingBookingId(appId);
+      const approvedApp = appointments.find((a) => a.id === appId);
       await updateDoc(doc(db, "appointments", appId), {
         status: "scheduled",
       });
+      if (approvedApp?.doctorId && approvedApp?.startTime) {
+        setDoc(doc(db, "slot_availability", appId), {
+          doctorId: approvedApp.doctorId,
+          startTime: approvedApp.startTime,
+          endTime:
+            approvedApp.endTime ||
+            new Date(Date.parse(approvedApp.startTime) + 30 * 60_000).toISOString(),
+          status: "scheduled",
+        }).catch(() => {});
+      } else {
+        updateDoc(doc(db, "slot_availability", appId), {
+          status: "scheduled",
+        }).catch(() => {});
+      }
       setSuccessMessage("Programarea a fost validată cu succes!");
     } catch (err) {
       console.error("Error approving booking:", err);
@@ -1646,9 +1672,14 @@ export default function App() {
         const dateStr = !isNaN(startDate.getTime()) ? startDate.toLocaleDateString("ro-RO") : "";
         const timeStr = !isNaN(startDate.getTime()) ? startDate.toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit" }) : "";
         detailsText = `Programarea pentru pacientul ${bookingToReject.patientName} din data de ${dateStr} ora ${timeStr} a fost respinsă și ștearsă.`;
+        if (!isNaN(startDate.getTime()) && bookingToReject.doctorId) {
+          const lockKey = `${bookingToReject.doctorId}_${format(startDate, "yyyy-MM-dd_HH-mm")}`;
+          deleteDoc(doc(db, "slot_locks", lockKey)).catch(() => {});
+        }
       }
 
       await deleteDoc(doc(db, "appointments", appId));
+      deleteDoc(doc(db, "slot_availability", appId)).catch(() => {});
       setAppointments((prev) => prev.filter((a) => a.id !== appId));
       await logActivity("Respingere/Ștergere Programare", detailsText);
       setSuccessMessage("Solicitarea de programare a fost respinsă și ștearsă.");
@@ -8350,16 +8381,26 @@ export default function App() {
           }
         }
 
+        let renameBatch = writeBatch(db);
+        let renameBatchCount = 0;
+        const flushRenameBatchIfNeeded = async (force = false) => {
+          if (renameBatchCount >= 400 || (force && renameBatchCount > 0)) {
+            await renameBatch.commit();
+            renameBatch = writeBatch(db);
+            renameBatchCount = 0;
+          }
+        };
+
         // B) Update only verified matching appointments in Firestore
         const appDocIds = new Set<string>(matchedAppIds);
-        const appQueries = [
-          query(collection(db, "appointments"), where("patientName", "==", cleanOld)),
-        ];
-        if (cleanOld.toUpperCase() !== cleanOld) {
-          appQueries.push(query(collection(db, "appointments"), where("patientName", "==", cleanOld.toUpperCase())));
-        }
-        if (oldName !== cleanOld) {
-          appQueries.push(query(collection(db, "appointments"), where("patientName", "==", oldName)));
+        const appNameVariants = Array.from(
+          new Set([cleanOld, cleanOld.toUpperCase(), oldName].filter((v) => v && v.trim().length > 0))
+        );
+        const appQueries: ReturnType<typeof query>[] = [];
+        if (appNameVariants.length === 1) {
+          appQueries.push(query(collection(db, "appointments"), where("patientName", "==", appNameVariants[0])));
+        } else if (appNameVariants.length > 1) {
+          appQueries.push(query(collection(db, "appointments"), where("patientName", "in", appNameVariants.slice(0, 30))));
         }
         if (cleanPhone) {
           appQueries.push(query(collection(db, "appointments"), where("patientPhone", "==", cleanPhone)));
@@ -8372,7 +8413,7 @@ export default function App() {
         appSnaps.forEach((res) => {
           if (res.status === "fulfilled") {
             res.value.docs.forEach((d) => {
-              const data = d.data();
+              const data = d.data() as Record<string, any>;
               if (isItemMatchingOldPatient(data)) {
                 appDocIds.add(d.id);
               }
@@ -8381,18 +8422,21 @@ export default function App() {
         });
 
         for (const appId of appDocIds) {
-          updateDoc(doc(db, "appointments", appId), { patientName: cleanNew }).catch((err) =>
-            console.warn("Error updating appointment doc during rename:", appId, err)
-          );
+          renameBatch.update(doc(db, "appointments", appId), { patientName: cleanNew });
+          renameBatchCount++;
+          await flushRenameBatchIfNeeded();
         }
 
         // C) Update glasses_orders in Firestore (legacy only)
         if (await hasLegacyGlassesOrders(db)) {
-          const orderQueries = [
-            query(collection(db, "glasses_orders"), where("patientName", "==", cleanOld)),
-          ];
-          if (cleanOld.toUpperCase() !== cleanOld) {
-            orderQueries.push(query(collection(db, "glasses_orders"), where("patientName", "==", cleanOld.toUpperCase())));
+          const orderNameVariants = Array.from(
+            new Set([cleanOld, cleanOld.toUpperCase()].filter((v) => v && v.trim().length > 0))
+          );
+          const orderQueries: ReturnType<typeof query>[] = [];
+          if (orderNameVariants.length === 1) {
+            orderQueries.push(query(collection(db, "glasses_orders"), where("patientName", "==", orderNameVariants[0])));
+          } else if (orderNameVariants.length > 1) {
+            orderQueries.push(query(collection(db, "glasses_orders"), where("patientName", "in", orderNameVariants.slice(0, 30))));
           }
           if (cleanPhone) {
             orderQueries.push(query(collection(db, "glasses_orders"), where("patientPhone", "==", cleanPhone)));
@@ -8405,7 +8449,7 @@ export default function App() {
           orderSnaps.forEach((res) => {
             if (res.status === "fulfilled") {
               res.value.docs.forEach((d) => {
-                const od = d.data();
+                const od = d.data() as Record<string, any>;
                 const isOrderNameMatch =
                   (od.patientName && arePatientNamesMatching(od.patientName, cleanOld)) ||
                   (!od.patientName && effectiveOldId && od.patientId === effectiveOldId);
@@ -8416,10 +8460,12 @@ export default function App() {
             }
           });
           for (const orderId of orderDocIds) {
-            updateDoc(doc(db, "glasses_orders", orderId), {
+            renameBatch.update(doc(db, "glasses_orders", orderId), {
               patientName: cleanNew,
               patientId: safeNewRecordId,
-            }).catch((err) => console.warn("Error updating glasses_order doc:", orderId, err));
+            });
+            renameBatchCount++;
+            await flushRenameBatchIfNeeded();
           }
         }
 
@@ -8443,10 +8489,12 @@ export default function App() {
           }
         });
         for (const mDocId of docIds) {
-          updateDoc(doc(db, "medicalDocuments", mDocId), {
+          renameBatch.update(doc(db, "medicalDocuments", mDocId), {
             patientName: cleanNew,
             patientId: safeNewRecordId,
-          }).catch((err) => console.warn("Error updating medicalDocument doc:", mDocId, err));
+          });
+          renameBatchCount++;
+          await flushRenameBatchIfNeeded();
         }
 
         // E) Update reception_alerts in Firestore
@@ -8469,11 +8517,15 @@ export default function App() {
           }
         });
         for (const alertId of alertIds) {
-          updateDoc(doc(db, "reception_alerts", alertId), {
+          renameBatch.update(doc(db, "reception_alerts", alertId), {
             patientName: cleanNew,
             patientId: safeNewRecordId,
-          }).catch((err) => console.warn("Error updating reception_alert doc:", alertId, err));
+          });
+          renameBatchCount++;
+          await flushRenameBatchIfNeeded();
         }
+
+        await flushRenameBatchIfNeeded(true);
 
         // F) Activity log
         logActivity(
@@ -9114,7 +9166,7 @@ export default function App() {
   // Sincronizare în timp real pentru lista oficială de utilizatori din Firestore (inclusiv pe ecranul de logare)
   useEffect(() => {
     const activeEmail = googleUser?.email || auth.currentUser?.email;
-    if ((!googleUser && !auth.currentUser) || !isAuthorizedClinicStaffEmail(activeEmail)) {
+    if ((!googleUser && !auth.currentUser) || !isAuthorizedClinicStaffEmail(activeEmail) || profile?.role === "tv") {
       return;
     }
 
@@ -9157,7 +9209,7 @@ export default function App() {
     return () => {
       unsubUsers();
     };
-  }, [googleUser?.uid, googleUser?.email, updateUsersStateAndCache]);
+  }, [googleUser?.uid, googleUser?.email, profile?.role, updateUsersStateAndCache]);
 
   // Sincronizare în timp real (real-time push synchronization) a datelor din Firebase
   useEffect(() => {
@@ -9203,10 +9255,12 @@ export default function App() {
       );
 
       if (activeUidForListeners) {
+        const oneHourAgoPortalISO = new Date(Date.now() - 60 * 60 * 1000).toISOString();
         unsubAppointments = onSnapshot(
           query(
             collection(db, "appointments"),
             where("bookedByUid", "==", activeUidForListeners),
+            where("createdAt", ">=", oneHourAgoPortalISO),
           ),
           (snapshot) => {
             setAppointments(
@@ -10571,49 +10625,57 @@ export default function App() {
       }
       setLoginPermissionError(null);
 
-      // Direct fetch of user document from Firestore server to guarantee freshest authoritative password/hash
+      // Use live availableUsers state when already synced from Firestore; fallback to direct getDoc only if cache/credentials are missing
       let freshPass: string | undefined = undefined;
       let freshPassHash: string | undefined = undefined;
       let existingUserDocData: any = null;
       let resolvedDocId = user.id;
-      try {
-        let userDocSnap = await getDocFromServer(doc(db, "users", user.id)).catch(() => null);
-        if (!userDocSnap) {
-          userDocSnap = await getDoc(doc(db, "users", user.id));
+      const hasCachedCredential =
+        (typeof user.passHash === "string" && user.passHash.startsWith("sha256$")) ||
+        (typeof user.pass === "string" && user.pass.trim() !== "");
+
+      if (usersLoadedFromDb && hasCachedCredential) {
+        existingUserDocData = user;
+        if (typeof user.passHash === "string" && user.passHash.startsWith("sha256$")) {
+          freshPassHash = user.passHash;
         }
-        if (userDocSnap.exists()) {
-          const uData = userDocSnap.data();
-          existingUserDocData = uData;
-          if (typeof uData.passHash === "string" && uData.passHash.startsWith("sha256$")) {
-            freshPassHash = uData.passHash;
-          }
-          if (typeof uData.pass === "string" && uData.pass.trim() !== "") {
-            freshPass = uData.pass.trim();
-          }
-        } else if (user.id === "admin" || user.role === "admin") {
-          let adminDocSnap = await getDocFromServer(doc(db, "users", "admin")).catch(() => null);
-          if (!adminDocSnap) {
-            adminDocSnap = await getDoc(doc(db, "users", "admin"));
-          }
-          if (adminDocSnap.exists()) {
-            resolvedDocId = "admin";
-            existingUserDocData = adminDocSnap.data();
-            if (
-              typeof existingUserDocData?.passHash === "string" &&
-              existingUserDocData.passHash.startsWith("sha256$")
-            ) {
-              freshPassHash = existingUserDocData.passHash;
-            }
-            if (
-              typeof existingUserDocData?.pass === "string" &&
-              existingUserDocData.pass.trim() !== ""
-            ) {
-              freshPass = existingUserDocData.pass.trim();
-            }
-          }
+        if (typeof user.pass === "string" && user.pass.trim() !== "") {
+          freshPass = user.pass.trim();
         }
-      } catch (docErr) {
-        console.warn("Could not fetch user document directly, using cached state:", docErr);
+      } else {
+        try {
+          const userDocSnap = await getDoc(doc(db, "users", user.id));
+          if (userDocSnap.exists()) {
+            const uData = userDocSnap.data();
+            existingUserDocData = uData;
+            if (typeof uData.passHash === "string" && uData.passHash.startsWith("sha256$")) {
+              freshPassHash = uData.passHash;
+            }
+            if (typeof uData.pass === "string" && uData.pass.trim() !== "") {
+              freshPass = uData.pass.trim();
+            }
+          } else if (user.id === "admin" || user.role === "admin") {
+            const adminDocSnap = await getDoc(doc(db, "users", "admin"));
+            if (adminDocSnap.exists()) {
+              resolvedDocId = "admin";
+              existingUserDocData = adminDocSnap.data();
+              if (
+                typeof existingUserDocData?.passHash === "string" &&
+                existingUserDocData.passHash.startsWith("sha256$")
+              ) {
+                freshPassHash = existingUserDocData.passHash;
+              }
+              if (
+                typeof existingUserDocData?.pass === "string" &&
+                existingUserDocData.pass.trim() !== ""
+              ) {
+                freshPass = existingUserDocData.pass.trim();
+              }
+            }
+          }
+        } catch (docErr) {
+          console.warn("Could not fetch user document directly, using cached state:", docErr);
+        }
       }
 
       const isAdminAccount =
@@ -10784,6 +10846,42 @@ export default function App() {
       setLoginError(true);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleUnlockBackupCenter = async () => {
+    const p = (backupAuthPassword || "").trim();
+    const localAdmin = availableUsers.find(
+      (u) => u.id === "admin" || u.role === "admin",
+    );
+    let adminHash = localAdmin?.passHash;
+    let adminPlain = localAdmin?.pass?.trim() || undefined;
+    const hasCachedAdminCred = Boolean(
+      (typeof adminHash === "string" && adminHash.startsWith("sha256$")) || adminPlain,
+    );
+    if (!usersLoadedFromDb || !hasCachedAdminCred) {
+      try {
+        const adminSnap = await getDoc(doc(db, "users", "admin"));
+        if (adminSnap.exists()) {
+          const d = adminSnap.data();
+          if (typeof d?.passHash === "string" && d.passHash.trim()) {
+            adminHash = d.passHash.trim();
+          }
+          if (typeof d?.pass === "string" && d.pass.trim()) {
+            adminPlain = d.pass.trim();
+          }
+        }
+      } catch {}
+    }
+    const isPassOk =
+      p !== "" &&
+      Boolean(adminHash || adminPlain) &&
+      (await verifyPassword(p, adminHash, adminPlain));
+    if (isPassOk) {
+      setIsBackupUnlocked(true);
+      setBackupAuthError("");
+    } else {
+      setBackupAuthError("Parolă incorectă de administrator!");
     }
   };
 
@@ -11610,7 +11708,21 @@ export default function App() {
         );
 
         // Verificam daca programarea curenta a fost deja consultata / salvata
-        const appointmentAlreadyConsulted = !!(appointment.isConsultComplet || appointment.isControl || appointment.isGratis);
+        const appointmentAlreadyConsulted = !!(
+          appointment.forceSeen ||
+          (appDate &&
+            ((data.glassesOrder?.createdAt &&
+              (() => {
+                const d = safeParseDate(data.glassesOrder.createdAt);
+                return d ? isSameDay(d, appDate!) : false;
+              })()) ||
+              (Array.isArray(data.orderHistory) &&
+                data.orderHistory.some((o: any) => {
+                  if (o?.isDeleted || !o?.createdAt) return false;
+                  const d = safeParseDate(o.createdAt);
+                  return d ? isSameDay(d, appDate!) : false;
+                }))))
+        );
 
         if (todayPrescriptionIndex >= 0) {
           targetIdx = todayPrescriptionIndex;
@@ -11624,8 +11736,12 @@ export default function App() {
           // Nu are istoric deloc: deschide curat
           targetIdx = null;
           isBrandNewConsultationForVisit = false;
-        } else if (appDate && isSameDay(appDate, new Date()) && !appointmentAlreadyConsulted) {
-          // Programare NOUĂ de astăzi dar NEFINALIZATĂ încă (fără consult/salvare): deschide curat
+        } else if (
+          appDate &&
+          !isBefore(startOfDay(appDate), startOfDay(new Date())) &&
+          !appointmentAlreadyConsulted
+        ) {
+          // Programare NOUĂ de astăzi sau viitoare dar NEFINALIZATĂ încă (fără consult/salvare): deschide curat
           isBrandNewConsultationForVisit = true;
           targetIdx = null;
         } else {
@@ -14765,6 +14881,41 @@ export default function App() {
   const handleNextWeek = () => setSelectedDate((prev) => addDays(prev, 7));
 
   useEffect(() => {
+    if (!profile || profile.role === "patient" || profile.role === "tv") return;
+    const handleCalendarShortcuts = (e: KeyboardEvent) => {
+      if (isMedicalRecordModalOpen || isBookingModalOpen || isOmniboxOpen) return;
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = activeEl?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || activeEl?.isContentEditable) {
+        return;
+      }
+      if (e.key.toLowerCase() === "t" || e.code === "KeyT") {
+        e.preventDefault();
+        const today = startOfDay(new Date());
+        setSelectedDate(today);
+        setCalendarMonthView(today);
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        setSelectedDate((prev) => {
+          const next = addDays(prev, -7);
+          setCalendarMonthView(next);
+          return next;
+        });
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        setSelectedDate((prev) => {
+          const next = addDays(prev, 7);
+          setCalendarMonthView(next);
+          return next;
+        });
+      }
+    };
+    window.addEventListener("keydown", handleCalendarShortcuts);
+    return () => window.removeEventListener("keydown", handleCalendarShortcuts);
+  }, [profile, isMedicalRecordModalOpen, isBookingModalOpen, isOmniboxOpen]);
+
+  useEffect(() => {
     if (selectedDate && !isNaN(selectedDate.getTime()) && isSameDay(selectedDate, new Date())) {
       const timer = setTimeout(() => {
         const todayCol = document.getElementById("today-column");
@@ -14810,6 +14961,112 @@ export default function App() {
     });
     return map;
   }, [appointments]);
+
+  const findActiveUpcomingAppointmentsForPatient = (
+    name: string,
+    phone: string,
+    cnp?: string,
+    birthDate?: string,
+    excludeId?: string,
+  ): Appointment[] => {
+    const cleanName = normalizePatientName(name);
+    const cleanPhone = normalizePhone(phone);
+    const cleanCnp = (cnp || "").trim();
+    const cleanBirth = (birthDate || "").trim();
+
+    if (cleanName.length < 3 && cleanPhone.length < 7 && cleanCnp.length < 13) {
+      return [];
+    }
+
+    const todayStartMs = startOfDay(new Date()).getTime();
+    const matches: Appointment[] = [];
+
+    for (const app of appointments) {
+      if (!app || app.id === excludeId) continue;
+      if (app.status !== "scheduled" && app.status !== "pending_validation") continue;
+      if (!app.startTime) continue;
+
+      const appDate = parseISO(app.startTime);
+      if (isNaN(appDate.getTime()) || appDate.getTime() < todayStartMs) continue;
+
+      const appCnp = ((app as any).patientCnp || "").trim();
+      const appName = normalizePatientName(app.patientName);
+      const appPhone = normalizePhone(app.patientPhone);
+      const appBirth = (app.patientBirthDate || "").trim();
+
+      if (cleanBirth && appBirth && !areBirthDatesMatching(cleanBirth, appBirth)) {
+        continue;
+      }
+
+      let isMatch = false;
+      if (cleanCnp.length === 13 && appCnp === cleanCnp) {
+        isMatch = true;
+      } else {
+        const nameMatches =
+          cleanName.length >= 3 &&
+          appName.length >= 3 &&
+          (appName === cleanName || arePatientNamesMatching(name, app.patientName));
+        const phoneMatches =
+          cleanPhone.length >= 7 &&
+          appPhone.length >= 7 &&
+          (appPhone === cleanPhone || appPhone.endsWith(cleanPhone) || cleanPhone.endsWith(appPhone));
+
+        if (nameMatches && (!cleanPhone || !appPhone || phoneMatches)) {
+          isMatch = true;
+        } else if (phoneMatches && cleanName.length < 3) {
+          isMatch = true;
+        }
+      }
+
+      if (isMatch) {
+        matches.push(app);
+      }
+    }
+
+    matches.sort((a, b) => a.startTime.localeCompare(b.startTime));
+    return matches;
+  };
+
+  const renderDiscreteActiveAppointmentNotice = (
+    name: string,
+    phone: string,
+    cnp?: string,
+    birthDate?: string,
+    excludeId?: string,
+    referenceDate?: Date,
+    className?: string,
+  ) => {
+    if (profile?.role === "tv") return null;
+    const activeExistingApps = findActiveUpcomingAppointmentsForPatient(
+      name,
+      phone,
+      cnp,
+      birthDate,
+      excludeId,
+    );
+    if (activeExistingApps.length === 0) return null;
+    const firstApp = activeExistingApps[0];
+    const firstDate = parseISO(firstApp.startTime);
+    const refDay = referenceDate || new Date();
+    const dateLabel = isSameDay(firstDate, refDay)
+      ? `în aceeași zi (${format(firstDate, "HH:mm")})`
+      : format(firstDate, "d MMM, HH:mm", { locale: ro });
+    const docLabel = getRoleLabel(firstApp.doctorId as Role);
+    return (
+      <p
+        className={cn(
+          "flex items-center gap-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400 truncate",
+          className,
+        )}
+        title={`Pacientul are deja ${activeExistingApps.length === 1 ? "o programare activă" : `${activeExistingApps.length} programări active`} (${format(firstDate, "dd.MM.yyyy HH:mm")} • ${docLabel})`}
+      >
+        <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate">
+          Are deja {activeExistingApps.length === 1 ? "o programare activă" : `${activeExistingApps.length} programări active`}: {dateLabel} ({docLabel})
+        </span>
+      </p>
+    );
+  };
 
   const getAppointmentAtSlot = useCallback(
     (doctorId: string, time: Date) => {
@@ -14998,20 +15255,16 @@ export default function App() {
             return d ? isSameDay(d, appTime) : false;
           });
 
-          const updatedOrCreatedOnAppDay =
-            ((r.updatedAt &&
+          const createdOnAppDay =
+            !!(
+              r.createdAt &&
               (() => {
-                const d = safeParseDate(r.updatedAt);
+                const d = safeParseDate(r.createdAt);
                 return d ? isSameDay(d, appTime) : false;
-              })()) ||
-              (r.createdAt &&
-                (() => {
-                  const d = safeParseDate(r.createdAt);
-                  return d ? isSameDay(d, appTime) : false;
-                })())) &&
-            hasMedicalRecordEnteredData(r);
+              })()
+            ) && hasMedicalRecordEnteredData(r);
 
-          return !!(hasOrderOnAppDay || hasHistoryOnAppDay || updatedOrCreatedOnAppDay);
+          return !!(hasOrderOnAppDay || hasHistoryOnAppDay || createdOnAppDay);
         }) || null;
 
       const docCandidatesSet = new Set<any>();
@@ -15305,9 +15558,6 @@ export default function App() {
             hasReportToday ||
             hasHistoryForSlot ||
             hasOrderForSlot ||
-            !!app.isConsultComplet ||
-            !!app.isControl ||
-            !!app.isGratis ||
             !!app.forceSeen ||
             !!app.ignoreSeen;
 
@@ -16877,6 +17127,13 @@ export default function App() {
           batch = writeBatch(db);
           count = 0;
         }
+        batch.delete(doc(db, "slot_availability", app.id));
+        count++;
+        if (count >= 400) {
+          await batch.commit();
+          batch = writeBatch(db);
+          count = 0;
+        }
       }
 
       if (count > 0) {
@@ -16919,6 +17176,7 @@ export default function App() {
         }
       }
 
+      const todayStartIsoForRestore = startOfDay(new Date()).toISOString();
       for (const app of deletedAppointmentsBackup) {
         batch.set(doc(db, "appointments", app.id), app.data);
         count++;
@@ -16926,6 +17184,30 @@ export default function App() {
           await batch.commit();
           batch = writeBatch(db);
           count = 0;
+        }
+        if (
+          app.data?.doctorId &&
+          typeof app.data?.startTime === "string" &&
+          app.data.startTime >= todayStartIsoForRestore &&
+          (app.data.status === "scheduled" || app.data.status === "pending_validation")
+        ) {
+          const parsedStartMs = Date.parse(app.data.startTime);
+          batch.set(doc(db, "slot_availability", app.id), {
+            doctorId: app.data.doctorId,
+            startTime: app.data.startTime,
+            endTime:
+              app.data.endTime ||
+              (Number.isFinite(parsedStartMs)
+                ? new Date(parsedStartMs + 30 * 60_000).toISOString()
+                : app.data.startTime),
+            status: app.data.status,
+          });
+          count++;
+          if (count >= 400) {
+            await batch.commit();
+            batch = writeBatch(db);
+            count = 0;
+          }
         }
       }
 
@@ -17172,14 +17454,23 @@ export default function App() {
           isConsultComplet: bookingConsultType ? bookingConsultType === "consult" : undefined,
           isControl: bookingConsultType ? bookingConsultType === "control" : undefined,
           isGratis: bookingConsultType ? bookingConsultType === "gratis" : undefined,
+          medicalRecordId: (reschedulingAppointment as any).medicalRecordId || undefined,
           gdprSigned: (reschedulingAppointment as any).gdprSigned || undefined,
           gdprSignature: (reschedulingAppointment as any).gdprSignature || undefined,
+          gdprSignedAt: (reschedulingAppointment as any).gdprSignedAt || undefined,
           createdAt: new Date().toISOString(),
         };
-        await addDoc(collection(db, "appointments"), removeUndefined(appData));
+        const newAppRef = await addDoc(collection(db, "appointments"), removeUndefined(appData));
+        setDoc(doc(db, "slot_availability", newAppRef.id), {
+          doctorId: appData.doctorId,
+          startTime: appData.startTime,
+          endTime: appData.endTime,
+          status: "scheduled",
+        }).catch(() => {});
         if (!rescheduleAsControl) {
           // Mutare completa: sterge programarea din ziua veche
           await deleteDoc(doc(db, "appointments", oldId));
+          deleteDoc(doc(db, "slot_availability", oldId)).catch(() => {});
         } else {
           // Programare revenire: programarea initiala ramane neatinsa la locul ei in calendar!
         }
@@ -17582,32 +17873,6 @@ export default function App() {
 
   const confirmDeleteAppointment = async () => {
     if (!appointmentToCancel) return;
-    // Revenire stoc rame dacă programarea anulată/ștearsă avea comenzi asociate
-    try {
-      const pNameClean = (appointmentToCancel.patientName || "").trim().toLowerCase();
-      const pPhoneClean = (appointmentToCancel.patientPhone || "").replace(/\D/g, "");
-      const associatedRecord = medicalRecords.find((r) => {
-        const rName = (r.patientName || "").trim().toLowerCase();
-        const rPhone = (r.patientPhone || "").replace(/\D/g, "");
-        return (rName && rName === pNameClean) || (pPhoneClean && rPhone && pPhoneClean === rPhone);
-      });
-      if (associatedRecord) {
-        const ordersToCheck = [
-          ...(associatedRecord.glassesOrder ? [associatedRecord.glassesOrder] : []),
-          ...(associatedRecord.orderHistory || []),
-        ];
-        for (const ord of ordersToCheck) {
-          if (ord.stockDeductedFrames && ord.stockDeductedFrames.length > 0) {
-            await returnFrameStockHelper(
-              ord.stockDeductedFrames,
-              `anularea programării din calendar a pacientului ${appointmentToCancel.patientName}`
-            );
-          }
-        }
-      }
-    } catch (cancelErr) {
-      console.warn("Notice restoring stock on appointment cancellation:", cancelErr);
-    }
 
     setDeletedAppointments((prev) => [...prev, appointmentToCancel].slice(-20));
     try {
@@ -17616,6 +17881,7 @@ export default function App() {
       deleteDoc(doc(db, "slot_locks", lockKey)).catch(() => {});
     } catch {}
     await deleteDoc(doc(db, "appointments", appointmentToCancel.id));
+    deleteDoc(doc(db, "slot_availability", appointmentToCancel.id)).catch(() => {});
     // Eliminare garantată și instantanee din starea calendarului din memorie (pentru programări de la orice dată din trecut)
     setAppointments((prev) => prev.filter((a) => a.id !== appointmentToCancel.id));
     setIsDeleteConfirmModalOpen(false);
@@ -17710,19 +17976,33 @@ export default function App() {
         ),
       );
 
-      // 1. Targeted medicalRecords lookup (queries + known formula keys + in-memory matches)
+      const buildInQueries = (
+        colName: string,
+        field: string,
+        values: string[],
+      ): Promise<any>[] => {
+        if (values.length === 0) return [];
+        if (values.length === 1) {
+          return [getDocs(query(collection(db, colName), where(field, "==", values[0]))).catch(() => null)];
+        }
+        const queries: Promise<any>[] = [];
+        for (let i = 0; i < values.length; i += 30) {
+          const chunk = values.slice(i, i + 30);
+          queries.push(
+            chunk.length === 1
+              ? getDocs(query(collection(db, colName), where(field, "==", chunk[0]))).catch(() => null)
+              : getDocs(query(collection(db, colName), where(field, "in", chunk))).catch(() => null),
+          );
+        }
+        return queries;
+      };
+
+      // 1. Targeted medicalRecords lookup (consolidated IN queries + known formula keys + in-memory matches)
       const medMap = new Map<string, any>();
-      const medQueries: Promise<any>[] = [];
-      nameVariants.forEach((n) =>
-        medQueries.push(
-          getDocs(query(collection(db, "medicalRecords"), where("patientName", "==", n))).catch(() => null),
-        ),
-      );
-      phoneVariants.forEach((p) =>
-        medQueries.push(
-          getDocs(query(collection(db, "medicalRecords"), where("patientPhone", "==", p))).catch(() => null),
-        ),
-      );
+      const medQueries: Promise<any>[] = [
+        ...buildInQueries("medicalRecords", "patientName", nameVariants),
+        ...buildInQueries("medicalRecords", "patientPhone", phoneVariants),
+      ];
       if (targetPhoneClean) {
         const formulaId1 = `${targetName.toLowerCase().trim()}_${targetPhone.trim()}`;
         const formulaId2 = `${targetName}_${targetPhone}`.replace(/\s+/g, "_").toLowerCase();
@@ -17776,22 +18056,11 @@ export default function App() {
 
       // 2. Targeted appointments lookup
       const appMap = new Map<string, any>();
-      const appQueries: Promise<any>[] = [];
-      nameVariants.forEach((n) =>
-        appQueries.push(
-          getDocs(query(collection(db, "appointments"), where("patientName", "==", n))).catch(() => null),
-        ),
-      );
-      phoneVariants.forEach((p) =>
-        appQueries.push(
-          getDocs(query(collection(db, "appointments"), where("patientPhone", "==", p))).catch(() => null),
-        ),
-      );
-      recordIdArr.slice(0, 10).forEach((recId) =>
-        appQueries.push(
-          getDocs(query(collection(db, "appointments"), where("medicalRecordId", "==", recId))).catch(() => null),
-        ),
-      );
+      const appQueries: Promise<any>[] = [
+        ...buildInQueries("appointments", "patientName", nameVariants),
+        ...buildInQueries("appointments", "patientPhone", phoneVariants),
+        ...buildInQueries("appointments", "medicalRecordId", recordIdArr),
+      ];
       const appSnaps = await Promise.all(appQueries);
       appSnaps.forEach((snap) => {
         if (snap && Array.isArray(snap.docs)) {
@@ -17812,28 +18081,20 @@ export default function App() {
           batch.delete(doc(db, "appointments", id));
           count++;
           await commitBatchIfNeeded();
+          batch.delete(doc(db, "slot_availability", id));
+          count++;
+          await commitBatchIfNeeded();
         }
       }
 
       // 3. Targeted glasses_orders lookup (legacy only)
       if (await hasLegacyGlassesOrders(db)) {
         const orderMap = new Map<string, any>();
-        const orderQueries: Promise<any>[] = [];
-        nameVariants.forEach((n) =>
-          orderQueries.push(
-            getDocs(query(collection(db, "glasses_orders"), where("patientName", "==", n))).catch(() => null),
-          ),
-        );
-        phoneVariants.forEach((p) =>
-          orderQueries.push(
-            getDocs(query(collection(db, "glasses_orders"), where("patientPhone", "==", p))).catch(() => null),
-          ),
-        );
-        recordIdArr.slice(0, 10).forEach((recId) =>
-          orderQueries.push(
-            getDocs(query(collection(db, "glasses_orders"), where("patientId", "==", recId))).catch(() => null),
-          ),
-        );
+        const orderQueries: Promise<any>[] = [
+          ...buildInQueries("glasses_orders", "patientName", nameVariants),
+          ...buildInQueries("glasses_orders", "patientPhone", phoneVariants),
+          ...buildInQueries("glasses_orders", "patientId", recordIdArr),
+        ];
         const orderSnaps = await Promise.all(orderQueries);
         orderSnaps.forEach((snap) => {
           if (snap && Array.isArray(snap.docs)) {
@@ -17851,22 +18112,11 @@ export default function App() {
 
       // 4. Targeted medicalDocuments lookup
       const docMap = new Map<string, any>();
-      const docQueries: Promise<any>[] = [];
-      nameVariants.forEach((n) =>
-        docQueries.push(
-          getDocs(query(collection(db, "medicalDocuments"), where("patientName", "==", n))).catch(() => null),
-        ),
-      );
-      phoneVariants.forEach((p) =>
-        docQueries.push(
-          getDocs(query(collection(db, "medicalDocuments"), where("patientPhone", "==", p))).catch(() => null),
-        ),
-      );
-      recordIdArr.slice(0, 10).forEach((recId) =>
-        docQueries.push(
-          getDocs(query(collection(db, "medicalDocuments"), where("patientId", "==", recId))).catch(() => null),
-        ),
-      );
+      const docQueries: Promise<any>[] = [
+        ...buildInQueries("medicalDocuments", "patientName", nameVariants),
+        ...buildInQueries("medicalDocuments", "patientPhone", phoneVariants),
+        ...buildInQueries("medicalDocuments", "patientId", recordIdArr),
+      ];
       const docSnaps = await Promise.all(docQueries);
       docSnaps.forEach((snap) => {
         if (snap && Array.isArray(snap.docs)) {
@@ -17888,16 +18138,11 @@ export default function App() {
 
       // 5. Targeted reception_alerts lookup
       const alertMap = new Map<string, any>();
-      const alertQueries: Promise<any>[] = [];
-      nameVariants.forEach((n) =>
-        alertQueries.push(
-          getDocs(query(collection(db, "reception_alerts"), where("patientName", "==", n))).catch(() => null),
-        ),
-      );
-      recordIdArr.slice(0, 10).forEach((recId) => {
-        alertQueries.push(
-          getDocs(query(collection(db, "reception_alerts"), where("patientId", "==", recId))).catch(() => null),
-        );
+      const alertQueries: Promise<any>[] = [
+        ...buildInQueries("reception_alerts", "patientName", nameVariants),
+        ...buildInQueries("reception_alerts", "patientId", recordIdArr),
+      ];
+      recordIdArr.forEach((recId) => {
         alertMap.set(`alert_${recId}`, { id: `alert_${recId}`, patientId: recId });
       });
       const alertSnaps = await Promise.all(alertQueries);
@@ -26369,6 +26614,7 @@ export default function App() {
             >
               <button
                 onClick={handlePrevWeek}
+                title="Săptămâna anterioară (Alt+←)"
                 className={cn(
                   "p-1 rounded-lg transition-colors",
                   darkMode
@@ -26384,6 +26630,7 @@ export default function App() {
                   setSelectedDate(today);
                   setCalendarMonthView(today);
                 }}
+                title="Salt la ziua de astăzi (Alt+T)"
                 className={cn(
                   "px-2.5 py-1 font-bold text-xs transition-colors",
                   darkMode
@@ -26395,6 +26642,7 @@ export default function App() {
               </button>
               <button
                 onClick={handleNextWeek}
+                title="Săptămâna următoare (Alt+→)"
                 className={cn(
                   "p-1 rounded-lg transition-colors",
                   darkMode
@@ -26808,7 +27056,12 @@ export default function App() {
                               !!historyItemForSlot?.isGratis;
 
                             const isConsultedToday =
-                              ((!!patientRecordForToday || hasMedicalReportToday || !!appointment?.isConsultComplet || !!appointment?.isControl || !!appointment?.isGratis || isConsultCompletStatus || isControlStatus || isGratisStatus) || appointment?.forceSeen) &&
+                              (!!patientRecordForToday ||
+                                hasMedicalReportToday ||
+                                !!historyItemForSlot?.isConsultComplet ||
+                                !!historyItemForSlot?.isControl ||
+                                !!historyItemForSlot?.isGratis ||
+                                !!appointment?.forceSeen) &&
                               !appointment?.ignoreSeen;
 
                             const isPast =
@@ -28405,6 +28658,15 @@ export default function App() {
                           : "bg-slate-50 border-slate-200 text-slate-900 focus:border-blue-500",
                     )}
                   />
+                  {renderDiscreteActiveAppointmentNotice(
+                    patientName,
+                    faraTelefon ? "" : patientPhone,
+                    patientCnp,
+                    patientBirthDate,
+                    undefined,
+                    undefined,
+                    "mt-1.5 px-1",
+                  )}
                 </div>
 
                 <div>
@@ -28689,6 +28951,15 @@ export default function App() {
                     </div>
                   )}
                 </div>
+                {renderDiscreteActiveAppointmentNotice(
+                  patientForNewAppointment.patientName,
+                  patientForNewAppointment.patientPhone,
+                  (patientForNewAppointment as any).patientCnp,
+                  patientForNewAppointment.patientBirthDate,
+                  undefined,
+                  undefined,
+                  "pt-1 border-t border-slate-200/60 dark:border-slate-700/60",
+                )}
               </div>
 
               {/* Persoană Non Grata Warning */}
@@ -29409,6 +29680,15 @@ export default function App() {
                     />
                   </div>
                 </div>
+                {renderDiscreteActiveAppointmentNotice(
+                  patientName,
+                  faraTelefon ? "" : patientPhone,
+                  patientCnp,
+                  patientBirthDate,
+                  editingAppointment?.id || reschedulingAppointment?.id,
+                  selectedSlot?.time,
+                  "-mt-2 px-1",
+                )}
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1 flex items-center justify-between">
                     <span>CNP Pacient</span>
@@ -31342,6 +31622,11 @@ export default function App() {
                         {pendingOnlineBookings.map((app) => {
                           const appDate = parseISO(app.startTime);
                           const isDateValid = !isNaN(appDate.getTime());
+                          const pendingNgMatch = findNonGrataMatch(nonGrataPatients, {
+                            patientName: app.patientName,
+                            patientPhone: app.patientPhone,
+                            patientCnp: (app as any).patientCnp,
+                          });
                           return (
                             <div
                               key={app.id}
@@ -31367,6 +31652,15 @@ export default function App() {
                                   <span className="inline-flex items-center gap-1 bg-blue-500/10 text-blue-500 dark:text-blue-400 font-bold text-[9px] px-2 py-0.5 rounded-full uppercase tracking-widest border border-blue-500/15">
                                     🌐 Online
                                   </span>
+                                  {pendingNgMatch && (
+                                    <span
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-600 text-white"
+                                      title={`PERSOANĂ NON GRATA: ${pendingNgMatch.reason}`}
+                                    >
+                                      <Ban className="w-2.5 h-2.5 shrink-0" />
+                                      <span>NON GRATA</span>
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-x-6 gap-y-1 mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
                                   <div>
@@ -35802,36 +36096,9 @@ export default function App() {
                         setBackupAuthPassword(e.target.value);
                         setBackupAuthError("");
                       }}
-                      onKeyDown={async (e) => {
+                      onKeyDown={(e) => {
                         if (e.key === "Enter") {
-                          const p = (backupAuthPassword || "").trim();
-                          const localAdmin = availableUsers.find(
-                            (u) => u.id === "admin" || u.role === "admin",
-                          );
-                          let adminHash = localAdmin?.passHash;
-                          let adminPlain = localAdmin?.pass?.trim() || undefined;
-                          try {
-                            const adminSnap = await getDoc(doc(db, "users", "admin"));
-                            if (adminSnap.exists()) {
-                              const d = adminSnap.data();
-                              if (typeof d?.passHash === "string" && d.passHash.trim()) {
-                                adminHash = d.passHash.trim();
-                              }
-                              if (typeof d?.pass === "string" && d.pass.trim()) {
-                                adminPlain = d.pass.trim();
-                              }
-                            }
-                          } catch {}
-                          const isPassOk =
-                            p !== "" &&
-                            Boolean(adminHash || adminPlain) &&
-                            (await verifyPassword(p, adminHash, adminPlain));
-                          if (isPassOk) {
-                            setIsBackupUnlocked(true);
-                            setBackupAuthError("");
-                          } else {
-                            setBackupAuthError("Parolă incorectă de administrator!");
-                          }
+                          handleUnlockBackupCenter();
                         }
                       }}
                       placeholder="Introduceți parola administrator..."
@@ -35848,36 +36115,7 @@ export default function App() {
                     )}
 
                     <button
-                      onClick={async () => {
-                        const p = (backupAuthPassword || "").trim();
-                        const localAdmin = availableUsers.find(
-                          (u) => u.id === "admin" || u.role === "admin",
-                        );
-                        let adminHash = localAdmin?.passHash;
-                        let adminPlain = localAdmin?.pass?.trim() || undefined;
-                        try {
-                          const adminSnap = await getDoc(doc(db, "users", "admin"));
-                          if (adminSnap.exists()) {
-                            const d = adminSnap.data();
-                            if (typeof d?.passHash === "string" && d.passHash.trim()) {
-                              adminHash = d.passHash.trim();
-                            }
-                            if (typeof d?.pass === "string" && d.pass.trim()) {
-                              adminPlain = d.pass.trim();
-                            }
-                          }
-                        } catch {}
-                        const isPassOk =
-                          p !== "" &&
-                          Boolean(adminHash || adminPlain) &&
-                          (await verifyPassword(p, adminHash, adminPlain));
-                        if (isPassOk) {
-                          setIsBackupUnlocked(true);
-                          setBackupAuthError("");
-                        } else {
-                          setBackupAuthError("Parolă incorectă de administrator!");
-                        }
-                      }}
+                      onClick={handleUnlockBackupCenter}
                       className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs uppercase tracking-wider transition-all shadow-md active:scale-98 cursor-pointer"
                     >
                       Deblochează Centrul de Backup

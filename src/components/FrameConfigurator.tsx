@@ -45,17 +45,6 @@ export const FRAME_SHAPES = BASE_FRAME_SHAPES.map(shape => ({
   path: normalizePath(shape.path)
 }));
 
-
-export const SHAPE_BOUNDS: Record<number, { minX: number; maxX: number }> = {
-  1: { minX: 5, maxX: 75 },
-  2: { minX: 6, maxX: 74 },
-  3: { minX: 8, maxX: 76 },
-  4: { minX: 4, maxX: 76 },
-  5: { minX: 4, maxX: 76 },
-  6: { minX: 4, maxX: 74 },
-  7: { minX: 4, maxX: 76 }
-};
-
 interface FrameConfiguratorProps {
   isOpen: boolean;
   darkMode: boolean;

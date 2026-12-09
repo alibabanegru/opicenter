@@ -62,7 +62,7 @@ export enum OperationType {
   WRITE = "write",
 }
 
-export interface FirestoreErrorInfo {
+interface FirestoreErrorInfo {
   error: string;
   operationType: OperationType;
   path: string | null;
@@ -1138,7 +1138,7 @@ export const calculateNearSphereDefault = (
   return sign + sum.toFixed(2);
 };
 
-export const getEyeDiag = (eye: EyePrescription, prefix: string) => {
+const getEyeDiag = (eye: EyePrescription, prefix: string) => {
   let sphVal = parseFloat(eye.sph);
   let cylVal = parseFloat(eye.cyl);
   let addVal = eye.add;
@@ -2072,7 +2072,7 @@ export const CurrencyRow = ({
   );
 };
 
-export interface WindowsScreenSaverProps {
+interface WindowsScreenSaverProps {
   onClose: () => void;
   darkMode: boolean;
   userAvatar?: string | null;

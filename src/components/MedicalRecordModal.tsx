@@ -1146,6 +1146,49 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
           setBookingError?.(null);
           saveMedicalRecord(true);
         }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!loading && !isSavingAndPrinting) {
+          (async () => {
+            setIsSavingAndPrinting(true);
+            try {
+              flushAllBufferedInputs();
+              setBookingError?.(null);
+              const success = await saveMedicalRecord(true);
+              if (!success) return;
+              try {
+                printPrescription();
+              } catch (pErr) {
+                console.error("Print prescription error:", pErr);
+              }
+              setSuccessMessage("Fișa a fost salvată, trimisă la tipărire și închisă cu succes!");
+            } finally {
+              setIsSavingAndPrinting(false);
+            }
+          })();
+        }
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !isUnsavedCloseConfirmOpen) {
+        if (e.key === "1" || e.code === "Digit1") {
+          e.preventDefault();
+          e.stopPropagation();
+          flushAllBufferedInputs();
+          setActiveMedicalTab("ochelari");
+        } else if (e.key === "2" || e.code === "Digit2") {
+          e.preventDefault();
+          e.stopPropagation();
+          flushAllBufferedInputs();
+          setActiveMedicalTab("tratament");
+        } else if (e.key.toLowerCase() === "n" || e.code === "KeyN") {
+          e.preventDefault();
+          e.stopPropagation();
+          flushAllBufferedInputs();
+          startNewPrescription();
+        } else if (e.key.toLowerCase() === "d" || e.code === "KeyD") {
+          e.preventDefault();
+          e.stopPropagation();
+          setShowDocDropdown((prev) => !prev);
+        }
       } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -1171,6 +1214,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
     showDocDropdown,
     isMedicalRecordDirty,
     loading,
+    isSavingAndPrinting,
   ]);
 
   if (!isOpen || !currentMedicalRecord) return null;
@@ -2169,6 +2213,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                     flushAllBufferedInputs();
                     setActiveMedicalTab("ochelari");
                   }}
+                  title="Prescripție ochelari (Alt+1)"
                   className={cn(
                     "flex-1 py-3 rounded-xl text-xs font-bold transition-all border flex items-center justify-center gap-2",
                     activeMedicalTab === "ochelari"
@@ -2186,6 +2231,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                     flushAllBufferedInputs();
                     setActiveMedicalTab("tratament");
                   }}
+                  title="Tratament (Alt+2)"
                   className={cn(
                     "flex-1 py-3 rounded-xl text-xs font-bold transition-all border flex items-center justify-center gap-2",
                     activeMedicalTab === "tratament"
@@ -2237,6 +2283,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                         flushAllBufferedInputs();
                         startNewPrescription();
                       }}
+                      title="Prescripție nouă (Alt+N)"
                       className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-black uppercase tracking-widest rounded-xl transition-all shadow-lg shadow-blue-900/20 whitespace-nowrap cursor-pointer"
                     >
                       <Plus className="w-3 h-3" />
@@ -4465,6 +4512,14 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                       }),
                                       enabled: isEnabled,
                                     },
+                                    ...(isEnabled && prev.cycloplegia
+                                      ? {
+                                          cycloplegia: {
+                                            ...prev.cycloplegia,
+                                            enabled: false,
+                                          },
+                                        }
+                                      : {}),
                                   };
                                 });
                               }}
@@ -4544,6 +4599,14 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                       }),
                                       enabled: isEnabled,
                                     },
+                                    ...(isEnabled && prev.nonCycloplegic
+                                      ? {
+                                          nonCycloplegic: {
+                                            ...prev.nonCycloplegic,
+                                            enabled: false,
+                                          },
+                                        }
+                                      : {}),
                                   };
                                 });
                               }}
@@ -10198,6 +10261,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                 <button
                   type="button"
                   id="save-medical-record-btn"
+                  title="Salvează fișa și închide (Ctrl+S)"
                   onClick={async () => {
                     flushAllBufferedInputs();
                     setBookingError?.(null);
@@ -10220,6 +10284,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                   <div className="flex-1 relative">
                     <button
                       id="doc-dropdown-trigger"
+                      title="Documente medicale (Alt+D)"
                       onClick={() => setShowDocDropdown(!showDocDropdown)}
                       className={cn(
                         "w-full px-6 py-4 font-bold rounded-xl transition-all border flex items-center justify-center gap-2 text-center whitespace-nowrap",
@@ -10342,6 +10407,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                   <button
                     type="button"
                     id="save-and-print-medical-record-btn"
+                    title="Salvează și tipărește prescripția (Ctrl+P)"
                     onClick={async () => {
                       if (isSavingAndPrinting || loading) return;
                       setIsSavingAndPrinting(true);
