@@ -286,20 +286,20 @@ const getWelcomeAudioForUser = (
   const normName = stripDiacritics((user.name || user.displayName || "").toLowerCase().trim());
 
   if (normName.includes("turcanu") || uid === "turcanu") {
-    return "/assets/aistudio/turcanu_ac14851c.wav";
+    return "/assets/aistudio/turcanu_ac14851c.wav?v=pad1s";
   }
   if (normName.includes("zorila") || uid === "zorila") {
-    return "/assets/aistudio/zorila_intro_863a3c7c.wav";
+    return "/assets/aistudio/zorila_intro_863a3c7c.wav?v=pad1s";
   }
   if (normName.includes("ilie") || uid === "ilie") {
-    return "/assets/aistudio/ilie_intro_c14cf855.wav";
+    return "/assets/aistudio/ilie_intro_c14cf855.wav?v=pad1s";
   }
   if (role === "admin" || uid === "admin" || normName.includes("admin") || normName.includes("negreanu")) {
-    return "/assets/aistudio/negreanu__11e76f2f.wav";
+    return "/assets/aistudio/negreanu__11e76f2f.wav?v=pad1s";
   }
-  if (role === "doctor1") return "/assets/aistudio/turcanu_ac14851c.wav";
-  if (role === "doctor2") return "/assets/aistudio/zorila_intro_863a3c7c.wav";
-  if (role === "doctor3") return "/assets/aistudio/ilie_intro_c14cf855.wav";
+  if (role === "doctor1") return "/assets/aistudio/turcanu_ac14851c.wav?v=pad1s";
+  if (role === "doctor2") return "/assets/aistudio/zorila_intro_863a3c7c.wav?v=pad1s";
+  if (role === "doctor3") return "/assets/aistudio/ilie_intro_c14cf855.wav?v=pad1s";
   return null;
 };
 
@@ -10852,7 +10852,7 @@ export default function App() {
     }
   };
 
-  const playWelcomeSound = (audioSrc: string, delayMs = 2000) => {
+  const playWelcomeSound = (audioSrc: string, delayMs = 1000) => {
     stopPendingWelcomeSound();
     playDelayedCachedAudio(audioSrc, delayMs, {
       audioRef: welcomeAudioRef,
@@ -11226,7 +11226,7 @@ export default function App() {
             name: user.name,
           });
           if (welcomeAudioSrc) {
-            playWelcomeSound(welcomeAudioSrc, 2000);
+            playWelcomeSound(welcomeAudioSrc, 1000);
           }
         }
       } else {
