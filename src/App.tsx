@@ -10790,8 +10790,9 @@ export default function App() {
 
       const scheduleBuffer = (decodedBuffer: AudioBuffer) => {
         if (refs.tokenRef.current !== token) return;
+        const preRollSec = 0.15;
         const elapsed = performance.now() - scheduledAt;
-        const waitMs = Math.max(0, delayMs - elapsed);
+        const waitMs = Math.max(0, delayMs - elapsed - preRollSec * 1000);
         refs.timerRef.current = window.setTimeout(async () => {
           refs.timerRef.current = null;
           if (refs.tokenRef.current !== token) return;
@@ -10800,6 +10801,17 @@ export default function App() {
               await ctx.resume();
             }
             if (refs.tokenRef.current !== token) return;
+
+            const startAt = ctx.currentTime + preRollSec;
+            try {
+              const wakeFrames = Math.max(1, Math.floor(ctx.sampleRate * preRollSec));
+              const wakeBuf = ctx.createBuffer(1, wakeFrames, ctx.sampleRate);
+              const wakeSrc = ctx.createBufferSource();
+              wakeSrc.buffer = wakeBuf;
+              wakeSrc.connect(ctx.destination);
+              wakeSrc.start(ctx.currentTime);
+            } catch {}
+
             const source = ctx.createBufferSource();
             source.buffer = decodedBuffer;
             source.connect(ctx.destination);
@@ -10809,7 +10821,7 @@ export default function App() {
                 refs.sourceRef.current = null;
               }
             };
-            source.start(0);
+            source.start(startAt);
           } catch {
             playWithHtmlAudio();
           }
@@ -10840,7 +10852,7 @@ export default function App() {
     }
   };
 
-  const playWelcomeSound = (audioSrc: string, delayMs = 1000) => {
+  const playWelcomeSound = (audioSrc: string, delayMs = 2000) => {
     stopPendingWelcomeSound();
     playDelayedCachedAudio(audioSrc, delayMs, {
       audioRef: welcomeAudioRef,
@@ -11214,7 +11226,7 @@ export default function App() {
             name: user.name,
           });
           if (welcomeAudioSrc) {
-            playWelcomeSound(welcomeAudioSrc, 1000);
+            playWelcomeSound(welcomeAudioSrc, 2000);
           }
         }
       } else {
