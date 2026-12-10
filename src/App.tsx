@@ -89,6 +89,8 @@ import {
   Loader2,
   Lock,
   Table,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import jsPDF from "jspdf";
@@ -269,6 +271,37 @@ import {
   normalizeRomanianDiacritics,
   stripDiacritics,
 } from "./utils/whatsappUtils";
+
+const DEGRESIV_LENS_DESCRIPTION =
+  "Degresiv (dispozitiv, inclusiv ochelari de vedere necesari unor probleme vizuale sau corectie optica pentru vederea la distanta intermediara pe parcursul activitatii ce implica lucrul cu un echipament de vizualizare)";
+
+const ERROR_SOUND_SRC = "/assets/aistudio/eroare_305fac31.wav";
+
+const getWelcomeAudioForUser = (
+  user?: { id?: string; role?: string; name?: string; displayName?: string } | null,
+): string | null => {
+  if (!user) return null;
+  const uid = (user.id || "").toLowerCase().trim();
+  const role = (user.role || "").toLowerCase().trim();
+  const normName = stripDiacritics((user.name || user.displayName || "").toLowerCase().trim());
+
+  if (normName.includes("turcanu") || uid === "turcanu") {
+    return "/assets/aistudio/turcanu_ac14851c.wav";
+  }
+  if (normName.includes("zorila") || uid === "zorila") {
+    return "/assets/aistudio/zorila_intro_863a3c7c.wav";
+  }
+  if (normName.includes("ilie") || uid === "ilie") {
+    return "/assets/aistudio/ilie_intro_c14cf855.wav";
+  }
+  if (role === "admin" || uid === "admin" || normName.includes("admin") || normName.includes("negreanu")) {
+    return "/assets/aistudio/negreanu__11e76f2f.wav";
+  }
+  if (role === "doctor1") return "/assets/aistudio/turcanu_ac14851c.wav";
+  if (role === "doctor2") return "/assets/aistudio/zorila_intro_863a3c7c.wav";
+  if (role === "doctor3") return "/assets/aistudio/ilie_intro_c14cf855.wav";
+  return null;
+};
 
 interface CustomDateItemRowProps {
   role: Role;
@@ -1334,25 +1367,57 @@ export default function App() {
     return p;
   };
 
-  const [profile, setProfileState] = useState<UserProfile | null>(() => {
+  const isDoctorProfileRole = (role?: string | null) =>
+    !!role && (role.startsWith("doctor") || DOCTOR_ROLES.includes(role as Role));
+
+  const persistProfileToBrowserStorage = (profileObj: UserProfile) => {
+    const serialized = JSON.stringify(profileObj);
     try {
-      const saved = sessionStorage.getItem("clinic_user") || localStorage.getItem("clinic_user");
-      if (!saved) return null;
-      const parsed = JSON.parse(saved);
-      if (
-        parsed &&
-        (parsed.uid?.startsWith("tv") ||
-          parsed.uid === "tv" ||
-          parsed.role === "tv" ||
-          parsed.displayName?.toLowerCase() === "tv")
-      ) {
-        parsed.role = "tv";
-        parsed.color = "bg-indigo-500";
+      sessionStorage.setItem("clinic_user", serialized);
+    } catch {}
+    try {
+      if (isDoctorProfileRole(profileObj.role)) {
+        localStorage.removeItem("clinic_user");
+        localStorage.setItem("clinic_login_type", "staff");
+      } else {
+        localStorage.setItem("clinic_user", serialized);
       }
-      return parsed;
-    } catch {
-      return null;
+    } catch {}
+  };
+
+  const readStoredProfileOnBoot = (): UserProfile | null => {
+    try {
+      const sessionSaved = sessionStorage.getItem("clinic_user");
+      if (sessionSaved) {
+        return JSON.parse(sessionSaved);
+      }
+      const localSaved = localStorage.getItem("clinic_user");
+      if (localSaved) {
+        const parsed = JSON.parse(localSaved);
+        if (parsed && isDoctorProfileRole(parsed.role)) {
+          localStorage.removeItem("clinic_user");
+          localStorage.setItem("clinic_login_type", "staff");
+          return null;
+        }
+        return parsed;
+      }
+    } catch {}
+    return null;
+  };
+
+  const [profile, setProfileState] = useState<UserProfile | null>(() => {
+    const parsed = readStoredProfileOnBoot();
+    if (!parsed) return null;
+    if (
+      parsed.uid?.startsWith("tv") ||
+      parsed.uid === "tv" ||
+      parsed.role === "tv" ||
+      parsed.displayName?.toLowerCase() === "tv"
+    ) {
+      parsed.role = "tv";
+      parsed.color = "bg-indigo-500";
     }
+    return parsed;
   });
 
   const setProfile = (newProfile: UserProfile | null) => {
@@ -1796,31 +1861,25 @@ export default function App() {
       if (user) {
         setGoogleUser(user);
 
-        const savedProfileStr = sessionStorage.getItem("clinic_user") || localStorage.getItem("clinic_user");
-        let initialProfile: UserProfile | null = null;
-        if (savedProfileStr) {
-          try {
-            initialProfile = JSON.parse(savedProfileStr);
-            if (initialProfile) {
-              if (
-                (initialProfile.role === "patient" &&
-                  initialProfile.uid !== "patient_" + (user.email || "")) ||
-                (initialProfile.role !== "patient" &&
-                  !isAuthorizedClinicStaffEmail(user.email))
-              ) {
-                initialProfile = null;
-                sessionStorage.removeItem("clinic_user");
-                localStorage.removeItem("clinic_user");
-              } else {
-                try {
-                  localStorage.setItem("clinic_last_interaction_ts", Date.now().toString());
-                } catch {}
-                setIsAutoClosedForInactivity(false);
-                setProfile(initialProfile);
-                return;
-              }
-            }
-          } catch {}
+        let initialProfile = readStoredProfileOnBoot();
+        if (initialProfile) {
+          if (
+            (initialProfile.role === "patient" &&
+              initialProfile.uid !== "patient_" + (user.email || "")) ||
+            (initialProfile.role !== "patient" &&
+              !isAuthorizedClinicStaffEmail(user.email))
+          ) {
+            initialProfile = null;
+            sessionStorage.removeItem("clinic_user");
+            localStorage.removeItem("clinic_user");
+          } else {
+            try {
+              localStorage.setItem("clinic_last_interaction_ts", Date.now().toString());
+            } catch {}
+            setIsAutoClosedForInactivity(false);
+            setProfile(initialProfile);
+            return;
+          }
         }
 
         const loginType =
@@ -9787,10 +9846,7 @@ export default function App() {
     if (matchedUser?.name && matchedUser.name !== currProfile.displayName) {
       const updatedProfile = { ...currProfile, displayName: matchedUser.name };
       setProfile(updatedProfile);
-      try {
-        sessionStorage.setItem("clinic_user", JSON.stringify(updatedProfile));
-        localStorage.setItem("clinic_user", JSON.stringify(updatedProfile));
-      } catch {}
+      persistProfileToBrowserStorage(updatedProfile);
     }
   }, [availableUsers, profile?.uid, profile?.role]);
 
@@ -9802,10 +9858,7 @@ export default function App() {
       if (currentName && currentName !== currProfile.displayName) {
         const updatedProfile = { ...currProfile, displayName: currentName };
         setProfile(updatedProfile);
-        try {
-          sessionStorage.setItem("clinic_user", JSON.stringify(updatedProfile));
-          localStorage.setItem("clinic_user", JSON.stringify(updatedProfile));
-        } catch {}
+        persistProfileToBrowserStorage(updatedProfile);
       }
     }
   }, [roleLabelsState, profile?.uid, profile?.role]);
@@ -10590,8 +10643,300 @@ export default function App() {
     setHasStoredPhone(false);
   };
 
+  const welcomeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const welcomeAudioCtxRef = useRef<AudioContext | null>(null);
+  const welcomeBufferSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const welcomeAudioTimerRef = useRef<number | null>(null);
+  const welcomePlayTokenRef = useRef(0);
+
+  const errorAudioRef = useRef<HTMLAudioElement | null>(null);
+  const errorBufferSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const errorAudioTimerRef = useRef<number | null>(null);
+  const errorPlayTokenRef = useRef(0);
+  const lastErrorSoundTriggerRef = useRef(0);
+  const decodedAudioCacheRef = useRef<Record<string, AudioBuffer>>({});
+
+  useEffect(() => {
+    const unlockCtx = () => {
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return;
+        if (!welcomeAudioCtxRef.current || welcomeAudioCtxRef.current.state === "closed") {
+          welcomeAudioCtxRef.current = new AudioCtx();
+        }
+        if (welcomeAudioCtxRef.current.state === "suspended") {
+          welcomeAudioCtxRef.current.resume().catch(() => {});
+        }
+        if (welcomeAudioCtxRef.current.state === "running") {
+          window.removeEventListener("pointerdown", unlockCtx, true);
+          window.removeEventListener("keydown", unlockCtx, true);
+        }
+      } catch {}
+    };
+    window.addEventListener("pointerdown", unlockCtx, { capture: true, passive: true });
+    window.addEventListener("keydown", unlockCtx, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", unlockCtx, true);
+      window.removeEventListener("keydown", unlockCtx, true);
+    };
+  }, []);
+
+  const stopPendingWelcomeSound = useCallback(() => {
+    welcomePlayTokenRef.current += 1;
+    if (welcomeAudioTimerRef.current !== null) {
+      window.clearTimeout(welcomeAudioTimerRef.current);
+      welcomeAudioTimerRef.current = null;
+    }
+    try {
+      if (welcomeBufferSourceRef.current) {
+        welcomeBufferSourceRef.current.stop();
+        welcomeBufferSourceRef.current.disconnect();
+        welcomeBufferSourceRef.current = null;
+      }
+    } catch {}
+    try {
+      if (welcomeAudioRef.current) {
+        welcomeAudioRef.current.pause();
+        welcomeAudioRef.current.currentTime = 0;
+      }
+    } catch {}
+  }, []);
+
+  const stopPendingErrorSound = useCallback(() => {
+    errorPlayTokenRef.current += 1;
+    if (errorAudioTimerRef.current !== null) {
+      window.clearTimeout(errorAudioTimerRef.current);
+      errorAudioTimerRef.current = null;
+    }
+    try {
+      if (errorBufferSourceRef.current) {
+        errorBufferSourceRef.current.stop();
+        errorBufferSourceRef.current.disconnect();
+        errorBufferSourceRef.current = null;
+      }
+    } catch {}
+    try {
+      if (errorAudioRef.current) {
+        errorAudioRef.current.pause();
+        errorAudioRef.current.currentTime = 0;
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (!profile) {
+      stopPendingWelcomeSound();
+    }
+  }, [profile, stopPendingWelcomeSound]);
+
+  const playDelayedCachedAudio = (
+    audioSrc: string,
+    delayMs: number,
+    refs: {
+      audioRef: React.MutableRefObject<HTMLAudioElement | null>;
+      sourceRef: React.MutableRefObject<AudioBufferSourceNode | null>;
+      timerRef: React.MutableRefObject<number | null>;
+      tokenRef: React.MutableRefObject<number>;
+    },
+  ) => {
+    const token = refs.tokenRef.current;
+    const scheduledAt = performance.now();
+
+    const playWithHtmlAudio = () => {
+      if (refs.tokenRef.current !== token) return;
+      try {
+        const audio = refs.audioRef.current || new Audio();
+        refs.audioRef.current = audio;
+        audio.pause();
+        audio.preload = "auto";
+        audio.src = audioSrc;
+        audio.currentTime = 0;
+        audio.volume = 1;
+        audio.load();
+
+        const elapsed = performance.now() - scheduledAt;
+        const waitMs = Math.max(0, delayMs - elapsed);
+        refs.timerRef.current = window.setTimeout(() => {
+          refs.timerRef.current = null;
+          if (refs.tokenRef.current !== token) return;
+          audio.currentTime = 0;
+          audio.play().catch((err) => {
+            if (err?.name === "NotAllowedError") {
+              const resumePlayback = () => {
+                if (refs.tokenRef.current !== token) return;
+                audio.play().catch(() => {});
+              };
+              window.addEventListener("pointerdown", resumePlayback, { once: true });
+              window.addEventListener("keydown", resumePlayback, { once: true });
+            }
+          });
+        }, waitMs);
+      } catch {}
+    };
+
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) {
+        playWithHtmlAudio();
+        return;
+      }
+      if (!welcomeAudioCtxRef.current || welcomeAudioCtxRef.current.state === "closed") {
+        welcomeAudioCtxRef.current = new AudioCtx();
+      }
+      const ctx = welcomeAudioCtxRef.current;
+      if (ctx.state === "suspended") {
+        ctx.resume().catch(() => {});
+      }
+
+      const scheduleBuffer = (decodedBuffer: AudioBuffer) => {
+        if (refs.tokenRef.current !== token) return;
+        const elapsed = performance.now() - scheduledAt;
+        const waitMs = Math.max(0, delayMs - elapsed);
+        refs.timerRef.current = window.setTimeout(async () => {
+          refs.timerRef.current = null;
+          if (refs.tokenRef.current !== token) return;
+          try {
+            if (ctx.state === "suspended") {
+              await ctx.resume();
+            }
+            if (refs.tokenRef.current !== token) return;
+            const source = ctx.createBufferSource();
+            source.buffer = decodedBuffer;
+            source.connect(ctx.destination);
+            refs.sourceRef.current = source;
+            source.onended = () => {
+              if (refs.sourceRef.current === source) {
+                refs.sourceRef.current = null;
+              }
+            };
+            source.start(0);
+          } catch {
+            playWithHtmlAudio();
+          }
+        }, waitMs);
+      };
+
+      const cachedBuffer = decodedAudioCacheRef.current[audioSrc];
+      if (cachedBuffer) {
+        scheduleBuffer(cachedBuffer);
+        return;
+      }
+
+      fetch(audioSrc)
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.arrayBuffer();
+        })
+        .then((buf) => ctx.decodeAudioData(buf))
+        .then((decodedBuffer) => {
+          decodedAudioCacheRef.current[audioSrc] = decodedBuffer;
+          scheduleBuffer(decodedBuffer);
+        })
+        .catch(() => {
+          playWithHtmlAudio();
+        });
+    } catch {
+      playWithHtmlAudio();
+    }
+  };
+
+  const playWelcomeSound = (audioSrc: string, delayMs = 1000) => {
+    stopPendingWelcomeSound();
+    playDelayedCachedAudio(audioSrc, delayMs, {
+      audioRef: welcomeAudioRef,
+      sourceRef: welcomeBufferSourceRef,
+      timerRef: welcomeAudioTimerRef,
+      tokenRef: welcomePlayTokenRef,
+    });
+  };
+
+  const playErrorSound = useCallback((delayMs = 1000) => {
+    stopPendingErrorSound();
+    playDelayedCachedAudio(ERROR_SOUND_SRC, delayMs, {
+      audioRef: errorAudioRef,
+      sourceRef: errorBufferSourceRef,
+      timerRef: errorAudioTimerRef,
+      tokenRef: errorPlayTokenRef,
+    });
+  }, [stopPendingErrorSound]);
+
+  const prevErrorMsgRef = useRef<string | null>(null);
+  const prevBookingErrRef = useRef<string | null>(null);
+  const prevOrderModalErrRef = useRef<string | null>(null);
+  const prevAppNotifIdRef = useRef<number | null>(null);
+  const prevLoginErrRef = useRef<boolean>(false);
+  const prevLoginPermErrRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    let hasNewError = false;
+
+    if (errorMessage && errorMessage !== prevErrorMsgRef.current) {
+      hasNewError = true;
+    }
+    prevErrorMsgRef.current = errorMessage;
+
+    if (bookingError && bookingError !== prevBookingErrRef.current) {
+      hasNewError = true;
+    }
+    prevBookingErrRef.current = bookingError;
+
+    if (orderModalError && orderModalError !== prevOrderModalErrRef.current) {
+      hasNewError = true;
+    }
+    prevOrderModalErrRef.current = orderModalError;
+
+    if (
+      appNotification &&
+      appNotification.id !== prevAppNotifIdRef.current &&
+      (appNotification.type === "error" || appNotification.type === "warning")
+    ) {
+      hasNewError = true;
+    }
+    prevAppNotifIdRef.current = appNotification ? appNotification.id : null;
+
+    if (loginError && !prevLoginErrRef.current) {
+      hasNewError = true;
+    }
+    prevLoginErrRef.current = loginError;
+
+    if (loginPermissionError && loginPermissionError !== prevLoginPermErrRef.current) {
+      hasNewError = true;
+    }
+    prevLoginPermErrRef.current = loginPermissionError;
+
+    if (!hasNewError) return;
+    if (clinicConfig?.errorSoundDisabled === true) return;
+
+    const now = Date.now();
+    if (now - lastErrorSoundTriggerRef.current < 800) return;
+    lastErrorSoundTriggerRef.current = now;
+
+    playErrorSound(1000);
+  }, [
+    errorMessage,
+    bookingError,
+    orderModalError,
+    appNotification,
+    loginError,
+    loginPermissionError,
+    clinicConfig?.errorSoundDisabled,
+    playErrorSound,
+  ]);
+
   const handleLogin = async () => {
     if (!selectedLoginUser || isLoginBlocked) return;
+
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (AudioCtx) {
+        if (!welcomeAudioCtxRef.current || welcomeAudioCtxRef.current.state === "closed") {
+          welcomeAudioCtxRef.current = new AudioCtx();
+        }
+        if (welcomeAudioCtxRef.current.state === "suspended") {
+          welcomeAudioCtxRef.current.resume().catch(() => {});
+        }
+      }
+    } catch {}
 
     try {
       setRecaptchaVerifying(true);
@@ -10852,11 +11197,26 @@ export default function App() {
         setLoading(false);
         setProfile(newProfile);
         setShowAdminAppointments(false);
-        sessionStorage.setItem("clinic_user", JSON.stringify(newProfile));
-        localStorage.setItem("clinic_user", JSON.stringify(newProfile));
+        persistProfileToBrowserStorage(newProfile);
         setPassword("");
         setSelectedLoginUser(null);
         setLoginError(false);
+
+        const welcomeDisabledMap = clinicConfig?.welcomeSoundDisabledUsers || {};
+        const isWelcomeDisabled =
+          welcomeDisabledMap[user.id] === true ||
+          (resolvedDocId ? welcomeDisabledMap[resolvedDocId] === true : false) ||
+          (selectedLoginUser ? welcomeDisabledMap[selectedLoginUser] === true : false);
+        if (!isWelcomeDisabled) {
+          const welcomeAudioSrc = getWelcomeAudioForUser({
+            id: resolvedDocId || user.id,
+            role: user.role,
+            name: user.name,
+          });
+          if (welcomeAudioSrc) {
+            playWelcomeSound(welcomeAudioSrc, 1000);
+          }
+        }
       } else {
         setLoginError(true);
         const emailKey = (googleUser?.email || auth.currentUser?.email || "unknown").toLowerCase().replace(/[^a-z0-9]/g, "_");
@@ -13925,7 +14285,8 @@ export default function App() {
 
       const updatedRecord = { ...prev, [field]: value };
 
-      const type = updatedRecord.lensType || "";
+      const rawType = updatedRecord.lensType || "";
+      const type = rawType === "Degresiv" ? DEGRESIV_LENS_DESCRIPTION : rawType;
       const mat = updatedRecord.lensMaterial || "";
       const treat = updatedRecord.lensTreatment || "";
       const helio = (updatedRecord as any).lensHeliomat || "";
@@ -20159,13 +20520,18 @@ export default function App() {
     if (recLine) {
       const content = recLine.replace(/^recomandare tip lentila:\s*/i, "").trim();
       if (content) {
-        rawLensParts = content.split(",").map((s) => s.trim()).filter(Boolean);
+        rawLensParts = content
+          .split(/,(?![^()]*\))/)
+          .map((s) => s.trim())
+          .filter(Boolean);
       }
     } else {
       const hasRecText = recText.trim().length > 0;
       if (!hasRecText) {
         rawLensParts = [
-          currentMedicalRecord.lensType,
+          currentMedicalRecord.lensType === "Degresiv"
+            ? DEGRESIV_LENS_DESCRIPTION
+            : currentMedicalRecord.lensType,
           currentMedicalRecord.lensMaterial,
           (currentMedicalRecord as any).lensHeliomat,
           currentMedicalRecord.lensTreatment,
@@ -20212,7 +20578,11 @@ export default function App() {
         body: lensRecParts.map((part) => [
           {
             content: cleanStr(part),
-            styles: { fontStyle: "bold", halign: "center", fontSize: 9.5 },
+            styles: {
+              fontStyle: "bold",
+              halign: part.length > 60 ? "left" : "center",
+              fontSize: part.length > 60 ? 7.5 : 9.5,
+            },
           },
         ]),
         theme: "grid",
@@ -31729,6 +32099,167 @@ export default function App() {
                                 </div>
                               );
                             })}
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-black text-slate-500 mb-2.5 uppercase tracking-wide flex items-center gap-2">
+                            <Volume2 className="w-4 h-4 text-emerald-500" />
+                            <span>Control Sunet Bun Venit per Utilizator</span>
+                          </label>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                            {availableUsers
+                              .filter((user) => Boolean(getWelcomeAudioForUser(user)))
+                              .map((user) => {
+                                const isDisabled =
+                                  clinicConfig.welcomeSoundDisabledUsers?.[user.id] === true;
+                                return (
+                                  <div
+                                    key={`ws-user-${user.id}`}
+                                    className={cn(
+                                      "flex items-center justify-between gap-2 p-2.5 rounded-xl border transition-colors",
+                                      darkMode
+                                        ? "bg-slate-900/60 border-slate-800"
+                                        : "bg-white border-slate-200 shadow-xs",
+                                    )}
+                                  >
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <div
+                                        className={cn(
+                                          "w-2 h-6 rounded-full shrink-0",
+                                          ROLE_COLORS[user.role] || "bg-blue-600",
+                                        )}
+                                      />
+                                      <div className="min-w-0">
+                                        <p
+                                          className={cn(
+                                            "text-xs font-bold truncate",
+                                            darkMode ? "text-slate-100" : "text-slate-900",
+                                          )}
+                                        >
+                                          {user.name}
+                                        </p>
+                                        <p className="text-[10px] font-semibold text-slate-500 uppercase truncate">
+                                          {getRoleLabel(user.role)}
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const nextDisabled = !isDisabled;
+                                        await updateClinicConfig({
+                                          welcomeSoundDisabledUsers: {
+                                            ...(clinicConfig.welcomeSoundDisabledUsers || {}),
+                                            [user.id]: nextDisabled,
+                                          },
+                                        });
+                                        setSuccessMessage(
+                                          `Sunet bun venit ${nextDisabled ? "dezactivat" : "activat"} pentru ${user.name}.`,
+                                        );
+                                      }}
+                                      className={cn(
+                                        "px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider border transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer",
+                                        !isDisabled
+                                          ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25"
+                                          : "bg-rose-500/15 border-rose-500/35 text-rose-600 dark:text-rose-400 hover:bg-rose-500/25",
+                                      )}
+                                      title={
+                                        !isDisabled
+                                          ? `Click pentru a dezactiva sunetul de bun venit pentru ${user.name}`
+                                          : `Click pentru a activa sunetul de bun venit pentru ${user.name}`
+                                      }
+                                    >
+                                      {!isDisabled ? (
+                                        <>
+                                          <Volume2 className="w-3.5 h-3.5" />
+                                          <span>Activ</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <VolumeX className="w-3.5 h-3.5" />
+                                          <span>Dezactivat</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-black text-slate-500 mb-2.5 uppercase tracking-wide flex items-center gap-2">
+                            <AlertCircle className="w-4 h-4 text-rose-500" />
+                            <span>Control Sunet Mesaj Eroare</span>
+                          </label>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                            {(() => {
+                              const isErrSoundDisabled =
+                                clinicConfig.errorSoundDisabled === true;
+                              return (
+                                <div
+                                  className={cn(
+                                    "flex items-center justify-between gap-2 p-2.5 rounded-xl border transition-colors",
+                                    darkMode
+                                      ? "bg-slate-900/60 border-slate-800"
+                                      : "bg-white border-slate-200 shadow-xs",
+                                  )}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <div className="w-2 h-6 rounded-full shrink-0 bg-rose-500" />
+                                    <div className="min-w-0">
+                                      <p
+                                        className={cn(
+                                          "text-xs font-bold truncate",
+                                          darkMode ? "text-slate-100" : "text-slate-900",
+                                        )}
+                                      >
+                                        Mesaj Vocal Eroare
+                                      </p>
+                                      <p className="text-[10px] font-semibold text-slate-500 uppercase truncate">
+                                        Erori &amp; parametri lipsă (ex. DP)
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const nextDisabled = !isErrSoundDisabled;
+                                      await updateClinicConfig({
+                                        errorSoundDisabled: nextDisabled,
+                                      });
+                                      setSuccessMessage(
+                                        `Sunetul pentru mesajele de eroare a fost ${nextDisabled ? "dezactivat" : "activat"}.`,
+                                      );
+                                    }}
+                                    className={cn(
+                                      "px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider border transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer",
+                                      !isErrSoundDisabled
+                                        ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25"
+                                        : "bg-rose-500/15 border-rose-500/35 text-rose-600 dark:text-rose-400 hover:bg-rose-500/25",
+                                    )}
+                                    title={
+                                      !isErrSoundDisabled
+                                        ? "Click pentru a dezactiva sunetul la mesajele de eroare"
+                                        : "Click pentru a activa sunetul la mesajele de eroare"
+                                    }
+                                  >
+                                    {!isErrSoundDisabled ? (
+                                      <>
+                                        <Volume2 className="w-3.5 h-3.5" />
+                                        <span>Activ</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <VolumeX className="w-3.5 h-3.5" />
+                                        <span>Dezactivat</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           </div>
                         </div>
                       </div>

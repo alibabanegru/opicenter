@@ -726,6 +726,8 @@ export interface ClinicConfig {
   secondaryLogoUrl?: string;
   inactivityTimeoutMinutes?: number;
   screenSaverDisabledUsers?: Record<string, boolean>;
+  welcomeSoundDisabledUsers?: Record<string, boolean>;
+  errorSoundDisabled?: boolean;
   autoCleanupEnabled?: boolean;
   autoCleanupDays?: number;
   lastAutoCleanupDate?: string;
