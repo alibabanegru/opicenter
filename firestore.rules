@@ -96,7 +96,7 @@ service cloud.firestore {
              data.keys().size() <= 20 &&
              (!('name' in data) || isNonEmptyString(data.name, 120)) &&
              (!('role' in data) || (isValidRole(data.role) && (userId != 'admin' || data.role == 'admin'))) &&
-             (!('passHash' in data) || (data.passHash is string && data.passHash.size() <= 160)) &&
+             (!('passHash' in data) || (data.passHash is string && data.passHash.size() <= 200)) &&
              (!('pass' in data) || (data.pass is string && data.pass.size() <= 120)) &&
              (!('order' in data) || data.order is number);
     }
@@ -144,10 +144,6 @@ service cloud.firestore {
              data.details is string &&
              data.details.size() <= 2000 &&
              isNonEmptyString(data.user, 120);
-    }
-
-    function isValidCredential(data) {
-      return data is map && data.keys().size() <= 15;
     }
 
     function isValidSlotLock(data) {
@@ -296,13 +292,6 @@ service cloud.firestore {
       allow read: if isClinicStaff();
       allow create, update: if isClinicStaff() && isValidDocId(logId) && isValidActivityLog(request.resource.data);
       allow delete: if isClinicStaff() && isValidDocId(logId);
-    }
-
-    // User Credentials (Clinic Staff ONLY)
-    match /user_credentials/{userId} {
-      allow read: if isClinicStaff();
-      allow create, update: if isClinicStaff() && isValidDocId(userId) && isValidCredential(request.resource.data);
-      allow delete: if isClinicStaff() && userId != 'admin';
     }
 
     // Slot Locks Collection (Staff can list/manage; Patients can get specific lock during booking transaction with anonymized label)

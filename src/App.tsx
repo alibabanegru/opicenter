@@ -277,6 +277,38 @@ const DEGRESIV_LENS_DESCRIPTION =
 
 const ERROR_SOUND_SRC = "/assets/aistudio/eroare_305fac31.wav";
 
+const isPasswordHash = (val: unknown): val is string =>
+  typeof val === "string" &&
+  (val.startsWith("pbkdf2_sha256$") || val.startsWith("sha256$"));
+
+const STAFF_PREFERENCE_KEYS = [
+  "inactivityTimeoutMinutes",
+  "screenSaverDisabledUsers",
+  "welcomeSoundDisabledUsers",
+  "errorSoundDisabled",
+  "autoCleanupEnabled",
+  "autoCleanupDays",
+  "lastAutoCleanupDate",
+] as const;
+
+const splitClinicConfigFields = (input: Record<string, any>) => {
+  const publicFields: Record<string, any> = {};
+  const staffFields: Record<string, any> = {};
+  const staffKeySet = new Set<string>(STAFF_PREFERENCE_KEYS as readonly string[]);
+  Object.entries(input || {}).forEach(([k, v]) => {
+    if (v === undefined) return;
+    if (staffKeySet.has(k)) {
+      staffFields[k] = v;
+    } else {
+      publicFields[k] = v;
+    }
+  });
+  return { publicFields, staffFields };
+};
+
+const SILENT_UNLOCK_WAV_DATA_URI =
+  "data:audio/wav;base64,UklGRrQBAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YZABAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA";
+
 const getWelcomeAudioForUser = (
   user?: { id?: string; role?: string; name?: string; displayName?: string } | null,
 ): string | null => {
@@ -286,20 +318,20 @@ const getWelcomeAudioForUser = (
   const normName = stripDiacritics((user.name || user.displayName || "").toLowerCase().trim());
 
   if (normName.includes("turcanu") || uid === "turcanu") {
-    return "/assets/aistudio/turcanu_ac14851c.wav?v=pad1s";
+    return "/assets/aistudio/turcanu_ac14851c.wav?v=pad3";
   }
   if (normName.includes("zorila") || uid === "zorila") {
-    return "/assets/aistudio/zorila_intro_863a3c7c.wav?v=pad1s";
+    return "/assets/aistudio/zorila_intro_863a3c7c.wav?v=pad3";
   }
   if (normName.includes("ilie") || uid === "ilie") {
-    return "/assets/aistudio/ilie_intro_c14cf855.wav?v=pad1s";
+    return "/assets/aistudio/ilie_intro_c14cf855.wav?v=pad3";
   }
   if (role === "admin" || uid === "admin" || normName.includes("admin") || normName.includes("negreanu")) {
-    return "/assets/aistudio/negreanu__11e76f2f.wav?v=pad1s";
+    return "/assets/aistudio/negreanu__11e76f2f.wav?v=pad3";
   }
-  if (role === "doctor1") return "/assets/aistudio/turcanu_ac14851c.wav?v=pad1s";
-  if (role === "doctor2") return "/assets/aistudio/zorila_intro_863a3c7c.wav?v=pad1s";
-  if (role === "doctor3") return "/assets/aistudio/ilie_intro_c14cf855.wav?v=pad1s";
+  if (role === "doctor1") return "/assets/aistudio/turcanu_ac14851c.wav?v=pad3";
+  if (role === "doctor2") return "/assets/aistudio/zorila_intro_863a3c7c.wav?v=pad3";
+  if (role === "doctor3") return "/assets/aistudio/ilie_intro_c14cf855.wav?v=pad3";
   return null;
 };
 
@@ -1530,21 +1562,12 @@ export default function App() {
     }
 
     const alertWindowStart = Date.now() - 10 * 60 * 1000;
-    const q =
-      profile.role === "tv"
-        ? query(
-            collection(db, "reception_alerts"),
-            where("alertType", "==", "custom_alert"),
-            where("createdAt", ">=", alertWindowStart),
-            orderBy("createdAt", "desc"),
-            limit(10)
-          )
-        : query(
-            collection(db, "reception_alerts"),
-            where("createdAt", ">=", alertWindowStart),
-            orderBy("createdAt", "desc"),
-            limit(25)
-          );
+    const q = query(
+      collection(db, "reception_alerts"),
+      where("createdAt", ">=", alertWindowStart),
+      orderBy("createdAt", "desc"),
+      limit(25)
+    );
 
     const unsubscribe = onSnapshot(
       q,
@@ -1681,6 +1704,10 @@ export default function App() {
       setBannedEmails([]);
       return;
     }
+    // Contul oficial de clinică nu poate fi blocat; lista banned_emails se încarcă la deschiderea setărilor Admin
+    if (isAuthorizedClinicStaffEmail(googleUser.email)) {
+      return;
+    }
     fetchBannedEmailsOnce(false);
   }, [googleUser?.uid, googleUser?.email, fetchBannedEmailsOnce]);
 
@@ -1691,7 +1718,7 @@ export default function App() {
     if (!emailToBan) return;
     const emailLower = emailToBan.trim().toLowerCase();
     if (emailLower === "alibabamosu@gmail.com") {
-      alert(
+      setErrorMessage(
         "Administratorul principal (alibabamosu@gmail.com) nu poate fi blocat!",
       );
       return;
@@ -1951,11 +1978,9 @@ export default function App() {
 
       const token = await executeRecaptcha("login_google");
       if (!token) {
-        alert(
+        setErrorMessage(
           "Eroare de securitate reCAPTCHA Enterprise: Verificarea anti-bot a eșuat. Vă rugăm să reîncercați.",
         );
-        setRecaptchaVerifying(false);
-        setLoading(false);
         return;
       }
 
@@ -1965,17 +1990,20 @@ export default function App() {
           headers: { "Content-Type": "application/json", "X-Clinic-App": "1" },
           body: JSON.stringify({ token, expectedAction: "login_google" })
         });
-        const verifyData = await verifyRes.json();
-        if (!verifyData.success) {
-          alert(
-            "Verificarea de securitate reCAPTCHA Enterprise a raportat activitate suspectă sau eșuată. Acces interzis."
+        const verifyData = await verifyRes.json().catch(() => null);
+        if (!verifyRes.ok || !verifyData?.success) {
+          setErrorMessage(
+            verifyData?.error ||
+              "Verificarea de securitate reCAPTCHA Enterprise a raportat activitate suspectă sau eșuată. Acces interzis.",
           );
-          setRecaptchaVerifying(false);
-          setLoading(false);
           return;
         }
       } catch (verifyErr) {
-        console.warn("Eroare la apelarea serviciului de verificare reCAPTCHA:", verifyErr);
+        console.error("Eroare critică la verificarea reCAPTCHA:", verifyErr);
+        setErrorMessage(
+          "Serviciul de verificare reCAPTCHA nu a putut fi contactat. Vă rugăm să reîncercați.",
+        );
+        return;
       }
 
       setRecaptchaVerifying(false);
@@ -1994,7 +2022,7 @@ export default function App() {
       ) {
         return;
       }
-      alert("Conectarea cu Google a eșuat. Vă rugăm să încercați din nou.");
+      setErrorMessage("Conectarea cu Google a eșuat. Vă rugăm să încercați din nou.");
     } finally {
       setRecaptchaVerifying(false);
       setLoading(false);
@@ -3336,7 +3364,14 @@ export default function App() {
   // Smart / Lazy Loading (Point 3.C): Descarcă automat programările lunilor trecute dacă medicul/recepția navighează înapoi în calendar
   // Caching per lună: odată descărcată o lună din arhivă, navigarea între zilele respective nu mai re-descarcă datele
   useEffect(() => {
-    if (!profile) return;
+    if (
+      !profile ||
+      profile.role === "tv" ||
+      profile.role === "patient" ||
+      !isAuthorizedClinicStaffEmail(googleUser?.email || auth.currentUser?.email)
+    ) {
+      return;
+    }
     const thirtyDaysAgoDate = subDays(startOfDay(new Date()), 30);
     if (isBefore(selectedDate, thirtyDaysAgoDate)) {
       const monthKey = `${selectedDate.getFullYear()}_${selectedDate.getMonth()}`;
@@ -3367,7 +3402,7 @@ export default function App() {
         }
       })();
     }
-  }, [selectedDate, profile]);
+  }, [selectedDate, profile, googleUser?.email]);
 
   const handleLoadFullArchive = async () => {
     if (isLoadingAllHistory || hasLoadedAllHistory) {
@@ -3381,53 +3416,41 @@ export default function App() {
 
   const handleLoad30Days = async () => {
     if (isLoading30Days) return;
+    const isArchiveLoaded =
+      hasLoadedAllHistory ||
+      hasLoadedMedicalRecordsArchive ||
+      hasLoadedAppointmentsArchive ||
+      hasLoadedAllMedicalDocumentsRef.current ||
+      loadedArchiveMonthsRef.current.size > 0;
+
+    if (!isArchiveLoaded) {
+      setSuccessMessage("Modul Smart Loading (30 zile) este deja activ în timp real!");
+      return;
+    }
+
     setIsLoading30Days(true);
     try {
       const thirtyDaysAgoISO = subDays(startOfDay(new Date()), 30).toISOString();
-      const [appSnap, medSnap, docsSnap] = await Promise.all([
-        getDocs(
-          query(
-            collection(db, "appointments"),
-            where("startTime", ">=", thirtyDaysAgoISO),
-          ),
-        ),
-        getDocs(
-          query(
-            collection(db, "medicalRecords"),
-            orderBy("updatedAt", "desc"),
-            limit(50),
-          ),
-        ),
-        getDocs(
-          query(
-            collection(db, "medicalDocuments"),
-            where("date", ">=", thirtyDaysAgoISO),
-          ),
-        ),
-      ]);
-      const apps30 = appSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Appointment));
-      const meds50 = medSnap.docs.map((d) => ({ id: d.id, ...d.data() } as MedicalRecord));
-      const docs30 = docsSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .filter((d: any) => !d.isDeleted);
-
-      setAppointments((prev) => {
-        const freshIds = new Set(apps30.map((a) => a.id));
-        const futureOrOther = prev.filter((a) => !freshIds.has(a.id) && a.startTime >= thirtyDaysAgoISO);
-        return [...apps30, ...futureOrOther];
-      });
-      setMedicalRecords(meds50);
-      setMedicalDocuments(docs30);
+      // Ascultătorii live mențin deja ultimele 30 de zile / ultimele 50 fișe; reducem în memorie fără interogări suplimentare
+      setAppointments((prev) => prev.filter((a) => a.startTime >= thirtyDaysAgoISO));
+      setMedicalRecords((prev) =>
+        [...prev]
+          .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""))
+          .slice(0, 50),
+      );
+      setMedicalDocuments((prev) => prev.filter((d: any) => !d.isDeleted && d.date >= thirtyDaysAgoISO));
       hasLoadedAllMedicalDocumentsRef.current = false;
       setHasLoadedAllMedicalDocuments(false);
+      setHasLoadedMedicalRecordsArchive(false);
+      setHasLoadedAppointmentsArchive(false);
       searchedOmniboxQueriesRef.current.clear();
       searchedRegistryQueriesRef.current.clear();
       loadedArchiveMonthsRef.current.clear();
       setHasLoadedAllHistory(false);
-      setSuccessMessage(`Modul Smart Loading (30 zile) a fost activat! (${apps30.length} programări recente, ${meds50.length} fișe recente)`);
+      setSuccessMessage("Modul Smart Loading (30 zile) a fost reactivat cu consum zero Firebase!");
     } catch (e) {
-      console.error("Error loading 30 days:", e);
-      setErrorMessage("Eroare la sincronizarea ultimelor 30 de zile.");
+      console.error("Error resetting to 30 days mode:", e);
+      setErrorMessage("Eroare la revenirea la modul de 30 de zile.");
     } finally {
       setIsLoading30Days(false);
     }
@@ -5432,7 +5455,11 @@ export default function App() {
         });
         try {
           const cacheSafe = cleanNext.map(({ pass: _plainPass, passHash: _passHash, ...rest }) => rest);
-          const serialized = JSON.stringify(cacheSafe);
+          let serialized = JSON.stringify(cacheSafe);
+          if (serialized.length > 1500000) {
+            const compactCacheSafe = cacheSafe.map(({ avatar: _avatar, ...rest }) => rest);
+            serialized = JSON.stringify(compactCacheSafe);
+          }
           sessionStorage.setItem("clinic_cached_users", serialized);
           localStorage.setItem("clinic_cached_users_v1", serialized);
         } catch {}
@@ -5445,10 +5472,7 @@ export default function App() {
   const refreshUsersFromFirestore = useCallback(async () => {
     if (!auth.currentUser || !isAuthorizedClinicStaffEmail(auth.currentUser.email)) return null;
     try {
-      let snap = await getDocsFromServer(collection(db, "users")).catch(() => null);
-      if (!snap) {
-        snap = await getDocs(collection(db, "users")).catch(() => null);
-      }
+      const snap = await getDocs(collection(db, "users")).catch(() => null);
       if (snap) {
         const dbUsers = snap.docs.map((d) => ({
           id: d.id,
@@ -7144,7 +7168,7 @@ export default function App() {
 
   const handleAddUser = async () => {
     if (!newUserName.trim() || !newUserPass.trim()) {
-      alert("Vă rugăm să introduceți numele și parola.");
+      setErrorMessage("Vă rugăm să introduceți numele și parola.");
       return;
     }
 
@@ -7156,7 +7180,7 @@ export default function App() {
         const usedRoles = availableUsers.map((u) => u.role);
         const freeRole = DOCTOR_ROLES.find((r) => !usedRoles.includes(r));
         if (!freeRole) {
-          alert("Capacitate maximă medici atinsă (5 medici).");
+          setErrorMessage("Capacitate maximă medici atinsă (5 medici).");
           setLoading(false);
           return;
         }
@@ -7188,7 +7212,7 @@ export default function App() {
       setSuccessMessage("Utilizator adăugat cu succes.");
     } catch (error) {
       console.error("Error adding user:", error);
-      setSuccessMessage("Eroare la adăugarea utilizatorului.");
+      setErrorMessage("Eroare la adăugarea utilizatorului.");
     } finally {
       setLoading(false);
     }
@@ -7248,21 +7272,29 @@ export default function App() {
       }
 
       const docRef = doc(db, "medicalRecords", patientDocId);
-      const docSnap = await getDoc(docRef);
-      if (docSnap.exists()) {
+      const txResult = await runTransaction(db, async (tx) => {
+        const docSnap = await tx.get(docRef);
+        if (!docSnap.exists()) return null;
+
         const data = docSnap.data() as MedicalRecord;
         const history = [...(data.orderHistory || [])];
         const orderIdx = history.findIndex(
           (o) => o.orderNumber === order.orderNumber,
         );
 
-        const currentTotal = orderIdx !== -1 ? Number(history[orderIdx].total || 0) : Number(order.total || 0);
-        const restCollected = Math.max(0, currentTotal - (orderIdx !== -1 ? Number(history[orderIdx].advance || 0) : Number(order.advance || 0)));
+        const currentTotal =
+          orderIdx !== -1
+            ? Number(history[orderIdx].total || 0)
+            : Number(data.glassesOrder?.total ?? order.total ?? 0);
+        const currentAdvance =
+          orderIdx !== -1
+            ? Number(history[orderIdx].advance || 0)
+            : Number(data.glassesOrder?.advance ?? order.advance ?? 0);
+        const restCollected = Math.max(0, currentTotal - currentAdvance);
 
-        let updatedOrder: any = null;
         if (orderIdx !== -1) {
           const cur = history[orderIdx];
-          updatedOrder = {
+          history[orderIdx] = {
             ...cur,
             advance: currentTotal,
             balance: 0,
@@ -7270,10 +7302,10 @@ export default function App() {
             balanceCollectedAmount: restCollected,
             balanceCollectedBy: handlerName,
           };
-          history[orderIdx] = updatedOrder;
         }
 
-        const isMainGlassesOrder = data.glassesOrder?.orderNumber === order.orderNumber;
+        const isMainGlassesOrder =
+          data.glassesOrder?.orderNumber === order.orderNumber;
         let updatedMainGlasses = data.glassesOrder;
         if (isMainGlassesOrder && data.glassesOrder) {
           updatedMainGlasses = {
@@ -7284,17 +7316,36 @@ export default function App() {
             balanceCollectedAmount: restCollected,
             balanceCollectedBy: handlerName,
           };
-          if (!updatedOrder) updatedOrder = updatedMainGlasses;
         }
 
-        await updateDoc(
+        tx.update(
           docRef,
           removeUndefined({
             ...(history.length > 0 ? { orderHistory: history } : {}),
-            ...(isMainGlassesOrder && updatedMainGlasses ? { glassesOrder: updatedMainGlasses } : {}),
+            ...(isMainGlassesOrder && updatedMainGlasses
+              ? { glassesOrder: updatedMainGlasses }
+              : {}),
             updatedAt: nowIso,
           }),
         );
+
+        return {
+          history,
+          isMainGlassesOrder,
+          updatedMainGlasses,
+          currentTotal,
+          restCollected,
+        };
+      });
+
+      if (txResult) {
+        const {
+          history,
+          isMainGlassesOrder,
+          updatedMainGlasses,
+          currentTotal,
+          restCollected,
+        } = txResult;
 
         try {
           if (await hasLegacyGlassesOrders(db)) {
@@ -7423,24 +7474,41 @@ export default function App() {
         lower.includes("succes") ||
         lower.includes("restabilit") ||
         lower.includes("salvat") ||
-        lower.includes("descărcat");
+        lower.includes("descărcat") ||
+        lower.includes("descarcat");
+      const isError =
+        lower.includes("eroare") ||
+        lower.includes("eșuat") ||
+        lower.includes("esuat") ||
+        lower.includes("invalid") ||
+        lower.includes("obligatoriu") ||
+        lower.includes("lipsă") ||
+        lower.includes("lipsa") ||
+        lower.includes("nu poate") ||
+        lower.includes("nu aveți") ||
+        lower.includes("nu aveti") ||
+        lower.includes("nu puteți") ||
+        lower.includes("nu puteti") ||
+        lower.includes("interzis") ||
+        lower.includes("corupt");
       const isWarning =
-        lower.includes("atenție") ||
-        lower.includes("atentie") ||
-        lower.includes("avertisment") ||
-        lower.includes("blocat") ||
-        lower.includes("există deja") ||
-        lower.includes("exista deja") ||
-        lower.includes("stoc 0") ||
-        lower.includes("completați") ||
-        lower.includes("completati") ||
-        lower.includes("vă rugăm") ||
-        lower.includes("va rugam");
+        !isError &&
+        (lower.includes("atenție") ||
+          lower.includes("atentie") ||
+          lower.includes("avertisment") ||
+          lower.includes("blocat") ||
+          lower.includes("există deja") ||
+          lower.includes("exista deja") ||
+          lower.includes("stoc 0") ||
+          lower.includes("completați") ||
+          lower.includes("completati") ||
+          lower.includes("vă rugăm") ||
+          lower.includes("va rugam"));
 
       setAppNotification({
         id: Date.now(),
         message,
-        type: isSuccess ? "success" : isWarning ? "warning" : "error",
+        type: isSuccess ? "success" : isError ? "error" : isWarning ? "warning" : "info",
       });
     };
 
@@ -7498,7 +7566,7 @@ export default function App() {
 
   const handleDeleteUser = async (userId: string) => {
     if (userId === "admin") {
-      alert("Nu puteți șterge administratorul principal.");
+      setErrorMessage("Nu puteți șterge administratorul principal.");
       return;
     }
 
@@ -7510,7 +7578,7 @@ export default function App() {
       setSuccessMessage("Utilizator șters cu succes.");
     } catch (error) {
       console.error("Error deleting user:", error);
-      alert("Eroare la ștergerea utilizatorului.");
+      setErrorMessage("Eroare la ștergerea utilizatorului.");
     } finally {
       setLoading(false);
     }
@@ -9137,9 +9205,9 @@ export default function App() {
       return;
     }
 
-    // Ascultător în timp real ultra-eficient pentru blocarea intervalelor în curs de programare
+    // Ascultător în timp real ultra-eficient pentru blocarea intervalelor în curs de programare (limitat la 50 doc)
     const unsubSlotLocks = onSnapshot(
-      collection(db, "slot_locks"),
+      query(collection(db, "slot_locks"), limit(50)),
       (snapshot) => {
         const locks: Record<string, SlotLock> = {};
         const now = Date.now();
@@ -9150,12 +9218,11 @@ export default function App() {
             // Păstrăm lock-urile active sub 5 minute (TTL de siguranță anti-abandon)
             if (age < 5 * 60 * 1000) {
               locks[d.id] = { ...data, id: d.id };
-            } else {
-              // Optimizat Firebase (Point 3.A): evităm rularea simultană a deleteDoc pe toate tab-urile deschise
-              // Ștergem doar dacă este lock-ul propriu al acestui tab sau curățare rară eșalonată (> 10 min)
-              if (currentSlotLockRef.current === d.id || (age > 10 * 60 * 1000 && Math.random() < 0.2)) {
-                deleteDoc(d.ref).catch(() => {});
-              }
+            } else if (
+              currentSlotLockRef.current === d.id ||
+              (profile?.role === "admin" && age > 10 * 60 * 1000)
+            ) {
+              deleteDoc(d.ref).catch(() => {});
             }
           }
         });
@@ -9217,8 +9284,7 @@ export default function App() {
           if (usersSnap && !usersSnap.empty) {
             for (const uDoc of usersSnap.docs) {
               const uData = uDoc.data();
-              const hasValidHash =
-                typeof uData.passHash === "string" && uData.passHash.startsWith("sha256$");
+              const hasValidHash = isPasswordHash(uData.passHash);
               const hasPlain = typeof uData.pass === "string" && uData.pass.trim() !== "";
               if ((hasValidHash && typeof uData.pass !== "string") || (!hasValidHash && !hasPlain)) {
                 continue;
@@ -9350,12 +9416,11 @@ export default function App() {
       );
 
       if (activeUidForListeners) {
-        const oneHourAgoPortalISO = new Date(Date.now() - 60 * 60 * 1000).toISOString();
         unsubAppointments = onSnapshot(
           query(
             collection(db, "appointments"),
             where("bookedByUid", "==", activeUidForListeners),
-            where("createdAt", ">=", oneHourAgoPortalISO),
+            limit(10),
           ),
           (snapshot) => {
             setAppointments(
@@ -9394,11 +9459,8 @@ export default function App() {
             return [...fresh, ...preservedOlder];
           });
 
-          // Keep anonymized slot_availability synchronized for Patient Portal
-          // Full catch-up reconciliation runs ONLY on admin/frontdesk (never on doctor/seller/tv accounts)
-          if (profile?.role && profile.role !== "tv") {
-            const canReconcileAvailability =
-              profile.role === "admin" || profile.role === "frontdesk";
+          // Sincronizare anonymizată slot_availability pentru Portal Pacienți exclusiv pe Admin / Recepție
+          if (profile?.role === "admin" || profile?.role === "frontdesk") {
             const buildAvailPayload = (data: any) => {
               if (
                 !data ||
@@ -9426,38 +9488,7 @@ export default function App() {
               };
             };
 
-            if (!canReconcileAvailability) {
-              if (Object.keys(syncedSlotAvailabilityRef.current).length === 0) {
-                snapshot.docs.forEach((d) => {
-                  const payload = buildAvailPayload(d.data());
-                  syncedSlotAvailabilityRef.current[d.id] = payload
-                    ? `${payload.doctorId}|${payload.startTime}|${payload.endTime}|${payload.status}`
-                    : "DELETED";
-                });
-              } else {
-                snapshot.docChanges().forEach((change) => {
-                  const docId = change.doc.id;
-                  if (change.type === "removed") {
-                    if (syncedSlotAvailabilityRef.current[docId] !== "DELETED") {
-                      syncedSlotAvailabilityRef.current[docId] = "DELETED";
-                      deleteDoc(doc(db, "slot_availability", docId)).catch(() => {});
-                    }
-                  } else {
-                    const payload = buildAvailPayload(change.doc.data());
-                    if (payload) {
-                      const sig = `${payload.doctorId}|${payload.startTime}|${payload.endTime}|${payload.status}`;
-                      if (syncedSlotAvailabilityRef.current[docId] !== sig) {
-                        syncedSlotAvailabilityRef.current[docId] = sig;
-                        setDoc(doc(db, "slot_availability", docId), payload).catch(() => {});
-                      }
-                    } else if (syncedSlotAvailabilityRef.current[docId] !== "DELETED") {
-                      syncedSlotAvailabilityRef.current[docId] = "DELETED";
-                      deleteDoc(doc(db, "slot_availability", docId)).catch(() => {});
-                    }
-                  }
-                });
-              }
-            } else if (!hasReconciledAvailabilityRef.current) {
+            if (!hasReconciledAvailabilityRef.current) {
               hasReconciledAvailabilityRef.current = true;
               const upcomingActiveMap = new Map<string, ReturnType<typeof buildAvailPayload>>();
               snapshot.docs.forEach((d) => {
@@ -9475,7 +9506,7 @@ export default function App() {
                 .then(async (availSnap) => {
                   const existingMap = new Map<string, any>();
                   availSnap.docs.forEach((d) => existingMap.set(d.id, d.data()));
-                  const ops: Array<() => Promise<void>> = [];
+                  const batchOps: Array<{ type: "set" | "delete"; id: string; payload?: any }> = [];
                   upcomingActiveMap.forEach((payload, id) => {
                     if (!payload) return;
                     const sig = `${payload.doctorId}|${payload.startTime}|${payload.endTime}|${payload.status}`;
@@ -9485,17 +9516,26 @@ export default function App() {
                       : "";
                     syncedSlotAvailabilityRef.current[id] = sig;
                     if (sig !== existingSig) {
-                      ops.push(() => setDoc(doc(db, "slot_availability", id), payload));
+                      batchOps.push({ type: "set", id, payload });
                     }
                   });
                   existingMap.forEach((_val, id) => {
                     if (!upcomingActiveMap.has(id)) {
                       syncedSlotAvailabilityRef.current[id] = "DELETED";
-                      ops.push(() => deleteDoc(doc(db, "slot_availability", id)));
+                      batchOps.push({ type: "delete", id });
                     }
                   });
-                  for (let i = 0; i < ops.length; i += 20) {
-                    await Promise.allSettled(ops.slice(i, i + 20).map((fn) => fn()));
+                  for (let i = 0; i < batchOps.length; i += 400) {
+                    const batch = writeBatch(db);
+                    batchOps.slice(i, i + 400).forEach((op) => {
+                      const ref = doc(db, "slot_availability", op.id);
+                      if (op.type === "set") {
+                        batch.set(ref, op.payload);
+                      } else {
+                        batch.delete(ref);
+                      }
+                    });
+                    await batch.commit();
                   }
                 })
                 .catch(() => {});
@@ -9773,9 +9813,25 @@ export default function App() {
   }, [googleUser]);
 
   const hasCheckedLegacyClinicConfigRef = useRef(false);
+  const publicClinicCfgRef = useRef<Partial<ClinicConfig>>({});
+  const staffPrefsCfgRef = useRef<Partial<ClinicConfig>>({});
 
-  // Ascultător permanent pentru setările și logo-urile clinicii (nu se re-abonă la schimbarea profilului)
+  // Ascultător permanent pentru brandingul public + preferințele interne securizate pentru personal
   useEffect(() => {
+    const syncCombinedClinicConfig = () => {
+      const merged: ClinicConfig = {
+        logoUrl: "",
+        secondaryLogoUrl: "",
+        ...publicClinicCfgRef.current,
+        ...staffPrefsCfgRef.current,
+      };
+      setClinicConfig(merged);
+      try {
+        localStorage.setItem("clinic_config_cache", JSON.stringify(merged));
+        localStorage.setItem("opticenter_clinic_config", JSON.stringify(merged));
+      } catch {}
+    };
+
     const unsubClinicConfig = onSnapshot(
       doc(db, "settings", "clinic"),
       async (snapshot) => {
@@ -9788,26 +9844,19 @@ export default function App() {
               if (fallbackSnap && fallbackSnap.exists()) {
                 const fbData = fallbackSnap.data() as any;
                 if (fbData.logoUrl || fbData.secondaryLogoUrl) {
-                  const mergedCfg: ClinicConfig = {
+                  publicClinicCfgRef.current = {
                     ...cfg,
                     logoUrl: fbData.logoUrl || cfg.logoUrl || "",
                     secondaryLogoUrl: fbData.secondaryLogoUrl || cfg.secondaryLogoUrl || "",
                   };
-                  setClinicConfig(mergedCfg);
-                  try {
-                    localStorage.setItem("clinic_config_cache", JSON.stringify(mergedCfg));
-                    localStorage.setItem("opticenter_clinic_config", JSON.stringify(mergedCfg));
-                  } catch {}
+                  syncCombinedClinicConfig();
                   return;
                 }
               }
-            } catch (e) {}
+            } catch {}
           }
-          setClinicConfig(cfg);
-          try {
-            localStorage.setItem("clinic_config_cache", JSON.stringify(cfg));
-            localStorage.setItem("opticenter_clinic_config", JSON.stringify(cfg));
-          } catch {}
+          publicClinicCfgRef.current = cfg;
+          syncCombinedClinicConfig();
         } else if (!hasCheckedLegacyClinicConfigRef.current) {
           hasCheckedLegacyClinicConfigRef.current = true;
           try {
@@ -9815,18 +9864,14 @@ export default function App() {
             if (fallbackSnap && fallbackSnap.exists()) {
               const fbData = fallbackSnap.data() as any;
               if (fbData.logoUrl || fbData.secondaryLogoUrl) {
-                const mergedCfg: ClinicConfig = {
+                publicClinicCfgRef.current = {
                   logoUrl: fbData.logoUrl || "",
                   secondaryLogoUrl: fbData.secondaryLogoUrl || "",
                 };
-                setClinicConfig(mergedCfg);
-                try {
-                  localStorage.setItem("clinic_config_cache", JSON.stringify(mergedCfg));
-                  localStorage.setItem("opticenter_clinic_config", JSON.stringify(mergedCfg));
-                } catch {}
+                syncCombinedClinicConfig();
               }
             }
-          } catch (e) {}
+          } catch {}
         }
       },
       (error) => {
@@ -9834,10 +9879,32 @@ export default function App() {
       },
     );
 
+    const activeStaffEmail = googleUser?.email || auth.currentUser?.email;
+    let unsubStaffPrefs: () => void = () => {};
+    if (isAuthorizedClinicStaffEmail(activeStaffEmail)) {
+      unsubStaffPrefs = onSnapshot(
+        doc(db, "settings", "staffPreferences"),
+        (snapshot) => {
+          if (snapshot.exists()) {
+            staffPrefsCfgRef.current = snapshot.data() as Partial<ClinicConfig>;
+            syncCombinedClinicConfig();
+          }
+        },
+        (error) => {
+          if (!error?.message?.toLowerCase().includes("quota")) {
+            console.warn("Notice settings/staffPreferences:", error);
+          }
+        },
+      );
+    } else {
+      staffPrefsCfgRef.current = {};
+    }
+
     return () => {
       unsubClinicConfig();
+      unsubStaffPrefs();
     };
-  }, []);
+  }, [googleUser?.email]);
 
   useEffect(() => {
     const currProfile = profileRef.current;
@@ -10011,6 +10078,7 @@ export default function App() {
   // One-time automatic consolidation of any legacy random-ID configs to canonical doctorId IDs
   const configsConsolidatedRef = useRef(false);
   useEffect(() => {
+    if (!profile || (profile.role !== "admin" && profile.role !== "frontdesk")) return;
     if (configsConsolidatedRef.current || !configs || configs.length === 0) return;
     const legacyDocs = configs.filter((c) => c.id && c.doctorId && c.id !== c.doctorId);
     if (legacyDocs.length === 0) {
@@ -10030,7 +10098,7 @@ export default function App() {
         console.warn("Notice: Configs consolidation deferred:", err);
       }
     })();
-  }, [configs]);
+  }, [configs, profile?.role]);
 
   useEffect(() => {
     const handleEsc = (event: KeyboardEvent) => {
@@ -10655,6 +10723,7 @@ export default function App() {
   const errorPlayTokenRef = useRef(0);
   const lastErrorSoundTriggerRef = useRef(0);
   const decodedAudioCacheRef = useRef<Record<string, AudioBuffer>>({});
+  const audioBlobUrlCacheRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
     const unlockCtx = () => {
@@ -10729,6 +10798,45 @@ export default function App() {
     }
   }, [profile, stopPendingWelcomeSound]);
 
+  const preloadBlobUrl = useCallback(async (audioSrc: string): Promise<string> => {
+    if (!audioSrc) return audioSrc;
+    const cached = audioBlobUrlCacheRef.current[audioSrc];
+    if (cached) return cached;
+    try {
+      const res = await fetch(audioSrc);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      audioBlobUrlCacheRef.current[audioSrc] = objectUrl;
+      return objectUrl;
+    } catch {
+      return audioSrc;
+    }
+  }, []);
+
+  const preloadDecodedAudio = useCallback(async (audioSrc: string, ctx?: AudioContext | null): Promise<AudioBuffer | null> => {
+    if (!audioSrc) return null;
+    if (decodedAudioCacheRef.current[audioSrc]) {
+      return decodedAudioCacheRef.current[audioSrc];
+    }
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      const activeCtx = ctx || welcomeAudioCtxRef.current || (AudioCtx ? new AudioCtx() : null);
+      if (!activeCtx) return null;
+      if (!welcomeAudioCtxRef.current || welcomeAudioCtxRef.current.state === "closed") {
+        welcomeAudioCtxRef.current = activeCtx;
+      }
+      const res = await fetch(audioSrc);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = await res.arrayBuffer();
+      const decodedBuffer = await activeCtx.decodeAudioData(buf);
+      decodedAudioCacheRef.current[audioSrc] = decodedBuffer;
+      return decodedBuffer;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const playDelayedCachedAudio = (
     audioSrc: string,
     delayMs: number,
@@ -10738,138 +10846,152 @@ export default function App() {
       timerRef: React.MutableRefObject<number | null>;
       tokenRef: React.MutableRefObject<number>;
     },
+    options?: { wakePreRollSec?: number },
   ) => {
     const token = refs.tokenRef.current;
     const scheduledAt = performance.now();
+    const wakePreRollSec = options?.wakePreRollSec ?? 0;
 
-    const playWithHtmlAudio = () => {
-      if (refs.tokenRef.current !== token) return;
+    const playWithWebAudioFallback = async (): Promise<boolean> => {
+      if (refs.tokenRef.current !== token) return true;
       try {
-        const audio = refs.audioRef.current || new Audio();
-        refs.audioRef.current = audio;
-        audio.pause();
-        audio.preload = "auto";
-        audio.src = audioSrc;
-        audio.currentTime = 0;
-        audio.volume = 1;
-        audio.load();
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return false;
+        if (!welcomeAudioCtxRef.current || welcomeAudioCtxRef.current.state === "closed") {
+          welcomeAudioCtxRef.current = new AudioCtx();
+        }
+        const ctx = welcomeAudioCtxRef.current;
+        if (ctx.state === "suspended") {
+          await Promise.race([
+            ctx.resume().catch(() => {}),
+            new Promise((resolve) => window.setTimeout(resolve, 250)),
+          ]);
+        }
+        if ((ctx.state as string) !== "running") return false;
+        if (refs.tokenRef.current !== token) return true;
 
-        const elapsed = performance.now() - scheduledAt;
-        const waitMs = Math.max(0, delayMs - elapsed);
-        refs.timerRef.current = window.setTimeout(() => {
-          refs.timerRef.current = null;
-          if (refs.tokenRef.current !== token) return;
-          audio.currentTime = 0;
-          audio.play().catch((err) => {
-            if (err?.name === "NotAllowedError") {
-              const resumePlayback = () => {
-                if (refs.tokenRef.current !== token) return;
-                audio.play().catch(() => {});
-              };
-              window.addEventListener("pointerdown", resumePlayback, { once: true });
-              window.addEventListener("keydown", resumePlayback, { once: true });
+        const decodedBuffer =
+          decodedAudioCacheRef.current[audioSrc] || (await preloadDecodedAudio(audioSrc, ctx));
+        if (!decodedBuffer || refs.tokenRef.current !== token) return Boolean(decodedBuffer);
+
+        let wakeSrc: AudioBufferSourceNode | null = null;
+        if (wakePreRollSec > 0) {
+          try {
+            const wakeFrames = Math.max(1, Math.floor(ctx.sampleRate * wakePreRollSec));
+            const wakeBuf = ctx.createBuffer(1, wakeFrames, ctx.sampleRate);
+            const ch = wakeBuf.getChannelData(0);
+            const fadeFrames = Math.min(Math.floor(ctx.sampleRate * 0.02), Math.floor(wakeFrames / 2));
+            for (let i = 0; i < wakeFrames; i++) {
+              let env = 1;
+              if (i < fadeFrames) env = i / fadeFrames;
+              else if (i > wakeFrames - fadeFrames) env = (wakeFrames - 1 - i) / fadeFrames;
+              ch[i] = 0.0014 * env * Math.sin((2 * Math.PI * 40 * i) / ctx.sampleRate);
             }
-          });
-        }, waitMs);
-      } catch {}
+            wakeSrc = ctx.createBufferSource();
+            wakeSrc.buffer = wakeBuf;
+            wakeSrc.connect(ctx.destination);
+          } catch {
+            wakeSrc = null;
+          }
+        }
+
+        const source = ctx.createBufferSource();
+        source.buffer = decodedBuffer;
+        source.connect(ctx.destination);
+        refs.sourceRef.current = source;
+        source.onended = () => {
+          if (refs.sourceRef.current === source) {
+            refs.sourceRef.current = null;
+          }
+        };
+
+        const now = ctx.currentTime;
+        const startOffset = 0.04;
+        if (wakeSrc) {
+          wakeSrc.start(now + startOffset);
+        }
+        source.start(now + startOffset + (wakeSrc ? wakePreRollSec : 0), 0);
+        return true;
+      } catch {
+        return false;
+      }
     };
 
-    try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) {
-        playWithHtmlAudio();
-        return;
-      }
-      if (!welcomeAudioCtxRef.current || welcomeAudioCtxRef.current.state === "closed") {
-        welcomeAudioCtxRef.current = new AudioCtx();
-      }
-      const ctx = welcomeAudioCtxRef.current;
-      if (ctx.state === "suspended") {
-        ctx.resume().catch(() => {});
-      }
+    const startPlayback = (resolvedSrc: string) => {
+      if (refs.tokenRef.current !== token) return;
+      const elapsed = performance.now() - scheduledAt;
+      const waitMs = Math.max(0, delayMs - elapsed);
 
-      const scheduleBuffer = (decodedBuffer: AudioBuffer) => {
+      refs.timerRef.current = window.setTimeout(async () => {
+        refs.timerRef.current = null;
         if (refs.tokenRef.current !== token) return;
-        const preRollSec = 0.15;
-        const elapsed = performance.now() - scheduledAt;
-        const waitMs = Math.max(0, delayMs - elapsed - preRollSec * 1000);
-        refs.timerRef.current = window.setTimeout(async () => {
-          refs.timerRef.current = null;
-          if (refs.tokenRef.current !== token) return;
-          try {
-            if (ctx.state === "suspended") {
-              await ctx.resume();
-            }
-            if (refs.tokenRef.current !== token) return;
 
-            const startAt = ctx.currentTime + preRollSec;
-            try {
-              const wakeFrames = Math.max(1, Math.floor(ctx.sampleRate * preRollSec));
-              const wakeBuf = ctx.createBuffer(1, wakeFrames, ctx.sampleRate);
-              const wakeSrc = ctx.createBufferSource();
-              wakeSrc.buffer = wakeBuf;
-              wakeSrc.connect(ctx.destination);
-              wakeSrc.start(ctx.currentTime);
-            } catch {}
-
-            const source = ctx.createBufferSource();
-            source.buffer = decodedBuffer;
-            source.connect(ctx.destination);
-            refs.sourceRef.current = source;
-            source.onended = () => {
-              if (refs.sourceRef.current === source) {
-                refs.sourceRef.current = null;
+        try {
+          const audio = refs.audioRef.current || new Audio();
+          refs.audioRef.current = audio;
+          audio.pause();
+          audio.preload = "auto";
+          audio.volume = 1;
+          audio.src = resolvedSrc || audioSrc;
+          audio.currentTime = 0;
+          await audio.play();
+        } catch {
+          const playedWebAudio = await playWithWebAudioFallback();
+          if (!playedWebAudio && refs.tokenRef.current === token) {
+            const resumeOnGesture = () => {
+              if (refs.tokenRef.current !== token) return;
+              const audio = refs.audioRef.current;
+              if (audio) {
+                audio.currentTime = 0;
+                audio.play().catch(() => {});
               }
             };
-            source.start(startAt);
-          } catch {
-            playWithHtmlAudio();
+            window.addEventListener("pointerdown", resumeOnGesture, { once: true });
+            window.addEventListener("keydown", resumeOnGesture, { once: true });
           }
-        }, waitMs);
-      };
+        }
+      }, waitMs);
+    };
 
-      const cachedBuffer = decodedAudioCacheRef.current[audioSrc];
-      if (cachedBuffer) {
-        scheduleBuffer(cachedBuffer);
-        return;
-      }
-
-      fetch(audioSrc)
-        .then((res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.arrayBuffer();
-        })
-        .then((buf) => ctx.decodeAudioData(buf))
-        .then((decodedBuffer) => {
-          decodedAudioCacheRef.current[audioSrc] = decodedBuffer;
-          scheduleBuffer(decodedBuffer);
-        })
-        .catch(() => {
-          playWithHtmlAudio();
-        });
-    } catch {
-      playWithHtmlAudio();
+    const cachedBlobUrl = audioBlobUrlCacheRef.current[audioSrc];
+    if (cachedBlobUrl) {
+      startPlayback(cachedBlobUrl);
+      return;
     }
+
+    preloadBlobUrl(audioSrc).then((resolvedUrl) => {
+      startPlayback(resolvedUrl);
+    });
   };
 
   const playWelcomeSound = (audioSrc: string, delayMs = 1000) => {
     stopPendingWelcomeSound();
-    playDelayedCachedAudio(audioSrc, delayMs, {
-      audioRef: welcomeAudioRef,
-      sourceRef: welcomeBufferSourceRef,
-      timerRef: welcomeAudioTimerRef,
-      tokenRef: welcomePlayTokenRef,
-    });
+    playDelayedCachedAudio(
+      audioSrc,
+      delayMs,
+      {
+        audioRef: welcomeAudioRef,
+        sourceRef: welcomeBufferSourceRef,
+        timerRef: welcomeAudioTimerRef,
+        tokenRef: welcomePlayTokenRef,
+      },
+      { wakePreRollSec: 0 },
+    );
   };
 
   const playErrorSound = useCallback((delayMs = 1000) => {
     stopPendingErrorSound();
-    playDelayedCachedAudio(ERROR_SOUND_SRC, delayMs, {
-      audioRef: errorAudioRef,
-      sourceRef: errorBufferSourceRef,
-      timerRef: errorAudioTimerRef,
-      tokenRef: errorPlayTokenRef,
-    });
+    playDelayedCachedAudio(
+      ERROR_SOUND_SRC,
+      delayMs,
+      {
+        audioRef: errorAudioRef,
+        sourceRef: errorBufferSourceRef,
+        timerRef: errorAudioTimerRef,
+        tokenRef: errorPlayTokenRef,
+      },
+      { wakePreRollSec: 0.2 },
+    );
   }, [stopPendingErrorSound]);
 
   const prevErrorMsgRef = useRef<string | null>(null);
@@ -10939,14 +11061,29 @@ export default function App() {
     if (!selectedLoginUser || isLoginBlocked) return;
 
     try {
+      const unlockAudio = welcomeAudioRef.current || new Audio();
+      welcomeAudioRef.current = unlockAudio;
+      unlockAudio.pause();
+      unlockAudio.volume = 1;
+      unlockAudio.src = SILENT_UNLOCK_WAV_DATA_URI;
+      unlockAudio.play().catch(() => {});
+
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      let ctx: AudioContext | null = null;
       if (AudioCtx) {
         if (!welcomeAudioCtxRef.current || welcomeAudioCtxRef.current.state === "closed") {
           welcomeAudioCtxRef.current = new AudioCtx();
         }
-        if (welcomeAudioCtxRef.current.state === "suspended") {
-          welcomeAudioCtxRef.current.resume().catch(() => {});
+        ctx = welcomeAudioCtxRef.current;
+        if (ctx.state === "suspended") {
+          ctx.resume().catch(() => {});
         }
+      }
+      const previewUser = availableUsers.find((u) => u.id === selectedLoginUser);
+      const preloadSrc = getWelcomeAudioForUser(previewUser || { id: selectedLoginUser });
+      if (preloadSrc) {
+        preloadBlobUrl(preloadSrc).catch(() => {});
+        preloadDecodedAudio(preloadSrc, ctx).catch(() => {});
       }
     } catch {}
 
@@ -10956,11 +11093,9 @@ export default function App() {
 
       const token = await executeRecaptcha("login_password");
       if (!token) {
-        alert(
+        setLoginPermissionError(
           "Eroare de securitate reCAPTCHA Enterprise: Verificarea anti-bot a eșuat. Vă rugăm să reîncercați.",
         );
-        setRecaptchaVerifying(false);
-        setLoading(false);
         return;
       }
 
@@ -10970,17 +11105,20 @@ export default function App() {
           headers: { "Content-Type": "application/json", "X-Clinic-App": "1" },
           body: JSON.stringify({ token, expectedAction: "login_password" })
         });
-        const verifyData = await verifyRes.json();
-        if (!verifyData.success) {
-          alert(
-            "Verificarea de securitate reCAPTCHA Enterprise a raportat activitate suspectă sau eșuată. Acces interzis."
+        const verifyData = await verifyRes.json().catch(() => null);
+        if (!verifyRes.ok || !verifyData?.success) {
+          setLoginPermissionError(
+            verifyData?.error ||
+              "Verificarea de securitate reCAPTCHA Enterprise a raportat activitate suspectă sau eșuată. Acces interzis.",
           );
-          setRecaptchaVerifying(false);
-          setLoading(false);
           return;
         }
       } catch (verifyErr) {
-        console.warn("Eroare la apelarea serviciului de verificare reCAPTCHA:", verifyErr);
+        console.error("Eroare critică la verificarea reCAPTCHA:", verifyErr);
+        setLoginPermissionError(
+          "Serviciul de verificare reCAPTCHA nu a putut fi contactat. Vă rugăm să reîncercați.",
+        );
+        return;
       }
 
       setRecaptchaVerifying(false);
@@ -11024,12 +11162,12 @@ export default function App() {
       let existingUserDocData: any = null;
       let resolvedDocId = user.id;
       const hasCachedCredential =
-        (typeof user.passHash === "string" && user.passHash.startsWith("sha256$")) ||
+        isPasswordHash(user.passHash) ||
         (typeof user.pass === "string" && user.pass.trim() !== "");
 
       if (usersLoadedFromDb && hasCachedCredential) {
         existingUserDocData = user;
-        if (typeof user.passHash === "string" && user.passHash.startsWith("sha256$")) {
+        if (isPasswordHash(user.passHash)) {
           freshPassHash = user.passHash;
         }
         if (typeof user.pass === "string" && user.pass.trim() !== "") {
@@ -11041,7 +11179,7 @@ export default function App() {
           if (userDocSnap.exists()) {
             const uData = userDocSnap.data();
             existingUserDocData = uData;
-            if (typeof uData.passHash === "string" && uData.passHash.startsWith("sha256$")) {
+            if (isPasswordHash(uData.passHash)) {
               freshPassHash = uData.passHash;
             }
             if (typeof uData.pass === "string" && uData.pass.trim() !== "") {
@@ -11052,10 +11190,7 @@ export default function App() {
             if (adminDocSnap.exists()) {
               resolvedDocId = "admin";
               existingUserDocData = adminDocSnap.data();
-              if (
-                typeof existingUserDocData?.passHash === "string" &&
-                existingUserDocData.passHash.startsWith("sha256$")
-              ) {
+              if (isPasswordHash(existingUserDocData?.passHash)) {
                 freshPassHash = existingUserDocData.passHash;
               }
               if (
@@ -11102,9 +11237,13 @@ export default function App() {
       }
 
       if (isValidPassword) {
-        // Migrare automată în fundal dacă contul folosea încă stocare plaintext sau lipsea hash-ul
-        if (!storedHash || freshPass !== undefined) {
-          const computedHash = storedHash || (await hashPassword(cleanInput));
+        // Migrare transparentă către PBKDF2-HMAC-SHA256 dacă lipsea hash-ul, era plaintext sau sha256$ rapid
+        const needsPbkdf2Upgrade =
+          !storedHash ||
+          freshPass !== undefined ||
+          (typeof storedHash === "string" && !storedHash.startsWith("pbkdf2_sha256$"));
+        if (needsPbkdf2Upgrade) {
+          const computedHash = await hashPassword(cleanInput);
           setDoc(
             doc(db, "users", resolvedDocId || user.id),
             { passHash: computedHash, pass: deleteField() },
@@ -11265,7 +11404,7 @@ export default function App() {
     let adminHash = localAdmin?.passHash;
     let adminPlain = localAdmin?.pass?.trim() || undefined;
     const hasCachedAdminCred = Boolean(
-      (typeof adminHash === "string" && adminHash.startsWith("sha256$")) || adminPlain,
+      isPasswordHash(adminHash) || adminPlain,
     );
     if (!usersLoadedFromDb || !hasCachedAdminCred) {
       try {
@@ -19404,103 +19543,6 @@ export default function App() {
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
 
-    const drawTextWithDiacritics = (
-      doc: jsPDF,
-      text: string,
-      x: number,
-      y: number,
-      options?: { align?: "left" | "center" | "right" }
-    ) => {
-      const align = options?.align || "left";
-      const currentFontSize = doc.getFontSize();
-
-      const widthMeasureText = text
-        .replace(/ț/g, "t")
-        .replace(/Ț/g, "T")
-        .replace(/ș/g, "s")
-        .replace(/Ș/g, "S")
-        .replace(/ţ/g, "t")
-        .replace(/Ţ/g, "T")
-        .replace(/ş/g, "s")
-        .replace(/Ş/g, "S");
-      const normalizedWidthText = cleanStrExceptTAndS(widthMeasureText);
-      const totalWidth = doc.getTextWidth(normalizedWidthText);
-
-      let startX = x;
-      if (align === "center") {
-        startX = x - totalWidth / 2;
-      } else if (align === "right") {
-        startX = x - totalWidth;
-      }
-
-      let currentX = startX;
-
-      for (let i = 0; i < text.length; i++) {
-        const char = text[i];
-        if (char === "ț" || char === "ţ") {
-          doc.text("t", currentX, y);
-          const wt = doc.getTextWidth("t");
-
-          doc.setFontSize(currentFontSize * 0.5);
-          const commaText = ",";
-          const wComma = doc.getTextWidth(commaText);
-          const commaX = currentX + wt / 2 - wComma / 2;
-          const fontSizeInMm = currentFontSize * 0.352778;
-          const commaY_mm = y + (fontSizeInMm * 0.22);
-          doc.text(commaText, commaX, commaY_mm);
-
-          doc.setFontSize(currentFontSize);
-          currentX += wt;
-        } else if (char === "Ț" || char === "Ţ") {
-          doc.text("T", currentX, y);
-          const wT = doc.getTextWidth("T");
-
-          doc.setFontSize(currentFontSize * 0.5);
-          const commaText = ",";
-          const wComma = doc.getTextWidth(commaText);
-          const commaX = currentX + wT / 2 - wComma / 2;
-          const fontSizeInMm = currentFontSize * 0.352778;
-          const commaY_mm = y + (fontSizeInMm * 0.22);
-          doc.text(commaText, commaX, commaY_mm);
-
-          doc.setFontSize(currentFontSize);
-          currentX += wT;
-        } else if (char === "ș" || char === "ş") {
-          doc.text("s", currentX, y);
-          const ws = doc.getTextWidth("s");
-
-          doc.setFontSize(currentFontSize * 0.5);
-          const commaText = ",";
-          const wComma = doc.getTextWidth(commaText);
-          const commaX = currentX + ws / 2 - wComma / 2;
-          const fontSizeInMm = currentFontSize * 0.352778;
-          const commaY_mm = y + (fontSizeInMm * 0.22);
-          doc.text(commaText, commaX, commaY_mm);
-
-          doc.setFontSize(currentFontSize);
-          currentX += ws;
-        } else if (char === "Ș" || char === "Ş") {
-          doc.text("S", currentX, y);
-          const wS = doc.getTextWidth("S");
-
-          doc.setFontSize(currentFontSize * 0.5);
-          const commaText = ",";
-          const wComma = doc.getTextWidth(commaText);
-          const commaX = currentX + wS / 2 - wComma / 2;
-          const fontSizeInMm = currentFontSize * 0.352778;
-          const commaY_mm = y + (fontSizeInMm * 0.22);
-          doc.text(commaText, commaX, commaY_mm);
-
-          doc.setFontSize(currentFontSize);
-          currentX += wS;
-        } else {
-          const cleanChar = cleanStrExceptTAndS(char);
-          doc.text(cleanChar, currentX, y);
-          currentX += doc.getTextWidth(cleanChar);
-        }
-      }
-    };
-
     const addPageNumbers = () => {
       const pageCount = (doc as any).internal.getNumberOfPages();
       for (let i = 1; i <= pageCount; i++) {
@@ -19812,7 +19854,7 @@ export default function App() {
     doc.setFontSize(22);
     doc.setFont("helvetica", "bold");
     const titleY = 44;
-    drawTextWithDiacritics(doc, "Prescripție de ochelari", pageWidth / 2, titleY, {
+    drawPdfTextWithDiacritics(doc, "Prescripție de ochelari", pageWidth / 2, titleY, {
       align: "center",
     });
 
@@ -20677,7 +20719,7 @@ export default function App() {
       const osText = `OS: Sph ${c.os.sph || "-"} Cyl ${c.os.cyl || "-"} Ax ${c.os.axis || "-"}`;
       doc.setFontSize(9);
       doc.setFont("helvetica", "bold");
-      drawTextWithDiacritics(doc, "Refracție fără ciclopegie:", 14, finalY + 2);
+      drawPdfTextWithDiacritics(doc, "Refracție fără ciclopegie:", 14, finalY + 2);
       doc.setFont("helvetica", "normal");
       doc.text(
         `${odText}  /  ${osText}`,
@@ -20698,7 +20740,7 @@ export default function App() {
       const osText = `OS: Sph ${c.os.sph || "-"} Cyl ${c.os.cyl || "-"} Ax ${c.os.axis || "-"}`;
       doc.setFontSize(9);
       doc.setFont("helvetica", "bold");
-      drawTextWithDiacritics(doc, "Refracție sub ciclopegie:", 14, finalY + 2);
+      drawPdfTextWithDiacritics(doc, "Refracție sub ciclopegie:", 14, finalY + 2);
       doc.setFont("helvetica", "normal");
       doc.text(
         `${odText}  /  ${osText}`,
@@ -23815,19 +23857,65 @@ export default function App() {
 
   const updateClinicConfig = async (updates: Partial<ClinicConfig>) => {
     if (profile?.role !== "admin") {
-      alert("Doar administratorul poate schimba setările clinicii.");
+      setErrorMessage("Doar administratorul poate schimba setările clinicii.");
       return;
+    }
+    const { publicFields, staffFields } = splitClinicConfigFields(updates as Record<string, any>);
+    const legacyStaffFromPublic = splitClinicConfigFields(
+      publicClinicCfgRef.current as Record<string, any>,
+    ).staffFields;
+    if (Object.keys(publicFields).length > 0) {
+      publicClinicCfgRef.current = { ...publicClinicCfgRef.current, ...publicFields };
+    }
+    if (Object.keys(staffFields).length > 0) {
+      staffPrefsCfgRef.current = {
+        ...legacyStaffFromPublic,
+        ...staffPrefsCfgRef.current,
+        ...staffFields,
+      };
     }
     setClinicConfig((prev) => {
       const updated = { ...prev, ...updates };
       try {
         localStorage.setItem("clinic_config_cache", JSON.stringify(updated));
+        localStorage.setItem("opticenter_clinic_config", JSON.stringify(updated));
       } catch {}
       return updated;
     });
-    await setDoc(doc(db, "settings", "clinic"), removeUndefined(updates), {
-      merge: true,
-    });
+    const writeOps: Promise<any>[] = [];
+    if (Object.keys(publicFields).length > 0) {
+      writeOps.push(
+        setDoc(doc(db, "settings", "clinic"), removeUndefined(publicFields), {
+          merge: true,
+        }),
+      );
+    }
+    if (Object.keys(staffFields).length > 0) {
+      const fullStaffPrefsPayload = removeUndefined({
+        ...legacyStaffFromPublic,
+        ...staffPrefsCfgRef.current,
+        ...staffFields,
+      });
+      writeOps.push(
+        setDoc(doc(db, "settings", "staffPreferences"), fullStaffPrefsPayload, {
+          merge: true,
+        }),
+      );
+      // Curăță cheile operaționale vechi din documentul public settings/clinic
+      const cleanupLegacyKeys: Record<string, any> = {};
+      STAFF_PREFERENCE_KEYS.forEach((k) => {
+        if ((publicClinicCfgRef.current as any)[k] !== undefined) {
+          cleanupLegacyKeys[k] = deleteField();
+          delete (publicClinicCfgRef.current as any)[k];
+        }
+      });
+      if (Object.keys(cleanupLegacyKeys).length > 0) {
+        writeOps.push(
+          setDoc(doc(db, "settings", "clinic"), cleanupLegacyKeys, { merge: true }).catch(() => {}),
+        );
+      }
+    }
+    await Promise.all(writeOps);
   };
 
   const [isCleaningLogs, setIsCleaningLogs] = useState(false);
@@ -24303,31 +24391,54 @@ export default function App() {
         ) {
           setLoading(true);
           try {
-            setAppointments(json.appointments);
-            setMedicalRecords(json.medicalRecords);
-            if (json.availableUsers) updateUsersStateAndCache(json.availableUsers);
-            if (json.configs) setConfigs(json.configs);
-            if (json.clinicConfig) setClinicConfig(json.clinicConfig);
-            if (Array.isArray(json.frameStockList)) {
-              setFrameStockList(json.frameStockList);
-            }
+            const batchEntries: Array<{ col: string; id: string; data: any }> = [];
+            const todayStartISO = startOfDay(new Date()).toISOString();
 
             for (const app of json.appointments) {
               if (!app?.id) continue;
-              await setDoc(
-                doc(db, "appointments", app.id),
-                removeUndefined(app),
-              );
+              batchEntries.push({
+                col: "appointments",
+                id: app.id,
+                data: removeUndefined(app),
+              });
+              if (
+                app.doctorId &&
+                app.startTime &&
+                app.startTime >= todayStartISO &&
+                (app.status === "scheduled" || app.status === "pending_validation")
+              ) {
+                const startMs = Date.parse(app.startTime);
+                const endIso =
+                  typeof app.endTime === "string" && app.endTime.trim()
+                    ? app.endTime.trim().slice(0, 60)
+                    : Number.isFinite(startMs)
+                      ? new Date(startMs + 30 * 60_000).toISOString()
+                      : app.startTime.trim().slice(0, 60);
+                batchEntries.push({
+                  col: "slot_availability",
+                  id: app.id,
+                  data: {
+                    doctorId: String(app.doctorId).trim().slice(0, 60),
+                    startTime: String(app.startTime).trim().slice(0, 60),
+                    endTime: endIso,
+                    status: app.status,
+                  },
+                });
+              }
             }
+
             for (const rec of json.medicalRecords) {
               if (!rec?.id) continue;
-              await setDoc(
-                doc(db, "medicalRecords", rec.id),
-                removeUndefined(rec),
-              );
+              batchEntries.push({
+                col: "medicalRecords",
+                id: rec.id,
+                data: removeUndefined(rec),
+              });
             }
+
+            let sanitizedUsers: any[] | null = null;
             if (Array.isArray(json.availableUsers)) {
-              const sanitizedUsers: any[] = [];
+              sanitizedUsers = [];
               for (const usr of json.availableUsers) {
                 if (!usr?.id) continue;
                 const { pass: rawPass, ...restUsr } = usr;
@@ -24335,47 +24446,87 @@ export default function App() {
                 if (typeof rawPass === "string" && rawPass.trim() && !finalUsr.passHash) {
                   finalUsr.passHash = await hashPassword(rawPass);
                 }
-                await setDoc(doc(db, "users", usr.id), removeUndefined(finalUsr));
+                batchEntries.push({
+                  col: "users",
+                  id: usr.id,
+                  data: removeUndefined(finalUsr),
+                });
                 sanitizedUsers.push(finalUsr);
               }
-              updateUsersStateAndCache(sanitizedUsers);
             }
+
             if (Array.isArray(json.frameStockList)) {
               for (const frame of json.frameStockList) {
                 if (!frame?.id) continue;
-                await setDoc(
-                  doc(db, "frame_stock", frame.id),
-                  removeUndefined(frame),
-                );
+                batchEntries.push({
+                  col: "frame_stock",
+                  id: frame.id,
+                  data: removeUndefined(frame),
+                });
               }
-            }
-            if (json.configs) {
-              for (const cfg of json.configs) {
-                if (!cfg?.id) continue;
-                await setDoc(doc(db, "configs", cfg.id), removeUndefined(cfg));
-              }
-            }
-            if (json.clinicConfig) {
-              await setDoc(
-                doc(db, "settings", "clinic"),
-                removeUndefined(json.clinicConfig),
-              );
             }
 
-            alert(
-              "Import finalizat cu succes! Toate datele au fost încărcate și sincronizate.",
+            if (Array.isArray(json.configs)) {
+              for (const cfg of json.configs) {
+                if (!cfg?.id) continue;
+                batchEntries.push({
+                  col: "configs",
+                  id: cfg.id,
+                  data: removeUndefined(cfg),
+                });
+              }
+            }
+
+            if (json.clinicConfig) {
+              const { publicFields, staffFields } = splitClinicConfigFields(json.clinicConfig);
+              if (Object.keys(publicFields).length > 0) {
+                batchEntries.push({
+                  col: "settings",
+                  id: "clinic",
+                  data: removeUndefined(publicFields),
+                });
+              }
+              if (Object.keys(staffFields).length > 0) {
+                batchEntries.push({
+                  col: "settings",
+                  id: "staffPreferences",
+                  data: removeUndefined(staffFields),
+                });
+              }
+            }
+
+            // Sincronizează întâi în Firestore în batch-uri atomice; starea locală se actualizează doar după confirmare
+            for (let i = 0; i < batchEntries.length; i += 400) {
+              const batch = writeBatch(db);
+              batchEntries.slice(i, i + 400).forEach((entry) => {
+                batch.set(doc(db, entry.col, entry.id), entry.data, { merge: true });
+              });
+              await batch.commit();
+            }
+
+            setAppointments(json.appointments);
+            setMedicalRecords(json.medicalRecords);
+            if (sanitizedUsers) updateUsersStateAndCache(sanitizedUsers);
+            if (json.configs) setConfigs(json.configs);
+            if (json.clinicConfig) setClinicConfig(json.clinicConfig);
+            if (Array.isArray(json.frameStockList)) {
+              setFrameStockList(json.frameStockList);
+            }
+
+            setSuccessMessage(
+              "Import finalizat cu succes! Toate datele au fost salvate și sincronizate în cloud.",
             );
           } catch (error) {
             console.error("Import sync error:", error);
-            alert(
-              "Datele au fost încărcate local, dar sincronizarea cu baza de date a eșuat. Vă rugăm să verificați conexiunea.",
+            setErrorMessage(
+              "Sincronizarea importului cu baza de date a eșuat. Datele curente din aplicație au rămas neschimbate.",
             );
           } finally {
             setLoading(false);
           }
         }
       } catch (err) {
-        alert(
+        setErrorMessage(
           "Eroare la importul datelor: " +
             (err instanceof Error ? err.message : "Fișier corupt"),
         );
@@ -30229,6 +30380,48 @@ export default function App() {
                   selectedSlot?.time,
                   "-mt-2 px-1",
                 )}
+                {!editingAppointment &&
+                  (() => {
+                    const cleanPhoneDigits = faraTelefon ? "" : (patientPhone || "").replace(/\D/g, "");
+                    const cleanCnpStr = (patientCnp || "").trim();
+                    const trimmedTypedName = (patientName || "").trim();
+                    if (cleanPhoneDigits.length < 9 && cleanCnpStr.length < 13) return null;
+                    const dupRecord =
+                      medicalRecords.find((r) => {
+                        const rPhone = (r.patientPhone || "").replace(/\D/g, "");
+                        const rCnp = (r.patientCnp || "").trim();
+                        const contactMatches =
+                          (cleanPhoneDigits.length >= 9 && rPhone === cleanPhoneDigits) ||
+                          (cleanCnpStr.length === 13 && rCnp === cleanCnpStr);
+                        return (
+                          contactMatches &&
+                          r.patientName &&
+                          (!trimmedTypedName || !arePatientNamesMatching(r.patientName, trimmedTypedName))
+                        );
+                      }) ||
+                      appointments.find((a) => {
+                        if (a.status === "cancelled") return false;
+                        const aPhone = (a.patientPhone || "").replace(/\D/g, "");
+                        const aCnp = (a.patientCnp || "").trim();
+                        const contactMatches =
+                          (cleanPhoneDigits.length >= 9 && aPhone === cleanPhoneDigits) ||
+                          (cleanCnpStr.length === 13 && aCnp === cleanCnpStr);
+                        return (
+                          contactMatches &&
+                          a.patientName &&
+                          (!trimmedTypedName || !arePatientNamesMatching(a.patientName, trimmedTypedName))
+                        );
+                      });
+                    if (!dupRecord) return null;
+                    return (
+                      <p className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400 -mt-1 px-1">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">
+                          Atenție: Telefon/CNP înregistrat deja pe numele „{dupRecord.patientName}” — verificați să nu creați un duplicat.
+                        </span>
+                      </p>
+                    );
+                  })()}
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1 flex items-center justify-between">
                     <span>CNP Pacient</span>
@@ -31553,7 +31746,7 @@ export default function App() {
                                           const file = e.target.files?.[0];
                                           if (file) {
                                             if (file.size > 8388608) {
-                                              alert(
+                                              setErrorMessage(
                                                 "Poza este prea mare. Vă rugăm alegeți o imagine sub 8MB.",
                                               );
                                               return;
@@ -31562,8 +31755,8 @@ export default function App() {
                                               const base64String =
                                                 await compressAndResizeImage(
                                                   file,
-                                                  1800000,
-                                                  3200,
+                                                  450000,
+                                                  1024,
                                                 );
                                               await setDoc(
                                                 doc(db, "users", user.id),
@@ -31583,7 +31776,7 @@ export default function App() {
                                                 "Error processing avatar upload:",
                                                 err,
                                               );
-                                              alert(
+                                              setErrorMessage(
                                                 "A apărut o eroare la prelucrarea și optimizarea pozei.",
                                               );
                                             }

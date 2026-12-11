@@ -374,7 +374,7 @@
     },
     "/settings/{settingId}": {
       "schema": "ClinicSettings",
-      "description": "Clinic settings, branding, and lock state"
+      "description": "Public clinic branding (clinic, symptomOptions, roleLabels) and staff-restricted preferences (staffPreferences, login_lock_*)"
     },
     "/clinic_config/{configId}": {
       "schema": "ClinicConfig",

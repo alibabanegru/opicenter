@@ -26,7 +26,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { collection, doc, getDocs, query, where, runTransaction } from "firebase/firestore";
+import { collection, doc, runTransaction } from "firebase/firestore";
 import SignaturePad from "signature_pad";
 import { compressSignatureCanvas } from "../lib/signatureUtils";
 import { validateCNP } from "../appConstants";
@@ -291,7 +291,7 @@ export function PatientPortal({
   }, [selectedDoctorId, selectedDate, configs]);
 
   // Check if a slot overlaps an active appointment using anonymized availability slots (zero extra Firestore reads, zero PII)
-  const activeSlotSources = slotAvailability ?? appointments;
+  const activeSlotSources = slotAvailability !== undefined ? slotAvailability : appointments;
   const isSlotBooked = (time: Date) => {
     const slotStartMs = time.getTime();
     const slotEndMs = slotStartMs + (slotIntervalMinutes || 20) * 60_000;
@@ -375,19 +375,9 @@ export function PatientPortal({
 
     try {
       const currentUid = auth.currentUser?.uid || profile?.uid || "patient_portal";
-      // 1. Check 1-hour cooldown condition against patient's own bookings (complies with Firestore PII isolation rules)
+      // 1. Check 1-hour cooldown condition using live patient bookings synced via onSnapshot (0 extra reads)
       const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-      const oneHourAgoISO = oneHourAgo.toISOString();
-      const ownBookingsSnap = await getDocs(
-        query(
-          collection(db, "appointments"),
-          where("bookedByUid", "==", currentUid),
-          where("createdAt", ">=", oneHourAgoISO),
-        ),
-      ).catch(() => null);
-
-      const remoteOwnApps = ownBookingsSnap ? ownBookingsSnap.docs.map((d) => d.data()) : [];
-      const hasRecentBooking = [...appointments, ...remoteOwnApps].some((app) => {
+      const hasRecentBooking = appointments.some((app) => {
         if (!app?.createdAt) return false;
         const createdDate = new Date(app.createdAt);
         return !isNaN(createdDate.getTime()) && createdDate > oneHourAgo;
@@ -399,25 +389,15 @@ export function PatientPortal({
         return;
       }
 
-      // 2. Check Firestore overlap via anonymized slot_availability (bounded to target day window) and reserve slot atomically via transaction
+      // 2. Check overlap using live anonymized slot_availability (0 extra reads; transaction lock guards race conditions)
       const calculatedAge = calculateAge(patientBirthDate);
       const appDuration = slotIntervalMinutes || 30;
       const endTime = addMinutes(selectedSlotTime, appDuration);
       const slotStartMs = selectedSlotTime.getTime();
       const slotEndMs = endTime.getTime();
 
-      const dayWindowStartISO = addDays(startOfDay(selectedSlotTime), -1).toISOString();
-      const dayWindowEndISO = addDays(startOfDay(selectedSlotTime), 2).toISOString();
-      const docAppsSnap = await getDocs(
-        query(
-          collection(db, "slot_availability"),
-          where("doctorId", "==", selectedDoctorId),
-          where("startTime", ">=", dayWindowStartISO),
-          where("startTime", "<=", dayWindowEndISO),
-        ),
-      );
-      const hasOverlap = docAppsSnap.docs.some((d) => {
-        const data = d.data();
+      const hasOverlap = activeSlotSources.some((data) => {
+        if (data.doctorId !== selectedDoctorId) return false;
         if (data.status !== "scheduled" && data.status !== "pending_validation") return false;
         const appStart = new Date(data.startTime).getTime();
         if (isNaN(appStart)) return false;
@@ -671,6 +651,49 @@ export function PatientPortal({
                 ))}
               </div>
             </div>
+
+            {appointments.length > 0 && (
+              <div className={`p-5 rounded-3xl border transition-all ${darkMode ? "bg-slate-900/60 border-slate-800" : "bg-white border-slate-200/80 shadow-sm"}`}>
+                <label className={`text-[10px] font-black uppercase tracking-wider block mb-3 ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
+                  Programările Mele
+                </label>
+                <div className="space-y-2.5">
+                  {[...appointments]
+                    .sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime())
+                    .slice(0, 5)
+                    .map((app) => {
+                      const appStart = parseISO(app.startTime);
+                      const isDateOk = !isNaN(appStart.getTime());
+                      const statusMeta =
+                        app.status === "pending_validation"
+                          ? { label: "În așteptare", cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/25" }
+                          : app.status === "scheduled"
+                            ? { label: "Confirmată", cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/25" }
+                            : app.status === "cancelled"
+                              ? { label: "Anulată", cls: "bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/25" }
+                              : { label: "Finalizată", cls: "bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/25" };
+                      return (
+                        <div
+                          key={app.id}
+                          className={`p-3 rounded-2xl border flex items-center justify-between gap-2 ${darkMode ? "bg-slate-950/50 border-slate-800" : "bg-slate-50 border-slate-200/80"}`}
+                        >
+                          <div className="min-w-0">
+                            <p className={`text-xs font-black truncate ${darkMode ? "text-slate-100" : "text-slate-900"}`}>
+                              {isDateOk ? format(appStart, "dd.MM.yyyy • HH:mm") : "-"}
+                            </p>
+                            <p className="text-[10px] font-semibold text-slate-500 truncate">
+                              {getDoctorName(app.doctorId)}
+                            </p>
+                          </div>
+                          <span className={`text-[9px] font-black uppercase tracking-wider px-2 py-1 rounded-lg border shrink-0 ${statusMeta.cls}`}>
+                            {statusMeta.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
           </section>
 
           {/* Calendar Slots and Scheduler Column */}

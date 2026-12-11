@@ -2962,11 +2962,57 @@ function generateSaltHex(byteLen = 8): string {
     .join("");
 }
 
+async function pbkdf2Sha256Hex(password: string, saltHex: string, iterations: number): Promise<string | null> {
+  try {
+    if (typeof crypto !== "undefined" && crypto.subtle && typeof TextEncoder !== "undefined") {
+      const enc = new TextEncoder();
+      const keyMaterial = await crypto.subtle.importKey(
+        "raw",
+        enc.encode(password),
+        "PBKDF2",
+        false,
+        ["deriveBits"],
+      );
+      const derivedBits = await crypto.subtle.deriveBits(
+        {
+          name: "PBKDF2",
+          salt: enc.encode(saltHex),
+          iterations,
+          hash: "SHA-256",
+        },
+        keyMaterial,
+        256,
+      );
+      return Array.from(new Uint8Array(derivedBits))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+    }
+  } catch {
+    // Fallback below if WebCrypto PBKDF2 is unavailable
+  }
+  return null;
+}
+
+function constantTimeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 export async function hashPassword(plain: string): Promise<string> {
   const normalized = (plain || "").trim().toLowerCase();
-  const salt = generateSaltHex(8);
-  const hashHex = await sha256Hex(`${salt}:${normalized}`);
-  return `sha256$${salt}$${hashHex}`;
+  const iterations = 100000;
+  const salt = generateSaltHex(16);
+  const derivedHex = await pbkdf2Sha256Hex(normalized, salt, iterations);
+  if (derivedHex) {
+    return `pbkdf2_sha256$${iterations}$${salt}$${derivedHex}`;
+  }
+  const fallbackSalt = generateSaltHex(8);
+  const hashHex = await sha256Hex(`${fallbackSalt}:${normalized}`);
+  return `sha256$${fallbackSalt}$${hashHex}`;
 }
 
 export async function verifyPassword(
@@ -2977,18 +3023,28 @@ export async function verifyPassword(
   const normalized = (plain || "").trim().toLowerCase();
   if (!normalized) return false;
 
+  if (typeof storedPassHash === "string" && storedPassHash.startsWith("pbkdf2_sha256$")) {
+    const parts = storedPassHash.split("$");
+    if (parts.length === 4 && parts[1] && parts[2] && parts[3]) {
+      const iterations = parseInt(parts[1], 10);
+      const salt = parts[2];
+      const expectedHex = parts[3];
+      if (Number.isFinite(iterations) && iterations >= 1000 && iterations <= 1000000) {
+        const computedHex = await pbkdf2Sha256Hex(normalized, salt, iterations);
+        if (computedHex) {
+          return constantTimeHexEqual(computedHex, expectedHex);
+        }
+      }
+    }
+  }
+
   if (typeof storedPassHash === "string" && storedPassHash.startsWith("sha256$")) {
     const parts = storedPassHash.split("$");
     if (parts.length === 3 && parts[1] && parts[2]) {
       const salt = parts[1];
       const expectedHex = parts[2];
       const computedHex = await sha256Hex(`${salt}:${normalized}`);
-      if (computedHex.length !== expectedHex.length) return false;
-      let diff = 0;
-      for (let i = 0; i < computedHex.length; i++) {
-        diff |= computedHex.charCodeAt(i) ^ expectedHex.charCodeAt(i);
-      }
-      return diff === 0;
+      return constantTimeHexEqual(computedHex, expectedHex);
     }
   }
 
