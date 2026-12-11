@@ -154,6 +154,7 @@ import {
 import { auth, db } from "./firebase";
 
 import MyopiaChart from "./components/MyopiaChart";
+const MyopiaTrajectorySimulator = React.lazy(() => import("./components/MyopiaTrajectorySimulator"));
 import { WacomSignaturePad } from "./components/WacomSignaturePad";
 import { PatientPortal } from "./components/PatientPortal";
 
@@ -1972,12 +1973,17 @@ export default function App() {
   // Connection logs listener moved to run only when isConfigModalOpen is true
 
   const handleGoogleSignIn = async () => {
+    setErrorMessage(null);
     try {
-      setRecaptchaVerifying(true);
       setLoading(true);
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: "select_account" });
+      await signInWithPopup(auth, provider);
 
+      setRecaptchaVerifying(true);
       const token = await executeRecaptcha("login_google");
       if (!token) {
+        await signOut(auth).catch(() => {});
         setErrorMessage(
           "Eroare de securitate reCAPTCHA Enterprise: Verificarea anti-bot a eșuat. Vă rugăm să reîncercați.",
         );
@@ -1992,27 +1998,23 @@ export default function App() {
         });
         const verifyData = await verifyRes.json().catch(() => null);
         if (!verifyRes.ok || !verifyData?.success) {
+          await signOut(auth).catch(() => {});
           setErrorMessage(
             verifyData?.error ||
-              "Verificarea de securitate reCAPTCHA Enterprise a raportat activitate suspectă sau eșuată. Acces interzis.",
+              (!verifyRes.ok
+                ? `Serviciul reCAPTCHA a răspuns cu eroare HTTP ${verifyRes.status}. Verificați configurarea serverului.`
+                : "Verificarea de securitate reCAPTCHA Enterprise a raportat activitate suspectă sau eșuată. Acces interzis."),
           );
           return;
         }
       } catch (verifyErr) {
         console.error("Eroare critică la verificarea reCAPTCHA:", verifyErr);
+        await signOut(auth).catch(() => {});
         setErrorMessage(
           "Serviciul de verificare reCAPTCHA nu a putut fi contactat. Vă rugăm să reîncercați.",
         );
         return;
       }
-
-      setRecaptchaVerifying(false);
-      await setPersistence(auth, browserLocalPersistence).catch(() => {
-        return setPersistence(auth, browserSessionPersistence).catch(() => {});
-      });
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: "select_account" });
-      await signInWithPopup(auth, provider);
     } catch (err: any) {
       console.error("Google Auth Error:", err);
       if (
@@ -2020,6 +2022,18 @@ export default function App() {
         err?.code === "auth/cancelled-popup-request" ||
         err?.code === "auth/user-cancelled"
       ) {
+        return;
+      }
+      if (err?.code === "auth/popup-blocked") {
+        setErrorMessage(
+          "Fereastra Google Sign-In a fost blocată de browser. Permiteți ferestrele pop-up pentru acest site și reîncercați.",
+        );
+        return;
+      }
+      if (err?.code === "auth/unauthorized-domain") {
+        setErrorMessage(
+          `Domeniul curent (${window.location.hostname}) nu este autorizat în Firebase Authentication → Authorized domains.`,
+        );
         return;
       }
       setErrorMessage("Conectarea cu Google a eșuat. Vă rugăm să încercați din nou.");
@@ -4749,6 +4763,7 @@ export default function App() {
     setIsNewAppointmentConfirmModalOpen,
   ] = useState(false);
   const [isMyopiaChartOpen, setIsMyopiaChartOpen] = useState(false);
+  const [myopiaModalTab, setMyopiaModalTab] = useState<"axial" | "simulator">("axial");
   const [isPatientSummaryModalOpen, setIsPatientSummaryModalOpen] = useState(false);
 
   useEffect(() => {
@@ -11109,7 +11124,9 @@ export default function App() {
         if (!verifyRes.ok || !verifyData?.success) {
           setLoginPermissionError(
             verifyData?.error ||
-              "Verificarea de securitate reCAPTCHA Enterprise a raportat activitate suspectă sau eșuată. Acces interzis.",
+              (!verifyRes.ok
+                ? `Serviciul reCAPTCHA a răspuns cu eroare HTTP ${verifyRes.status}. Verificați configurarea serverului.`
+                : "Verificarea de securitate reCAPTCHA Enterprise a raportat activitate suspectă sau eșuată. Acces interzis."),
           );
           return;
         }
@@ -24806,6 +24823,21 @@ export default function App() {
             </div>
           )}
 
+          {errorMessage && (
+            <div className="mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold text-left flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <span className="flex-1 leading-snug">{errorMessage}</span>
+              <button
+                type="button"
+                onClick={() => setErrorMessage(null)}
+                className="text-red-400 hover:text-red-600 cursor-pointer shrink-0"
+                aria-label="Închide eroarea"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           <div className="mt-6 flex flex-col items-center gap-1 bg-slate-50 border border-slate-200/60 dark:bg-slate-950/40 dark:border-slate-800/50 py-2 px-3 rounded-xl">
             <div className="flex items-center gap-1.5">
               <Shield className="w-3.5 h-3.5 text-blue-500 shrink-0" />
@@ -37461,7 +37493,72 @@ export default function App() {
                   </button>
                 </div>
 
-                {!(currentMedicalRecord.patientSex === "M" || currentMedicalRecord.patientSex === "F") ? (
+                {/* Tab switcher inside Management Miopie */}
+                <div
+                  className={cn(
+                    "inline-flex flex-wrap gap-1 p-1 rounded-xl border mb-6",
+                    darkMode
+                      ? "bg-slate-950 border-slate-800"
+                      : "bg-slate-100 border-slate-200",
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setMyopiaModalTab("axial")}
+                    className={cn(
+                      "px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap",
+                      myopiaModalTab === "axial"
+                        ? darkMode
+                          ? "bg-slate-800 text-white shadow-sm"
+                          : "bg-white text-slate-900 shadow-sm"
+                        : darkMode
+                          ? "text-slate-400 hover:text-slate-200"
+                          : "text-slate-600 hover:text-slate-900",
+                    )}
+                  >
+                    Grafice Lungime Axială (OD & OS)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMyopiaModalTab("simulator")}
+                    className={cn(
+                      "px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap",
+                      myopiaModalTab === "simulator"
+                        ? "bg-blue-600 text-white shadow-sm"
+                        : darkMode
+                          ? "text-slate-400 hover:text-slate-200"
+                          : "text-slate-600 hover:text-slate-900",
+                    )}
+                  >
+                    Simulator educațional al traiectoriei miopiei
+                  </button>
+                </div>
+
+                {myopiaModalTab === "simulator" ? (
+                  <>
+                    <Suspense
+                      fallback={
+                        <div className="py-12 text-center text-sm text-slate-500">
+                          Se încarcă simulatorul...
+                        </div>
+                      }
+                    >
+                      <MyopiaTrajectorySimulator
+                        record={currentMedicalRecord}
+                        darkMode={darkMode}
+                      />
+                    </Suspense>
+                    <div className="mt-6 flex justify-end border-t border-slate-200 dark:border-slate-800/60 pt-4">
+                      <button
+                        type="button"
+                        onClick={() => setIsMyopiaChartOpen(false)}
+                        className="px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl transition-all shadow-lg shadow-blue-900/20"
+                      >
+                        Închide
+                      </button>
+                    </div>
+                  </>
+                ) : !(currentMedicalRecord.patientSex === "M" || currentMedicalRecord.patientSex === "F") ? (
                   <div className={cn(
                     "flex flex-col items-center justify-center py-16 px-4 text-center rounded-3xl border mt-4",
                     darkMode ? "bg-slate-800/40 border-slate-800" : "bg-slate-50 border-slate-100"

@@ -2428,7 +2428,7 @@ export const executeRecaptcha = async (action: string): Promise<string | null> =
     return `mock_recaptcha_enterprise_token_${action}_${Date.now()}`;
   }
 
-  // Safety wrapper with a 2-second timeout to avoid any hangs
+  // Safety wrapper with a 4.5-second timeout to avoid any hangs
   return new Promise((resolve) => {
     let settled = false;
     const timer = setTimeout(() => {
@@ -2436,7 +2436,7 @@ export const executeRecaptcha = async (action: string): Promise<string | null> =
         settled = true;
         resolve(`mock_recaptcha_enterprise_token_${action}_timeout_fallback`);
       }
-    }, 2000);
+    }, 4500);
 
     loadRecaptchaScript(siteKey)
       .then((loaded) => {

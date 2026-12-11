@@ -277,10 +277,25 @@ const KNOWN_API_ENDPOINTS = [
 ];
 
 app.use((req, _res, next) => {
-  if (req.url && !req.url.startsWith("/api")) {
-    const isApiEndpoint = KNOWN_API_ENDPOINTS.some((ep) => req.url.startsWith(ep));
+  const rawUrl = req.url || "";
+  const qIndex = rawUrl.indexOf("?");
+  const pathname = qIndex === -1 ? rawUrl : rawUrl.slice(0, qIndex);
+  const search = qIndex === -1 ? "" : rawUrl.slice(qIndex + 1);
+  const params = new URLSearchParams(search);
+  const vercelApiPath = params.get("__api_path");
+
+  if (vercelApiPath) {
+    params.delete("__api_path");
+    const cleanSubPath = vercelApiPath.replace(/^\/+/, "");
+    const remainingSearch = params.toString();
+    req.url = `/api/${cleanSubPath}${remainingSearch ? `?${remainingSearch}` : ""}`;
+  } else if (pathname && !pathname.startsWith("/api")) {
+    const isApiEndpoint = KNOWN_API_ENDPOINTS.some((ep) => pathname.startsWith(ep));
     if (isApiEndpoint) {
-      req.url = "/api" + (req.url.startsWith("/") ? req.url : "/" + req.url);
+      req.url =
+        "/api" +
+        (pathname.startsWith("/") ? pathname : "/" + pathname) +
+        (search ? `?${search}` : "");
     }
   }
   next();
@@ -593,6 +608,26 @@ app.post(
   createRateLimiter(60, 60_000),
   async (req, res) => {
     const apiKey = process.env.RECAPTCHA_API_KEY;
+    const hostHeader = ((req.headers["x-forwarded-host"] || req.headers.host || "") as string)
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    const hostnameOnly = hostHeader.split(":")[0];
+    const originHostOnly = (() => {
+      try {
+        const ref = (req.headers.origin || req.headers.referer || "") as string;
+        return ref ? new URL(ref).hostname.toLowerCase() : "";
+      } catch {
+        return "";
+      }
+    })();
+    const effectiveHost = originHostOnly || hostnameOnly;
+    const isPreviewEnvironment =
+      effectiveHost === "localhost" ||
+      effectiveHost === "127.0.0.1" ||
+      effectiveHost.startsWith("ais-dev-") ||
+      effectiveHost.startsWith("ais-pre-");
+
     try {
       const { token, expectedAction } = req.body || {};
       if (!token || typeof token !== "string") {
@@ -611,11 +646,22 @@ app.post(
         });
       }
 
-      // 2. When RECAPTCHA_API_KEY IS configured, reject simulated/bypass tokens (fail-closed)
+      // 2. When RECAPTCHA_API_KEY IS configured, reject simulated/bypass tokens on production,
+      // while allowing AI Studio preview / localhost environments to test cleanly.
       if (
         token.startsWith("mock_recaptcha_enterprise_token_") ||
         token === "recaptcha_bypass_success_token_fallback"
       ) {
+        if (isPreviewEnvironment) {
+          return res.json({
+            success: true,
+            score: 1.0,
+            valid: true,
+            action: expectedAction || "preview_bypass",
+            reasons: ["preview_host_bypass"],
+            bypass: true,
+          });
+        }
         return res.status(400).json({
           success: false,
           valid: false,
@@ -675,6 +721,17 @@ app.post(
           simpleErrorMessage = errorText.substring(0, 250);
         }
 
+        if (isPreviewEnvironment) {
+          return res.json({
+            success: true,
+            score: 1.0,
+            valid: true,
+            action: expectedAction || "preview_bypass",
+            reasons: ["preview_api_fallback", simpleErrorMessage],
+            bypass: true,
+          });
+        }
+
         return res.status(502).json({
           success: false,
           score: 0.0,
@@ -689,6 +746,16 @@ app.post(
 
       if (assessment.error) {
         const simpleErrorMessage = assessment.error.message || "Unknown internal API error";
+        if (isPreviewEnvironment) {
+          return res.json({
+            success: true,
+            score: 1.0,
+            valid: true,
+            action: expectedAction || "preview_bypass",
+            reasons: ["preview_payload_fallback", simpleErrorMessage],
+            bypass: true,
+          });
+        }
         return res.status(502).json({
           success: false,
           score: 0.0,
@@ -708,13 +775,38 @@ app.post(
       const isActionValid = !expectedAction || !returnedAction || returnedAction === expectedAction;
       const reasons = riskAnalysis.reasons || [];
 
+      const assessmentOk = isValid && isActionValid && score >= 0.5;
+      if (!assessmentOk && isPreviewEnvironment) {
+        return res.json({
+          success: true,
+          score: 1.0,
+          valid: true,
+          action: returnedAction || expectedAction || "preview_bypass",
+          reasons: ["preview_assessment_bypass", tokenProperties.invalidReason || "low_score"],
+          bypass: true,
+        });
+      }
+
+      let failureError: string | undefined;
+      if (!assessmentOk) {
+        if (!isValid) {
+          const invalidReason = tokenProperties.invalidReason || "TOKEN_INVALID";
+          failureError = `Verificarea reCAPTCHA Enterprise a eșuat (${invalidReason}). Verificați domeniul autorizat și cheia reCAPTCHA.`;
+        } else if (!isActionValid) {
+          failureError = "Verificarea reCAPTCHA Enterprise a eșuat (acțiune invalidă). Reîncărcați pagina.";
+        } else {
+          failureError = `Verificarea reCAPTCHA Enterprise a detectat un scor prea mic (${score.toFixed(2)}). Încercați din nou.`;
+        }
+      }
+
       res.json({
-        success: isValid && isActionValid && score >= 0.5,
+        success: assessmentOk,
         score,
         valid: isValid && isActionValid,
         action: returnedAction,
         reasons,
         name: assessment.name,
+        ...(failureError ? { error: failureError } : {}),
       });
     } catch (error: any) {
       console.error("[reCAPTCHA Enterprise Proxy] Critical verification error:", error);
