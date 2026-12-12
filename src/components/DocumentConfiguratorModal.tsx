@@ -10,6 +10,7 @@ interface DocumentConfiguratorModalProps {
   setDocumentForm: React.Dispatch<React.SetStateAction<any>>;
   darkMode: boolean;
   handleSaveAndPrintDocument: () => Promise<void>;
+  doctorOptions?: string[];
   syncPatientUniversal?: (
     target: {
       patientName?: string;
@@ -44,6 +45,7 @@ const DocumentConfiguratorModal = React.memo(function DocumentConfiguratorModal(
   setDocumentForm,
   darkMode,
   handleSaveAndPrintDocument,
+  doctorOptions,
   syncPatientUniversal,
 }: DocumentConfiguratorModalProps) {
   const [isSubmitting, setIsSubmitting] = React.useState(false);
@@ -142,7 +144,11 @@ const DocumentConfiguratorModal = React.memo(function DocumentConfiguratorModal(
   }, [setDocumentForm]);
   const currentDoc = (documentForm?.doctorName || "").trim();
   const sortedDoctorOptions = React.useMemo(() => {
-    const defaultList = [...BASE_DOCTOR_OPTIONS];
+    const validDynamic = (doctorOptions || [])
+      .map((d) => String(d || "").trim())
+      .filter(Boolean);
+    const defaultList =
+      validDynamic.length > 0 ? Array.from(new Set(validDynamic)) : [...BASE_DOCTOR_OPTIONS];
     if (!currentDoc) return defaultList;
     const matchingDoc = defaultList.find(
       (d) =>
@@ -153,7 +159,7 @@ const DocumentConfiguratorModal = React.memo(function DocumentConfiguratorModal(
       return [matchingDoc, ...defaultList.filter((d) => d !== matchingDoc)];
     }
     return [currentDoc, ...defaultList];
-  }, [currentDoc]);
+  }, [currentDoc, doctorOptions]);
   return (
           <AnimatePresence>
             {activeDocumentModal && (

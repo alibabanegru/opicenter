@@ -8,6 +8,7 @@ import dotenv from "dotenv";
 dotenv.config();
 
 const app = express();
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "256kb" }));
 
 // Read Firebase project ID from local config if available
@@ -175,8 +176,7 @@ function isValidEmailAddress(email: unknown): email is string {
 const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
 function createRateLimiter(maxRequests: number, windowMs: number) {
   return (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const forwarded = (req.headers["x-forwarded-for"] as string | undefined)?.split(",")[0]?.trim();
-    const ip = forwarded || req.ip || req.socket.remoteAddress || "unknown";
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
     const key = `${req.path}:${ip}`;
     const now = Date.now();
     if (rateLimitBuckets.size > 500) {
@@ -216,15 +216,28 @@ function requireClinicOriginAndHeader(
     });
   }
 
-  const hostHeader = ((req.headers["x-forwarded-host"] || req.headers.host || "") as string)
-    .split(",")[0]
-    .trim();
+  const rawHost = String(req.headers.host || "").split(",")[0].trim();
+  const forwardedHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
+  const trustedForwardedHost =
+    forwardedHost &&
+    forwardedHost !== "localhost" &&
+    !forwardedHost.startsWith("localhost:") &&
+    !forwardedHost.startsWith("127.0.0.1")
+      ? forwardedHost
+      : "";
   const originHeader = (req.headers.origin || req.headers.referer || "") as string;
   if (originHeader) {
     try {
       const originHost = new URL(originHeader).host;
-      const appUrlHost = process.env.APP_URL ? new URL(process.env.APP_URL).host : "";
-      const allowedHosts = new Set([hostHeader, appUrlHost].filter(Boolean));
+      const appUrlHost =
+        process.env.APP_URL && process.env.APP_URL !== "MY_APP_URL"
+          ? new URL(process.env.APP_URL).host
+          : "";
+      const allowedHosts = new Set(
+        appUrlHost
+          ? [appUrlHost, rawHost].filter(Boolean)
+          : [rawHost, trustedForwardedHost].filter(Boolean),
+      );
       if (allowedHosts.size > 0 && !allowedHosts.has(originHost)) {
         return res.status(403).json({
           success: false,
@@ -274,6 +287,7 @@ const KNOWN_API_ENDPOINTS = [
   "/verify-recaptcha",
   "/send-sms",
   "/sms-status",
+  "/staff-login-guard",
 ];
 
 app.use((req, _res, next) => {
@@ -585,10 +599,18 @@ app.post(
       if (!isValidEmailAddress(patientEmail)) {
         return res.status(400).json({ error: "Invalid or missing patientEmail" });
       }
+      const requestedRecipient = patientEmail.toLowerCase().trim();
+      const isStaffCaller = callerEmail === "alibabamosu@gmail.com" && isEmailVerified;
+      if (!isStaffCaller && requestedRecipient !== callerEmail) {
+        return res.status(403).json({
+          success: false,
+          error: "Notificarea de programare poate fi trimisă exclusiv către adresa de email a contului autentificat.",
+        });
+      }
 
       const result = await sendBookingConfirmationEmail({
         patientName: typeof patientName === "string" && patientName.trim() ? patientName.slice(0, 200) : "Pacient",
-        patientEmail: patientEmail.trim(),
+        patientEmail: isStaffCaller ? patientEmail.trim() : callerEmail,
         patientPhone: typeof patientPhone === "string" ? patientPhone.slice(0, 40) : "",
         startTime: typeof startTime === "string" && startTime.trim() ? startTime : new Date().toISOString(),
         doctorName: typeof doctorName === "string" && doctorName.trim() ? doctorName.slice(0, 120) : "Medic Specialist",
@@ -608,20 +630,17 @@ app.post(
   createRateLimiter(60, 60_000),
   async (req, res) => {
     const apiKey = process.env.RECAPTCHA_API_KEY;
-    const hostHeader = ((req.headers["x-forwarded-host"] || req.headers.host || "") as string)
-      .split(",")[0]
-      .trim()
-      .toLowerCase();
-    const hostnameOnly = hostHeader.split(":")[0];
-    const originHostOnly = (() => {
+    const rawHostOnly = String(req.headers.host || "").split(",")[0].trim().split(":")[0].toLowerCase();
+    const appUrlHostname = (() => {
       try {
-        const ref = (req.headers.origin || req.headers.referer || "") as string;
-        return ref ? new URL(ref).hostname.toLowerCase() : "";
+        return process.env.APP_URL && process.env.APP_URL !== "MY_APP_URL"
+          ? new URL(process.env.APP_URL).hostname.toLowerCase()
+          : "";
       } catch {
         return "";
       }
     })();
-    const effectiveHost = originHostOnly || hostnameOnly;
+    const effectiveHost = appUrlHostname || rawHostOnly;
     const isPreviewEnvironment =
       effectiveHost === "localhost" ||
       effectiveHost === "127.0.0.1" ||
@@ -1002,6 +1021,90 @@ app.get(
         error: err.message || "Nu s-a putut verifica starea gateway-ului SMS.",
       });
     }
+  },
+);
+
+// ==========================================
+// Server-side Staff PIN Attempt & Lockout Guard
+// ==========================================
+const STAFF_PIN_MAX_ATTEMPTS = 5;
+const STAFF_PIN_LOCK_DURATION_MS = 2 * 60 * 1000;
+const staffPinAttemptBuckets = new Map<
+  string,
+  { failedAttempts: number; blockedUntil: number; updatedAt: number }
+>();
+
+app.post(
+  "/api/staff-login-guard",
+  requireClinicOriginAndHeader,
+  requireFirebaseAuth,
+  requireClinicStaffEmail,
+  createRateLimiter(40, 60_000),
+  (req, res) => {
+    const firebaseUser = (req as any).firebaseUser;
+    const uid = String(firebaseUser?.uid || "unknown");
+    const ip = String(req.ip || req.socket.remoteAddress || "unknown");
+    const bucketKey = `${uid}|${ip}`;
+    const now = Date.now();
+
+    if (staffPinAttemptBuckets.size > 500) {
+      for (const [k, v] of staffPinAttemptBuckets.entries()) {
+        if (now - v.updatedAt > 15 * 60 * 1000 && v.blockedUntil <= now) {
+          staffPinAttemptBuckets.delete(k);
+        }
+      }
+    }
+
+    const action = typeof req.body?.action === "string" ? req.body.action : "check";
+    const existing = staffPinAttemptBuckets.get(bucketKey) || {
+      failedAttempts: 0,
+      blockedUntil: 0,
+      updatedAt: now,
+    };
+
+    // Reset expired lockout automatically
+    if (existing.blockedUntil > 0 && existing.blockedUntil <= now) {
+      existing.failedAttempts = 0;
+      existing.blockedUntil = 0;
+    }
+
+    if (action === "success") {
+      staffPinAttemptBuckets.delete(bucketKey);
+      return res.json({
+        success: true,
+        blocked: false,
+        failedAttempts: 0,
+        blockedUntil: 0,
+      });
+    }
+
+    if (action === "fail") {
+      const nextFailed =
+        existing.blockedUntil > now ? existing.failedAttempts : existing.failedAttempts + 1;
+      const nextBlockedUntil =
+        nextFailed >= STAFF_PIN_MAX_ATTEMPTS ? now + STAFF_PIN_LOCK_DURATION_MS : 0;
+      const updated = {
+        failedAttempts: nextFailed,
+        blockedUntil: nextBlockedUntil,
+        updatedAt: now,
+      };
+      staffPinAttemptBuckets.set(bucketKey, updated);
+      return res.json({
+        success: true,
+        blocked: nextBlockedUntil > now,
+        failedAttempts: nextFailed,
+        blockedUntil: nextBlockedUntil,
+      });
+    }
+
+    existing.updatedAt = now;
+    staffPinAttemptBuckets.set(bucketKey, existing);
+    return res.json({
+      success: true,
+      blocked: existing.blockedUntil > now,
+      failedAttempts: existing.failedAttempts,
+      blockedUntil: existing.blockedUntil,
+    });
   },
 );
 

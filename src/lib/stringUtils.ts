@@ -143,7 +143,11 @@ export const formatPhoneNumber = (value: string | undefined | null): string => {
  */
 export const escapeCsvField = (str: any): string => {
   if (str === undefined || str === null) return '""';
-  const s = String(str).replace(/"/g, '""');
+  let raw = String(str);
+  if (/^[=+\-@\t\r]/.test(raw) && !/^[+-]\d+(?:[.,]\d+)?$/.test(raw.trim())) {
+    raw = `'${raw}`;
+  }
+  const s = raw.replace(/"/g, '""');
   return `"${s}"`;
 };
 

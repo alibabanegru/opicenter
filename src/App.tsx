@@ -91,6 +91,7 @@ import {
   Table,
   Volume2,
   VolumeX,
+  GitMerge,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import jsPDF from "jspdf";
@@ -175,6 +176,8 @@ const PatientSummaryModal = React.lazy(() => import("./components/PatientSummary
 const GDPRModal = React.lazy(() => import("./components/GDPRModal").then(m => ({ default: m.GDPRModal })));
 const WeatherModal = React.lazy(() => import("./components/WeatherModal").then(m => ({ default: m.WeatherModal })));
 const OrdersModal = React.lazy(() => import("./components/OrdersModal").then(m => ({ default: m.OrdersModal })));
+const MergePatientsModal = React.lazy(() => import("./components/MergePatientsModal"));
+const UnfinishedConsultsModal = React.lazy(() => import("./components/UnfinishedConsultsModal"));
 
 import { generateGlassesOrderPdf, generateWorkshopTicketPdf } from "./services/glassesOrderPdfService";
 import {
@@ -1403,15 +1406,18 @@ export default function App() {
   const isDoctorProfileRole = (role?: string | null) =>
     !!role && (role.startsWith("doctor") || DOCTOR_ROLES.includes(role as Role));
 
+  const isPrivilegedSessionOnlyRole = (role?: string | null) =>
+    isDoctorProfileRole(role) || role === "admin";
+
   const persistProfileToBrowserStorage = (profileObj: UserProfile) => {
     const serialized = JSON.stringify(profileObj);
     try {
       sessionStorage.setItem("clinic_user", serialized);
     } catch {}
     try {
-      if (isDoctorProfileRole(profileObj.role)) {
+      if (isPrivilegedSessionOnlyRole(profileObj.role) || profileObj.role === "patient") {
         localStorage.removeItem("clinic_user");
-        localStorage.setItem("clinic_login_type", "staff");
+        localStorage.setItem("clinic_login_type", profileObj.role === "patient" ? "patient" : "staff");
       } else {
         localStorage.setItem("clinic_user", serialized);
       }
@@ -1427,9 +1433,9 @@ export default function App() {
       const localSaved = localStorage.getItem("clinic_user");
       if (localSaved) {
         const parsed = JSON.parse(localSaved);
-        if (parsed && isDoctorProfileRole(parsed.role)) {
+        if (parsed && (isPrivilegedSessionOnlyRole(parsed.role) || parsed.role === "patient")) {
           localStorage.removeItem("clinic_user");
-          localStorage.setItem("clinic_login_type", "staff");
+          localStorage.setItem("clinic_login_type", parsed.role === "patient" ? "patient" : "staff");
           return null;
         }
         return parsed;
@@ -1860,13 +1866,17 @@ export default function App() {
       sessionStorage.removeItem("clinic_user");
       sessionStorage.removeItem("clinic_cached_users");
       sessionStorage.removeItem("clinic_dismissed_alert_ids");
+      sessionStorage.removeItem("deletedOrdersBackup");
+      sessionStorage.removeItem("deletedPatientsBackup");
+      sessionStorage.removeItem("deletedAppointmentsBackup");
+      sessionStorage.removeItem("deleted_appointments_history_v1");
       localStorage.removeItem("clinic_user");
       localStorage.removeItem("clinic_cached_users_v1");
       localStorage.removeItem("deletedOrdersBackup");
       localStorage.removeItem("deletedPatientsBackup");
       localStorage.removeItem("deletedAppointmentsBackup");
       localStorage.removeItem("deleted_appointments_history_v1");
-      const keysToDelete: string[] = [];
+      const localDraftKeys: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
         if (
@@ -1874,10 +1884,22 @@ export default function App() {
           (k.startsWith("opticenter_draft_mr_") ||
             k.startsWith("opticenter_draft_backup_"))
         ) {
-          keysToDelete.push(k);
+          localDraftKeys.push(k);
         }
       }
-      keysToDelete.forEach((k) => localStorage.removeItem(k));
+      localDraftKeys.forEach((k) => localStorage.removeItem(k));
+      const sessionDraftKeys: string[] = [];
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const k = sessionStorage.key(i);
+        if (
+          k &&
+          (k.startsWith("opticenter_draft_mr_") ||
+            k.startsWith("opticenter_draft_backup_"))
+        ) {
+          sessionDraftKeys.push(k);
+        }
+      }
+      sessionDraftKeys.forEach((k) => sessionStorage.removeItem(k));
     } catch {}
   }, []);
 
@@ -1913,7 +1935,10 @@ export default function App() {
         const loginType =
           localStorage.getItem("clinic_login_type") || "patient";
         if (!initialProfile && loginType === "patient") {
-          const email = user.email || "pacient@opticenter.ro";
+          const email = (user.email || "").trim();
+          if (!email) {
+            return;
+          }
           const newProfile: UserProfile = {
             uid: "patient_" + email,
             displayName: user.displayName || email,
@@ -1923,11 +1948,13 @@ export default function App() {
           };
           try {
             localStorage.setItem("clinic_last_interaction_ts", Date.now().toString());
+            localStorage.removeItem("clinic_user");
           } catch {}
           setIsAutoClosedForInactivity(false);
           setProfile(newProfile);
-          sessionStorage.setItem("clinic_user", JSON.stringify(newProfile));
-          localStorage.setItem("clinic_user", JSON.stringify(newProfile));
+          try {
+            sessionStorage.setItem("clinic_user", JSON.stringify(newProfile));
+          } catch {}
 
           try {
             addDoc(collection(db, "connection_logs"), {
@@ -3104,29 +3131,28 @@ export default function App() {
       }
 
       const hasLetters = trimmed.length >= 3 && /[a-zA-ZăâîșțĂÂÎȘȚ]/.test(trimmed);
-      const primaryPrefixes = hasLetters
+      const normPrefix = hasLetters ? normalizePatientName(trimmed) : "";
+      const legacyPrefixes = hasLetters
         ? Array.from(
             new Set(
-              [capitalizeWords(trimmed), trimmed.toUpperCase()].filter(
+              [capitalizeWords(trimmed), trimmed.toUpperCase(), trimmed].filter(
                 (s) => s.length >= 3
               )
             )
-          ).slice(0, 2)
+          )
         : [];
-      const rawPrefixFallback =
-        hasLetters && !primaryPrefixes.includes(trimmed) ? trimmed : null;
 
       const tasks: Promise<void>[] = [];
 
       if (mode === "all") {
-        primaryPrefixes.forEach((prefix) => {
-          const endPrefix = `${prefix}\uf8ff`;
+        if (normPrefix.length >= 3) {
+          const normEnd = `${normPrefix}\uf8ff`;
           tasks.push(
             getDocs(
               query(
                 collection(db, "appointments"),
-                where("patientName", ">=", prefix),
-                where("patientName", "<=", endPrefix),
+                where("patientNameNormalized", ">=", normPrefix),
+                where("patientNameNormalized", "<=", normEnd),
                 limit(15)
               )
             )
@@ -3139,8 +3165,8 @@ export default function App() {
             getDocs(
               query(
                 collection(db, "medicalRecords"),
-                where("patientName", ">=", prefix),
-                where("patientName", "<=", endPrefix),
+                where("patientNameNormalized", ">=", normPrefix),
+                where("patientNameNormalized", "<=", normEnd),
                 limit(15)
               )
             )
@@ -3149,7 +3175,7 @@ export default function App() {
               })
               .catch(() => {})
           );
-        });
+        }
 
         if (cleanDigits.length >= 4) {
           const phoneEnd = `${cleanDigits}\uf8ff`;
@@ -3198,86 +3224,149 @@ export default function App() {
               .catch(() => {})
           );
         }
-      } else {
-        primaryPrefixes.forEach((prefix) => {
-          const endPrefix = `${prefix}\uf8ff`;
-          tasks.push(
-            getDocs(
-              query(
-                collection(db, "medicalDocuments"),
-                where("patientName", ">=", prefix),
-                where("patientName", "<=", endPrefix),
-                limit(20)
-              )
+      } else if (normPrefix.length >= 3) {
+        const normEnd = `${normPrefix}\uf8ff`;
+        tasks.push(
+          getDocs(
+            query(
+              collection(db, "medicalDocuments"),
+              where("patientNameNormalized", ">=", normPrefix),
+              where("patientNameNormalized", "<=", normEnd),
+              limit(20)
             )
-              .then((snap) => {
-                snap.forEach((d) => {
-                  const data = d.data() as any;
-                  if (!data.isDeleted) {
-                    docsMap.set(d.id, { id: d.id, ...data });
-                  }
-                });
-              })
-              .catch(() => {})
-          );
-        });
+          )
+            .then((snap) => {
+              snap.forEach((d) => {
+                const data = d.data() as any;
+                if (!data.isDeleted) {
+                  docsMap.set(d.id, { id: d.id, ...data });
+                }
+              });
+            })
+            .catch(() => {})
+        );
       }
 
       await Promise.all(tasks);
 
-      // Fallback only if primary Title Case / UPPERCASE queries returned nothing
-      if (rawPrefixFallback && appsMap.size === 0 && medsMap.size === 0 && docsMap.size === 0) {
-        const endPrefix = `${rawPrefixFallback}\uf8ff`;
+      // Legacy fallback ONLY when normalized index returned fewer than 5 records (for older records without patientNameNormalized)
+      const needsLegacyFallback =
+        legacyPrefixes.length > 0 &&
+        (mode === "all" ? appsMap.size + medsMap.size < 5 : docsMap.size < 5);
+
+      if (needsLegacyFallback) {
         const fallbackTasks: Promise<void>[] = [];
+        const primaryLegacy = legacyPrefixes.slice(0, 2);
         if (mode === "all") {
-          fallbackTasks.push(
-            getDocs(
-              query(
-                collection(db, "appointments"),
-                where("patientName", ">=", rawPrefixFallback),
-                where("patientName", "<=", endPrefix),
-                limit(15)
+          primaryLegacy.forEach((prefix) => {
+            const endPrefix = `${prefix}\uf8ff`;
+            fallbackTasks.push(
+              getDocs(
+                query(
+                  collection(db, "appointments"),
+                  where("patientName", ">=", prefix),
+                  where("patientName", "<=", endPrefix),
+                  limit(15)
+                )
               )
-            )
-              .then((snap) => {
-                snap.forEach((d) => appsMap.set(d.id, { id: d.id, ...d.data() } as Appointment));
-              })
-              .catch(() => {}),
-            getDocs(
-              query(
-                collection(db, "medicalRecords"),
-                where("patientName", ">=", rawPrefixFallback),
-                where("patientName", "<=", endPrefix),
-                limit(15)
+                .then((snap) => {
+                  snap.forEach((d) => appsMap.set(d.id, { id: d.id, ...d.data() } as Appointment));
+                })
+                .catch(() => {}),
+              getDocs(
+                query(
+                  collection(db, "medicalRecords"),
+                  where("patientName", ">=", prefix),
+                  where("patientName", "<=", endPrefix),
+                  limit(15)
+                )
               )
-            )
-              .then((snap) => {
-                snap.forEach((d) => medsMap.set(d.id, { id: d.id, ...d.data() } as MedicalRecord));
-              })
-              .catch(() => {})
-          );
+                .then((snap) => {
+                  snap.forEach((d) => medsMap.set(d.id, { id: d.id, ...d.data() } as MedicalRecord));
+                })
+                .catch(() => {})
+            );
+          });
         } else {
-          fallbackTasks.push(
-            getDocs(
-              query(
-                collection(db, "medicalDocuments"),
-                where("patientName", ">=", rawPrefixFallback),
-                where("patientName", "<=", endPrefix),
-                limit(20)
+          primaryLegacy.forEach((prefix) => {
+            const endPrefix = `${prefix}\uf8ff`;
+            fallbackTasks.push(
+              getDocs(
+                query(
+                  collection(db, "medicalDocuments"),
+                  where("patientName", ">=", prefix),
+                  where("patientName", "<=", endPrefix),
+                  limit(20)
+                )
               )
-            )
-              .then((snap) => {
-                snap.forEach((d) => {
-                  const data = d.data() as any;
-                  if (!data.isDeleted) {
-                    docsMap.set(d.id, { id: d.id, ...data });
-                  }
-                });
-              })
-              .catch(() => {})
-          );
+                .then((snap) => {
+                  snap.forEach((d) => {
+                    const data = d.data() as any;
+                    if (!data.isDeleted) {
+                      docsMap.set(d.id, { id: d.id, ...data });
+                    }
+                  });
+                })
+                .catch(() => {})
+            );
+          });
         }
         await Promise.all(fallbackTasks);
+
+        const rawFallback = legacyPrefixes[2];
+        if (rawFallback && appsMap.size === 0 && medsMap.size === 0 && docsMap.size === 0) {
+          const endPrefix = `${rawFallback}\uf8ff`;
+          const rawTasks: Promise<void>[] = [];
+          if (mode === "all") {
+            rawTasks.push(
+              getDocs(
+                query(
+                  collection(db, "appointments"),
+                  where("patientName", ">=", rawFallback),
+                  where("patientName", "<=", endPrefix),
+                  limit(15)
+                )
+              )
+                .then((snap) => {
+                  snap.forEach((d) => appsMap.set(d.id, { id: d.id, ...d.data() } as Appointment));
+                })
+                .catch(() => {}),
+              getDocs(
+                query(
+                  collection(db, "medicalRecords"),
+                  where("patientName", ">=", rawFallback),
+                  where("patientName", "<=", endPrefix),
+                  limit(15)
+                )
+              )
+                .then((snap) => {
+                  snap.forEach((d) => medsMap.set(d.id, { id: d.id, ...d.data() } as MedicalRecord));
+                })
+                .catch(() => {})
+            );
+          } else {
+            rawTasks.push(
+              getDocs(
+                query(
+                  collection(db, "medicalDocuments"),
+                  where("patientName", ">=", rawFallback),
+                  where("patientName", "<=", endPrefix),
+                  limit(20)
+                )
+              )
+                .then((snap) => {
+                  snap.forEach((d) => {
+                    const data = d.data() as any;
+                    if (!data.isDeleted) {
+                      docsMap.set(d.id, { id: d.id, ...data });
+                    }
+                  });
+                })
+                .catch(() => {})
+            );
+          }
+          await Promise.all(rawTasks);
+        }
       }
 
       const apps = Array.from(appsMap.values());
@@ -4264,8 +4353,8 @@ export default function App() {
             savedAt: new Date().toISOString(),
             record: currentMedicalRecord,
           };
-          localStorage.setItem(`opticenter_draft_mr_${targetId || "new"}`, JSON.stringify(payload));
-          localStorage.setItem(`opticenter_draft_backup_${targetId || "new"}`, JSON.stringify(payload));
+          sessionStorage.setItem(`opticenter_draft_mr_${targetId || "new"}`, JSON.stringify(payload));
+          sessionStorage.setItem(`opticenter_draft_backup_${targetId || "new"}`, JSON.stringify(payload));
         } catch (e) {}
       }
     };
@@ -4273,7 +4362,7 @@ export default function App() {
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, [isMedicalRecordModalOpen, currentMedicalRecord]);
 
-  // Debounced local draft auto-save while editing a medical record
+  // Debounced local draft auto-save while editing a medical record (session-scoped for clinical privacy)
   useEffect(() => {
     if (!isMedicalRecordModalOpen || !currentMedicalRecord) return;
     try {
@@ -4299,11 +4388,11 @@ export default function App() {
           savedAt: new Date().toISOString(),
           record: currentMedicalRecord,
         };
-        localStorage.setItem(
+        sessionStorage.setItem(
           `opticenter_draft_mr_${targetId || "new"}`,
           JSON.stringify(payload),
         );
-        localStorage.setItem(
+        sessionStorage.setItem(
           `opticenter_draft_backup_${targetId || "new"}`,
           JSON.stringify(payload),
         );
@@ -4356,25 +4445,11 @@ export default function App() {
       `opticenter_draft_backup_${cleanName}_`,
     ];
 
-    if (cleanName.includes("cirstea")) {
-      const altName = cleanName.replace(/cirstea/g, "cristea");
-      candidateKeys.push(`opticenter_draft_mr_${altName}_${cleanPhone}`.replace(/\s+/g, "_"));
-      candidateKeys.push(`opticenter_draft_backup_${altName}_${cleanPhone}`.replace(/\s+/g, "_"));
-      candidateKeys.push(`opticenter_draft_mr_${altName}_`);
-      candidateKeys.push(`opticenter_draft_backup_${altName}_`);
-    } else if (cleanName.includes("cristea")) {
-      const altName = cleanName.replace(/cristea/g, "cirstea");
-      candidateKeys.push(`opticenter_draft_mr_${altName}_${cleanPhone}`.replace(/\s+/g, "_"));
-      candidateKeys.push(`opticenter_draft_backup_${altName}_${cleanPhone}`.replace(/\s+/g, "_"));
-      candidateKeys.push(`opticenter_draft_mr_${altName}_`);
-      candidateKeys.push(`opticenter_draft_backup_${altName}_`);
-    }
-
     try {
       let matchedParsed: any = null;
 
       for (const k of candidateKeys) {
-        const raw = localStorage.getItem(k);
+        const raw = sessionStorage.getItem(k);
         if (raw) {
           try {
             const p = JSON.parse(raw);
@@ -4386,24 +4461,18 @@ export default function App() {
         }
       }
 
-      // If still not found by direct keys, scan all draft keys in localStorage for fuzzy name match
+      // If still not found by direct keys, scan all draft keys in sessionStorage for fuzzy name match
       if (!matchedParsed && cleanName.length >= 3) {
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
+        for (let i = 0; i < sessionStorage.length; i++) {
+          const k = sessionStorage.key(i);
           if (k && (k.startsWith("opticenter_draft_mr_") || k.startsWith("opticenter_draft_backup_"))) {
-            const raw = localStorage.getItem(k);
+            const raw = sessionStorage.getItem(k);
             if (raw) {
               try {
                 const p = JSON.parse(raw);
                 if (p && p.record) {
                   const draftPatientName = (p.patientName || p.record?.patientName || "").toLowerCase();
-                  if (
-                    arePatientNamesMatching(draftPatientName, cleanName) ||
-                    (draftPatientName.includes("cirstea") && cleanName.includes("cristea")) ||
-                    (draftPatientName.includes("cristea") && cleanName.includes("cirstea")) ||
-                    (draftPatientName.includes("pestritu") && cleanName.includes("pestritu")) ||
-                    (draftPatientName.includes("ivan") && cleanName.includes("ivan") && cleanName.includes("bebe"))
-                  ) {
+                  if (arePatientNamesMatching(draftPatientName, cleanName)) {
                     matchedParsed = p;
                     break;
                   }
@@ -4487,10 +4556,11 @@ export default function App() {
     if (currentMedicalRecord) {
       try {
         const targetId = currentMedicalRecord.id || `${currentMedicalRecord.patientName}_${currentMedicalRecord.patientPhone}`.replace(/\s+/g, "_").toLowerCase();
-        const existingDraft = localStorage.getItem(`opticenter_draft_mr_${targetId || "new"}`);
+        const existingDraft = sessionStorage.getItem(`opticenter_draft_mr_${targetId || "new"}`);
         if (existingDraft) {
-          localStorage.setItem(`opticenter_draft_backup_${targetId || "new"}`, existingDraft);
+          sessionStorage.setItem(`opticenter_draft_backup_${targetId || "new"}`, existingDraft);
         }
+        sessionStorage.removeItem(`opticenter_draft_mr_${targetId || "new"}`);
         localStorage.removeItem(`opticenter_draft_mr_${targetId || "new"}`);
       } catch (e) {}
     }
@@ -4532,6 +4602,8 @@ export default function App() {
     }
     openMedicalRecordRequestIdRef.current += 1;
     setIsMedicalRecordModalOpen(false);
+    setIsMyopiaChartOpen(false);
+    setMyopiaModalTab("axial");
     setCurrentMedicalRecord(null);
     setActiveAppointment(null);
     setActivePrescriptionIndex(null);
@@ -4731,7 +4803,8 @@ export default function App() {
   const [deletedAppointments, setDeletedAppointments] = useState<Appointment[]>(
     () => {
       try {
-        const saved = localStorage.getItem("deleted_appointments_history_v1");
+        localStorage.removeItem("deleted_appointments_history_v1");
+        const saved = sessionStorage.getItem("deleted_appointments_history_v1");
         const parsed = saved ? JSON.parse(saved) : [];
         return Array.isArray(parsed) ? parsed.slice(-20) : [];
       } catch {
@@ -4742,12 +4815,17 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(
-        "deleted_appointments_history_v1",
-        JSON.stringify(deletedAppointments),
-      );
+      localStorage.removeItem("deleted_appointments_history_v1");
+      if (deletedAppointments.length > 0) {
+        sessionStorage.setItem(
+          "deleted_appointments_history_v1",
+          JSON.stringify(deletedAppointments),
+        );
+      } else {
+        sessionStorage.removeItem("deleted_appointments_history_v1");
+      }
     } catch (e) {
-      console.error("Local storage sync error for deleted appointments:", e);
+      console.error("Session storage sync error for deleted appointments:", e);
     }
   }, [deletedAppointments]);
   const [isRescheduleInfoModalOpen, setIsRescheduleInfoModalOpen] =
@@ -4767,8 +4845,7 @@ export default function App() {
   const [isPatientSummaryModalOpen, setIsPatientSummaryModalOpen] = useState(false);
 
   useEffect(() => {
-    if (!currentMedicalRecord) return;
-    if (!isMedicalRecordModalOpen && !isPatientSummaryModalOpen) return;
+    if (!currentMedicalRecord || !isPatientSummaryModalOpen) return;
     fetchPatientMedicalDocuments({
       patientId: currentMedicalRecord.id,
       patientName: currentMedicalRecord.patientName,
@@ -4776,7 +4853,6 @@ export default function App() {
       patientCnp: currentMedicalRecord.patientCnp,
     });
   }, [
-    isMedicalRecordModalOpen,
     isPatientSummaryModalOpen,
     currentMedicalRecord?.id,
     currentMedicalRecord?.patientName,
@@ -5341,25 +5417,6 @@ export default function App() {
   const [newUserPass, setNewUserPass] = useState("");
   const [showUserPass, setShowUserPass] = useState(false);
 
-  const isLegacyPhantomReceptionUser = (u: any): boolean => {
-    if (!u) return false;
-    const uid = String(u.id || "").trim().toLowerCase();
-    const normalizedName = String(u.name || "")
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .trim()
-      .toLowerCase();
-    const role = String(u.role || "").trim().toLowerCase();
-    if (role === "admin" || role.startsWith("doctor") || role === "tv") return false;
-    return (
-      uid === "receptie" ||
-      normalizedName === "personal receptie" ||
-      normalizedName === "receptie"
-    );
-  };
-
-  const cleanedLegacyReceptionIdsRef = useRef<Set<string>>(new Set());
-
   const deduplicateUsers = (rawUsers: any[]) => {
     const canonicalOrder: Record<string, number> = {
       admin: 1,
@@ -5369,7 +5426,7 @@ export default function App() {
       tv: 6,
     };
 
-    const sorted = [...rawUsers].filter((u) => !isLegacyPhantomReceptionUser(u)).sort((a, b) => {
+    const sorted = [...rawUsers].sort((a, b) => {
       const rankA = canonicalOrder[a.id] ?? 100;
       const rankB = canonicalOrder[b.id] ?? 100;
       if (rankA !== rankB) return rankA - rankB;
@@ -5378,8 +5435,8 @@ export default function App() {
       const orderB = b.order ?? 999;
       if (orderA !== orderB) return orderA - orderB;
 
-      const hasCredA = Boolean(a.passHash || (typeof a.pass === "string" && a.pass.trim() !== "")) ? 0 : 1;
-      const hasCredB = Boolean(b.passHash || (typeof b.pass === "string" && b.pass.trim() !== "")) ? 0 : 1;
+      const hasCredA = Boolean(a.hasPassword || a.passHash || (typeof a.pass === "string" && a.pass.trim() !== "")) ? 0 : 1;
+      const hasCredB = Boolean(b.hasPassword || b.passHash || (typeof b.pass === "string" && b.pass.trim() !== "")) ? 0 : 1;
       if (hasCredA !== hasCredB) return hasCredA - hasCredB;
 
       return (a.id || "").localeCompare(b.id || "");
@@ -5426,7 +5483,7 @@ export default function App() {
   const [usersLoadedFromDb, setUsersLoadedFromDb] = useState<boolean>(false);
 
   const [availableUsers, setAvailableUsers] = useState<
-    { id: string; name: string; role: Role; pass?: string; passHash?: string; avatar?: string; email?: string; googleEmail?: string; phone?: string; patientPhone?: string; order?: number; }[]
+    { id: string; name: string; role: Role; hasPassword?: boolean; avatar?: string; email?: string; googleEmail?: string; phone?: string; patientPhone?: string; order?: number; }[]
   >(() => {
     try {
       const cached =
@@ -5435,9 +5492,10 @@ export default function App() {
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const sanitized = parsed
-            .filter((u: any) => !isLegacyPhantomReceptionUser(u))
-            .map(({ pass: _plainPass, passHash: _passHash, ...rest }: any) => rest);
+          const sanitized = parsed.map(({ pass: _plainPass, passHash: _passHash, ...rest }: any) => ({
+            ...rest,
+            hasPassword: Boolean(rest.hasPassword || _passHash || (typeof _plainPass === "string" && _plainPass.trim() !== "")),
+          }));
           if (sanitized.length > 0) {
             return deduplicateUsers(sanitized);
           }
@@ -5449,6 +5507,7 @@ export default function App() {
         id: "admin",
         name: USERS_DATA.admin?.name || "Administrator Sistem",
         role: "admin" as Role,
+        hasPassword: true,
       },
     ];
   });
@@ -5456,23 +5515,24 @@ export default function App() {
   const updateUsersStateAndCache = useCallback(
     (
       updater:
-        | typeof availableUsers
-        | ((prev: typeof availableUsers) => typeof availableUsers),
+        | any[]
+        | ((prev: typeof availableUsers) => any[]),
     ) => {
       setAvailableUsers((prev) => {
         const next = typeof updater === "function" ? updater(prev) : updater;
         const cleanNext = deduplicateUsers(next).map((u) => {
-          if (u.passHash && u.pass !== undefined) {
-            const { pass: _plainPass, ...rest } = u;
-            return rest;
-          }
-          return u;
+          const hasPassword = Boolean(
+            u.hasPassword ||
+              u.passHash ||
+              (typeof u.pass === "string" && u.pass.trim() !== ""),
+          );
+          const { pass: _plainPass, passHash: _passHash, ...rest } = u;
+          return { ...rest, hasPassword };
         });
         try {
-          const cacheSafe = cleanNext.map(({ pass: _plainPass, passHash: _passHash, ...rest }) => rest);
-          let serialized = JSON.stringify(cacheSafe);
+          let serialized = JSON.stringify(cleanNext);
           if (serialized.length > 1500000) {
-            const compactCacheSafe = cacheSafe.map(({ avatar: _avatar, ...rest }) => rest);
+            const compactCacheSafe = cleanNext.map(({ avatar: _avatar, ...rest }) => rest);
             serialized = JSON.stringify(compactCacheSafe);
           }
           sessionStorage.setItem("clinic_cached_users", serialized);
@@ -5502,6 +5562,7 @@ export default function App() {
               id: "admin",
               name: USERS_DATA.admin?.name || "Administrator Sistem",
               role: "admin" as Role,
+              hasPassword: true,
             },
           ]);
         }
@@ -5784,7 +5845,8 @@ export default function App() {
     }[];
   } | null>(() => {
     try {
-      const saved = localStorage.getItem("deletedOrdersBackup");
+      localStorage.removeItem("deletedOrdersBackup");
+      const saved = sessionStorage.getItem("deletedOrdersBackup");
       return saved ? JSON.parse(saved) : null;
     } catch {
       return null;
@@ -5794,7 +5856,8 @@ export default function App() {
     { id: string; data: any }[]
   >(() => {
     try {
-      const saved = localStorage.getItem("deletedPatientsBackup");
+      localStorage.removeItem("deletedPatientsBackup");
+      const saved = sessionStorage.getItem("deletedPatientsBackup");
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -5804,7 +5867,8 @@ export default function App() {
     { id: string; data: any }[]
   >(() => {
     try {
-      const saved = localStorage.getItem("deletedAppointmentsBackup");
+      localStorage.removeItem("deletedAppointmentsBackup");
+      const saved = sessionStorage.getItem("deletedAppointmentsBackup");
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -5813,47 +5877,50 @@ export default function App() {
 
   useEffect(() => {
     try {
+      localStorage.removeItem("deletedOrdersBackup");
       if (deletedOrdersBackup) {
-        localStorage.setItem(
+        sessionStorage.setItem(
           "deletedOrdersBackup",
           JSON.stringify(deletedOrdersBackup),
         );
       } else {
-        localStorage.removeItem("deletedOrdersBackup");
+        sessionStorage.removeItem("deletedOrdersBackup");
       }
     } catch (e) {
-      console.error("Error setting deletedOrdersBackup to localStorage", e);
+      console.error("Error setting deletedOrdersBackup to sessionStorage", e);
     }
   }, [deletedOrdersBackup]);
 
   useEffect(() => {
     try {
+      localStorage.removeItem("deletedPatientsBackup");
       if (deletedPatientsBackup && deletedPatientsBackup.length > 0) {
-        localStorage.setItem(
+        sessionStorage.setItem(
           "deletedPatientsBackup",
           JSON.stringify(deletedPatientsBackup),
         );
       } else {
-        localStorage.removeItem("deletedPatientsBackup");
+        sessionStorage.removeItem("deletedPatientsBackup");
       }
     } catch (e) {
-      console.error("Error setting deletedPatientsBackup to localStorage", e);
+      console.error("Error setting deletedPatientsBackup to sessionStorage", e);
     }
   }, [deletedPatientsBackup]);
 
   useEffect(() => {
     try {
+      localStorage.removeItem("deletedAppointmentsBackup");
       if (deletedAppointmentsBackup && deletedAppointmentsBackup.length > 0) {
-        localStorage.setItem(
+        sessionStorage.setItem(
           "deletedAppointmentsBackup",
           JSON.stringify(deletedAppointmentsBackup),
         );
       } else {
-        localStorage.removeItem("deletedAppointmentsBackup");
+        sessionStorage.removeItem("deletedAppointmentsBackup");
       }
     } catch (e) {
       console.error(
-        "Error setting deletedAppointmentsBackup to localStorage",
+        "Error setting deletedAppointmentsBackup to sessionStorage",
         e,
       );
     }
@@ -6170,7 +6237,10 @@ export default function App() {
   const syncClinicSettingsFromFirebase = useCallback(async (force = false) => {
     try {
       const isStaffUser = isAuthorizedClinicStaffEmail(auth.currentUser?.email);
-      const lastSync = Number(localStorage.getItem("clinic_settings_last_sync") || 0);
+      const settingsSyncKey = isStaffUser
+        ? "clinic_settings_last_sync"
+        : "clinic_settings_last_sync_public";
+      const lastSync = Number(localStorage.getItem(settingsSyncKey) || 0);
       const now = Date.now();
       // Verificare cache: dacă datele au fost descărcate în ultimele 30 minute și nu s-a forțat reîmprospătarea, folosim memoria locală
       if (!force && now - lastSync < 30 * 60 * 1000) {
@@ -6296,9 +6366,9 @@ export default function App() {
         }
       });
 
-      if (isStaffUser) {
-        localStorage.setItem("clinic_settings_last_sync", String(Date.now()));
-      }
+      try {
+        localStorage.setItem(settingsSyncKey, String(Date.now()));
+      } catch {}
     } catch (err) {
       console.warn("Could not sync clinic settings from Firebase:", err);
     }
@@ -7221,7 +7291,16 @@ export default function App() {
         order: availableUsers.length,
       };
       await setDoc(doc(db, "users", userId), newUserObj);
-      updateUsersStateAndCache((prev) => [...prev, { id: userId, ...newUserObj }]);
+      updateUsersStateAndCache((prev) => [
+        ...prev,
+        {
+          id: userId,
+          name: newUserObj.name,
+          role: newUserObj.role,
+          order: newUserObj.order,
+          hasPassword: true,
+        },
+      ]);
       setNewUserName("");
       setNewUserPass("");
       setSuccessMessage("Utilizator adăugat cu succes.");
@@ -9272,120 +9351,73 @@ export default function App() {
   }, [isBookingModalOpen, isNewPatientFromSearchModalOpen]);
 
 
-  useEffect(() => {
-    const seedAndCleanupUsers = async () => {
-      const activeEmail = googleUser?.email || auth.currentUser?.email;
-      if ((!googleUser && !auth.currentUser) || !isAuthorizedClinicStaffEmail(activeEmail)) return;
-      try {
-        let alreadyHashedPasswordsLocal = false;
-        try {
-          alreadyHashedPasswordsLocal =
-            localStorage.getItem("clinic_password_hashing_migrated_v1") === "1";
-        } catch {}
-
-        if (alreadyHashedPasswordsLocal) return;
-
-        const clinicDocSnap = await getDoc(doc(db, "clinic_config", "main")).catch(() => null);
-        const clinicData = clinicDocSnap?.data();
-
-        // Migrare unică (o singură dată) a parolelor plaintext existente în Firestore către hash SHA-256 cu salt
-        let hashedAny = false;
-        if (clinicData?.passwordHashingMigratedV1) {
-          try {
-            localStorage.setItem("clinic_password_hashing_migrated_v1", "1");
-          } catch {}
-        } else {
-          const usersSnap = await getDocs(collection(db, "users")).catch(() => null);
-          if (usersSnap && !usersSnap.empty) {
-            for (const uDoc of usersSnap.docs) {
-              const uData = uDoc.data();
-              const hasValidHash = isPasswordHash(uData.passHash);
-              const hasPlain = typeof uData.pass === "string" && uData.pass.trim() !== "";
-              if ((hasValidHash && typeof uData.pass !== "string") || (!hasValidHash && !hasPlain)) {
-                continue;
-              }
-
-              const nextHash = hasValidHash
-                ? uData.passHash
-                : await hashPassword(uData.pass.trim());
-
-              await setDoc(
-                doc(db, "users", uDoc.id),
-                { passHash: nextHash, pass: deleteField() },
-                { merge: true },
-              ).catch(() => {});
-              hashedAny = true;
-            }
-            await setDoc(
-              doc(db, "clinic_config", "main"),
-              { passwordHashingMigratedV1: true },
-              { merge: true },
-            ).catch(() => {});
-            try {
-              localStorage.setItem("clinic_password_hashing_migrated_v1", "1");
-            } catch {}
-          }
-        }
-
-        if (hashedAny) {
-          refreshUsersFromFirestore();
-        }
-      } catch (err: any) {
-        if (!err?.message?.toLowerCase().includes("quota")) {
-          console.error("Password migration error:", err);
-        }
-      }
-    };
-    seedAndCleanupUsers();
-  }, [refreshUsersFromFirestore, googleUser?.uid]);
-
-  // Sincronizare în timp real pentru lista oficială de utilizatori din Firestore (inclusiv pe ecranul de logare)
+  // Încărcare unică (fără listener permanent) pentru lista de utilizatori pe ecranul de autentificare / la inițializare
   useEffect(() => {
     const activeEmail = googleUser?.email || auth.currentUser?.email;
-    if ((!googleUser && !auth.currentUser) || !isAuthorizedClinicStaffEmail(activeEmail) || profile?.role === "tv") {
+    if (
+      (!googleUser && !auth.currentUser) ||
+      !isAuthorizedClinicStaffEmail(activeEmail) ||
+      profile?.role === "tv"
+    ) {
       return;
     }
+    if (profile && usersLoadedFromDb) {
+      return;
+    }
+    refreshUsersFromFirestore();
+  }, [googleUser?.uid, googleUser?.email, profile?.uid, profile?.role, usersLoadedFromDb, refreshUsersFromFirestore]);
 
-    const unsubUsers = onSnapshot(
-      collection(db, "users"),
-      (snapshot) => {
-        const dbUsers = snapshot.docs.map((d) => ({
-          id: d.id,
-          ...d.data(),
-        })) as any[];
-        dbUsers.forEach((u) => {
-          if (
-            u?.id &&
-            isLegacyPhantomReceptionUser(u) &&
-            !cleanedLegacyReceptionIdsRef.current.has(u.id)
-          ) {
-            cleanedLegacyReceptionIdsRef.current.add(u.id);
-            deleteDoc(doc(db, "users", u.id)).catch(() => {});
-          }
-        });
-        const cleanUsers = deduplicateUsers(dbUsers);
-        if (cleanUsers.length > 0) {
-          updateUsersStateAndCache(cleanUsers);
-        } else {
-          updateUsersStateAndCache([
-            {
-              id: "admin",
-              name: USERS_DATA.admin?.name || "Administrator Sistem",
-              role: "admin" as Role,
-            },
-          ]);
+  const frameStockLoadedOnceRef = useRef<boolean>(false);
+
+  const ensureFrameStockLoaded = useCallback(async (force = false) => {
+    if (frameStockLoadedOnceRef.current && !force) return;
+    const activeEmail = googleUser?.email || auth.currentUser?.email;
+    if (!isAuthorizedClinicStaffEmail(activeEmail)) return;
+    try {
+      const snap = await getDocs(collection(db, "frame_stock"));
+      frameStockLoadedOnceRef.current = true;
+      setFrameStockList(
+        snap.docs.map((d) => ({ id: d.id, ...d.data() }) as FrameStockItem),
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, "frame_stock");
+    }
+  }, [googleUser?.email]);
+
+  const syncDoctorConfigsFromFirebase = useCallback(async (force = false) => {
+    try {
+      const lastSync = Number(localStorage.getItem("clinic_doctor_configs_last_sync") || 0);
+      const hasCachedConfigs = Boolean(localStorage.getItem("clinic_doctor_configs"));
+      const now = Date.now();
+      if (!force && hasCachedConfigs && now - lastSync < 30 * 60 * 1000) {
+        return;
+      }
+      const snapshot = await getDocs(collection(db, "configs"));
+      const rawDocs = snapshot.docs.map(
+        (docSnap) => ({ id: docSnap.id, ...docSnap.data() }) as ScheduleConfig,
+      );
+      const docMap = new Map<string, ScheduleConfig>();
+      rawDocs.forEach((c) => {
+        const docId = c.doctorId || c.id;
+        if (docId && !docMap.has(docId)) {
+          docMap.set(docId, c);
         }
-        setUsersLoadedFromDb(true);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, "users");
-      },
-    );
-
-    return () => {
-      unsubUsers();
-    };
-  }, [googleUser?.uid, googleUser?.email, profile?.role, updateUsersStateAndCache]);
+      });
+      rawDocs.forEach((c) => {
+        if (c.doctorId && c.id === c.doctorId) {
+          docMap.set(c.doctorId, c);
+        }
+      });
+      const deduplicated = Array.from(docMap.values());
+      setConfigs(deduplicated);
+      try {
+        localStorage.setItem("clinic_doctor_configs", JSON.stringify(deduplicated));
+        localStorage.setItem("clinic_doctor_configs_last_sync", String(Date.now()));
+      } catch {}
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, "configs");
+    }
+  }, []);
 
   // Sincronizare în timp real (real-time push synchronization) a datelor din Firebase
   useEffect(() => {
@@ -9510,50 +9542,62 @@ export default function App() {
                 const payload = buildAvailPayload(d.data());
                 if (payload) {
                   upcomingActiveMap.set(d.id, payload);
+                  syncedSlotAvailabilityRef.current[d.id] = `${payload.doctorId}|${payload.startTime}|${payload.endTime}|${payload.status}`;
                 }
               });
-              getDocs(
-                query(
-                  collection(db, "slot_availability"),
-                  where("startTime", ">=", todayStartISO),
-                ),
-              )
-                .then(async (availSnap) => {
-                  const existingMap = new Map<string, any>();
-                  availSnap.docs.forEach((d) => existingMap.set(d.id, d.data()));
-                  const batchOps: Array<{ type: "set" | "delete"; id: string; payload?: any }> = [];
-                  upcomingActiveMap.forEach((payload, id) => {
-                    if (!payload) return;
-                    const sig = `${payload.doctorId}|${payload.startTime}|${payload.endTime}|${payload.status}`;
-                    const existing = existingMap.get(id);
-                    const existingSig = existing
-                      ? `${existing.doctorId}|${existing.startTime}|${existing.endTime}|${existing.status}`
-                      : "";
-                    syncedSlotAvailabilityRef.current[id] = sig;
-                    if (sig !== existingSig) {
-                      batchOps.push({ type: "set", id, payload });
-                    }
-                  });
-                  existingMap.forEach((_val, id) => {
-                    if (!upcomingActiveMap.has(id)) {
-                      syncedSlotAvailabilityRef.current[id] = "DELETED";
-                      batchOps.push({ type: "delete", id });
-                    }
-                  });
-                  for (let i = 0; i < batchOps.length; i += 400) {
-                    const batch = writeBatch(db);
-                    batchOps.slice(i, i + 400).forEach((op) => {
-                      const ref = doc(db, "slot_availability", op.id);
-                      if (op.type === "set") {
-                        batch.set(ref, op.payload);
-                      } else {
-                        batch.delete(ref);
+              const todayKey = format(new Date(), "yyyy-MM-dd");
+              let alreadyReconciledToday = false;
+              try {
+                alreadyReconciledToday =
+                  localStorage.getItem("clinic_slot_avail_reconciled_day") === todayKey;
+              } catch {}
+              if (!alreadyReconciledToday) {
+                getDocs(
+                  query(
+                    collection(db, "slot_availability"),
+                    where("startTime", ">=", todayStartISO),
+                  ),
+                )
+                  .then(async (availSnap) => {
+                    const existingMap = new Map<string, any>();
+                    availSnap.docs.forEach((d) => existingMap.set(d.id, d.data()));
+                    const batchOps: Array<{ type: "set" | "delete"; id: string; payload?: any }> = [];
+                    upcomingActiveMap.forEach((payload, id) => {
+                      if (!payload) return;
+                      const sig = `${payload.doctorId}|${payload.startTime}|${payload.endTime}|${payload.status}`;
+                      const existing = existingMap.get(id);
+                      const existingSig = existing
+                        ? `${existing.doctorId}|${existing.startTime}|${existing.endTime}|${existing.status}`
+                        : "";
+                      syncedSlotAvailabilityRef.current[id] = sig;
+                      if (sig !== existingSig) {
+                        batchOps.push({ type: "set", id, payload });
                       }
                     });
-                    await batch.commit();
-                  }
-                })
-                .catch(() => {});
+                    existingMap.forEach((_val, id) => {
+                      if (!upcomingActiveMap.has(id)) {
+                        syncedSlotAvailabilityRef.current[id] = "DELETED";
+                        batchOps.push({ type: "delete", id });
+                      }
+                    });
+                    for (let i = 0; i < batchOps.length; i += 400) {
+                      const batch = writeBatch(db);
+                      batchOps.slice(i, i + 400).forEach((op) => {
+                        const ref = doc(db, "slot_availability", op.id);
+                        if (op.type === "set") {
+                          batch.set(ref, op.payload);
+                        } else {
+                          batch.delete(ref);
+                        }
+                      });
+                      await batch.commit();
+                    }
+                    try {
+                      localStorage.setItem("clinic_slot_avail_reconciled_day", todayKey);
+                    } catch {}
+                  })
+                  .catch(() => {});
+              }
             } else {
               snapshot.docChanges().forEach((change) => {
                 const docId = change.doc.id;
@@ -9585,38 +9629,8 @@ export default function App() {
       );
     }
 
-    // 3. Configs
-    const unsubConfigs = onSnapshot(
-      collection(db, "configs"),
-      (snapshot) => {
-        const rawDocs = snapshot.docs.map(
-          (doc) => ({ id: doc.id, ...doc.data() }) as ScheduleConfig,
-        );
-        // Deduplicate by doctorId, prioritizing canonical doc ID (doc.id === doc.doctorId)
-        const docMap = new Map<string, ScheduleConfig>();
-        rawDocs.forEach((c) => {
-          const docId = c.doctorId || c.id;
-          if (docId && !docMap.has(docId)) {
-            docMap.set(docId, c);
-          }
-        });
-        rawDocs.forEach((c) => {
-          if (c.doctorId && c.id === c.doctorId) {
-            docMap.set(c.doctorId, c);
-          }
-        });
-        const deduplicated = Array.from(docMap.values());
-        setConfigs(deduplicated);
-        try {
-          localStorage.setItem("clinic_doctor_configs", JSON.stringify(deduplicated));
-        } catch {
-          // ignore quota
-        }
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, "configs");
-      }
-    );
+    // 3. Configs (Cache-First 30 min în loc de listener permanent)
+    syncDoctorConfigsFromFirebase(false);
 
     if (!profile) {
       setMedicalRecords([]);
@@ -9625,7 +9639,6 @@ export default function App() {
       return () => {
         unsubAppointments();
         unsubSlotAvailability();
-        unsubConfigs();
       };
     }
 
@@ -9720,23 +9733,28 @@ export default function App() {
         .catch(() => {});
     }
 
-    // 6. Frame Stock (skip listener on TV / patient screens)
-    const unsubFrameStock =
-      profile?.role && profile.role !== "tv" && profile.role !== "patient"
-        ? onSnapshot(
-            collection(db, "frame_stock"),
-            (snapshot) => {
-              setFrameStockList(
-                snapshot.docs.map(
-                  (doc) => ({ id: doc.id, ...doc.data() }) as FrameStockItem
-                )
-              );
-            },
-            (error) => {
-              handleFirestoreError(error, OperationType.GET, "frame_stock");
-            }
-          )
-        : () => {};
+    // 6. Frame Stock (skip listener on TV, Patient Portal, and Doctor screens — doctors lazy-load if needed)
+    const shouldSubscribeFrameStock =
+      !!profile?.role &&
+      profile.role !== "tv" &&
+      profile.role !== "patient" &&
+      !isDoctorProfileRole(profile.role);
+    const unsubFrameStock = shouldSubscribeFrameStock
+      ? onSnapshot(
+          collection(db, "frame_stock"),
+          (snapshot) => {
+            frameStockLoadedOnceRef.current = true;
+            setFrameStockList(
+              snapshot.docs.map(
+                (doc) => ({ id: doc.id, ...doc.data() }) as FrameStockItem
+              )
+            );
+          },
+          (error) => {
+            handleFirestoreError(error, OperationType.GET, "frame_stock");
+          }
+        )
+      : () => {};
 
     // 7. Persoană Non Grata (exclusively for clinic staff, NEVER loaded on TV or Patient Portal)
     let unsubNonGrata: () => void = () => {};
@@ -9766,15 +9784,37 @@ export default function App() {
     return () => {
       unsubAppointments();
       unsubSlotAvailability();
-      unsubConfigs();
       unsubMedicalRecords();
       unsubMedicalDocuments();
       unsubFrameStock();
       unsubNonGrata();
     };
-  }, [profile?.uid, profile?.role, standalonePortalBypass, googleUser?.uid]);
+  }, [profile?.uid, profile?.role, standalonePortalBypass, googleUser?.uid, syncDoctorConfigsFromFirebase]);
 
+  // Lazy-load frame_stock pentru medici doar dacă deschid efectiv o fereastră care folosește stocul de rame
   useEffect(() => {
+    if (!profile || !isDoctorProfileRole(profile.role)) return;
+    if (
+      isOrdersModalOpen ||
+      isGlassesOrderModalOpen ||
+      (isConfigModalOpen && configActiveTab === "frames")
+    ) {
+      ensureFrameStockLoaded(false);
+    }
+  }, [
+    profile?.role,
+    isOrdersModalOpen,
+    isGlassesOrderModalOpen,
+    isConfigModalOpen,
+    configActiveTab,
+    ensureFrameStockLoaded,
+  ]);
+
+  // Ascultător login_lock exclusiv cât timp utilizatorul este pe ecranul de autentificare (!profile)
+  useEffect(() => {
+    if (profile) {
+      return;
+    }
     if (!googleUser || !googleUser.email || !isAuthorizedClinicStaffEmail(googleUser.email)) {
       setLoginLockData({ failedAttempts: 0, blockedUntil: 0 });
       return;
@@ -9825,14 +9865,14 @@ export default function App() {
       }
     );
     return () => unsubLock();
-  }, [googleUser]);
+  }, [googleUser, profile?.uid]);
 
   const hasCheckedLegacyClinicConfigRef = useRef(false);
   const publicClinicCfgRef = useRef<Partial<ClinicConfig>>({});
   const staffPrefsCfgRef = useRef<Partial<ClinicConfig>>({});
 
-  // Ascultător permanent pentru brandingul public + preferințele interne securizate pentru personal
-  useEffect(() => {
+  // Sincronizare Cache-First (30 min) pentru brandingul public + preferințele interne ale personalului
+  const syncClinicBrandingAndPrefsFromFirebase = useCallback(async (force = false) => {
     const syncCombinedClinicConfig = () => {
       const merged: ClinicConfig = {
         logoUrl: "",
@@ -9847,10 +9887,30 @@ export default function App() {
       } catch {}
     };
 
-    const unsubClinicConfig = onSnapshot(
-      doc(db, "settings", "clinic"),
-      async (snapshot) => {
-        if (snapshot.exists()) {
+    const activeStaffEmail = googleUser?.email || auth.currentUser?.email;
+    const isStaff = isAuthorizedClinicStaffEmail(activeStaffEmail);
+    const now = Date.now();
+    const TTL_MS = 30 * 60 * 1000;
+    const hasLocalConfigCache = Boolean(localStorage.getItem("clinic_config_cache"));
+    const lastPublicSync = Number(localStorage.getItem("clinic_config_last_sync_public") || 0);
+    const lastStaffSync = Number(localStorage.getItem("clinic_config_last_sync_staff") || 0);
+
+    const shouldFetchPublic = force || !hasLocalConfigCache || now - lastPublicSync >= TTL_MS;
+    const shouldFetchStaff = isStaff && (force || !hasLocalConfigCache || now - lastStaffSync >= TTL_MS);
+
+    if (!isStaff) {
+      staffPrefsCfgRef.current = {};
+    }
+
+    if (!shouldFetchPublic && !shouldFetchStaff) {
+      return;
+    }
+
+    try {
+      let updatedAny = false;
+      if (shouldFetchPublic) {
+        const snapshot = await getDoc(doc(db, "settings", "clinic")).catch(() => null);
+        if (snapshot && snapshot.exists()) {
           const cfg = snapshot.data() as ClinicConfig;
           if (!cfg.logoUrl && !cfg.secondaryLogoUrl && !hasCheckedLegacyClinicConfigRef.current) {
             hasCheckedLegacyClinicConfigRef.current = true;
@@ -9864,14 +9924,18 @@ export default function App() {
                     logoUrl: fbData.logoUrl || cfg.logoUrl || "",
                     secondaryLogoUrl: fbData.secondaryLogoUrl || cfg.secondaryLogoUrl || "",
                   };
-                  syncCombinedClinicConfig();
-                  return;
+                  updatedAny = true;
                 }
               }
             } catch {}
           }
-          publicClinicCfgRef.current = cfg;
-          syncCombinedClinicConfig();
+          if (!updatedAny) {
+            publicClinicCfgRef.current = cfg;
+            updatedAny = true;
+          }
+          try {
+            localStorage.setItem("clinic_config_last_sync_public", String(Date.now()));
+          } catch {}
         } else if (!hasCheckedLegacyClinicConfigRef.current) {
           hasCheckedLegacyClinicConfigRef.current = true;
           try {
@@ -9883,43 +9947,54 @@ export default function App() {
                   logoUrl: fbData.logoUrl || "",
                   secondaryLogoUrl: fbData.secondaryLogoUrl || "",
                 };
-                syncCombinedClinicConfig();
+                updatedAny = true;
               }
             }
           } catch {}
+          try {
+            localStorage.setItem("clinic_config_last_sync_public", String(Date.now()));
+          } catch {}
         }
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, "settings/clinic");
-      },
-    );
+      }
 
-    const activeStaffEmail = googleUser?.email || auth.currentUser?.email;
-    let unsubStaffPrefs: () => void = () => {};
-    if (isAuthorizedClinicStaffEmail(activeStaffEmail)) {
-      unsubStaffPrefs = onSnapshot(
-        doc(db, "settings", "staffPreferences"),
-        (snapshot) => {
-          if (snapshot.exists()) {
-            staffPrefsCfgRef.current = snapshot.data() as Partial<ClinicConfig>;
-            syncCombinedClinicConfig();
-          }
-        },
-        (error) => {
-          if (!error?.message?.toLowerCase().includes("quota")) {
-            console.warn("Notice settings/staffPreferences:", error);
-          }
-        },
-      );
-    } else {
-      staffPrefsCfgRef.current = {};
+      if (shouldFetchStaff) {
+        const staffSnap = await getDoc(doc(db, "settings", "staffPreferences")).catch(() => null);
+        if (staffSnap && staffSnap.exists()) {
+          staffPrefsCfgRef.current = staffSnap.data() as Partial<ClinicConfig>;
+          updatedAny = true;
+        }
+        try {
+          localStorage.setItem("clinic_config_last_sync_staff", String(Date.now()));
+        } catch {}
+      }
+
+      if (updatedAny) {
+        syncCombinedClinicConfig();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, "settings/clinic");
     }
-
-    return () => {
-      unsubClinicConfig();
-      unsubStaffPrefs();
-    };
   }, [googleUser?.email]);
+
+  useEffect(() => {
+    syncClinicBrandingAndPrefsFromFirebase(false);
+  }, [syncClinicBrandingAndPrefsFromFirebase]);
+
+  // La deschiderea modalului de configurare de către personal, reîmprospătăm orarele, brandingul și lista de utilizatori
+  useEffect(() => {
+    if (!isConfigModalOpen) return;
+    const activeEmail = googleUser?.email || auth.currentUser?.email;
+    if (!isAuthorizedClinicStaffEmail(activeEmail)) return;
+    syncDoctorConfigsFromFirebase(true);
+    syncClinicBrandingAndPrefsFromFirebase(true);
+    refreshUsersFromFirestore();
+  }, [
+    isConfigModalOpen,
+    googleUser?.email,
+    syncDoctorConfigsFromFirebase,
+    syncClinicBrandingAndPrefsFromFirebase,
+    refreshUsersFromFirestore,
+  ]);
 
   useEffect(() => {
     const currProfile = profileRef.current;
@@ -10148,6 +10223,7 @@ export default function App() {
         }
         if (isMyopiaChartOpen) {
           setIsMyopiaChartOpen(false);
+          setMyopiaModalTab("axial");
           return;
         }
         if (isNewPatientFromSearchModalOpen) {
@@ -11173,54 +11249,72 @@ export default function App() {
       }
       setLoginPermissionError(null);
 
-      // Use live availableUsers state when already synced from Firestore; fallback to direct getDoc only if cache/credentials are missing
+      // Verificare server-side a stării de blocare brute-force (rate limit / lockout pe server)
+      const staffIdToken = await auth.currentUser?.getIdToken().catch(() => "");
+      if (staffIdToken) {
+        try {
+          const guardRes = await fetch("/api/staff-login-guard", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Clinic-App": "1",
+              Authorization: `Bearer ${staffIdToken}`,
+            },
+            body: JSON.stringify({ action: "check" }),
+          });
+          const guardData = await guardRes.json().catch(() => null);
+          if (guardRes.status === 429 || guardData?.blocked) {
+            const srvBlockedUntil =
+              typeof guardData?.blockedUntil === "number" && guardData.blockedUntil > Date.now()
+                ? guardData.blockedUntil
+                : Date.now() + 2 * 60 * 1000;
+            setLoginLockData({
+              failedAttempts: typeof guardData?.failedAttempts === "number" ? guardData.failedAttempts : 5,
+              blockedUntil: srvBlockedUntil,
+            });
+            setLoginPermissionError(
+              "Acces blocat temporar pe server din cauza încercărilor eșuate repetate. Reîncercați după expirarea blocării.",
+            );
+            return;
+          }
+        } catch {}
+      }
+
+      // Citește hash-ul parolei exclusiv într-o variabilă locală pe durata verificării (nu se stochează niciodată în state React sau storage)
       let freshPass: string | undefined = undefined;
       let freshPassHash: string | undefined = undefined;
       let existingUserDocData: any = null;
       let resolvedDocId = user.id;
-      const hasCachedCredential =
-        isPasswordHash(user.passHash) ||
-        (typeof user.pass === "string" && user.pass.trim() !== "");
 
-      if (usersLoadedFromDb && hasCachedCredential) {
-        existingUserDocData = user;
-        if (isPasswordHash(user.passHash)) {
-          freshPassHash = user.passHash;
-        }
-        if (typeof user.pass === "string" && user.pass.trim() !== "") {
-          freshPass = user.pass.trim();
-        }
-      } else {
-        try {
-          const userDocSnap = await getDoc(doc(db, "users", user.id));
-          if (userDocSnap.exists()) {
-            const uData = userDocSnap.data();
-            existingUserDocData = uData;
-            if (isPasswordHash(uData.passHash)) {
-              freshPassHash = uData.passHash;
+      try {
+        const userDocSnap = await getDoc(doc(db, "users", user.id));
+        if (userDocSnap.exists()) {
+          const uData = userDocSnap.data();
+          existingUserDocData = uData;
+          if (isPasswordHash(uData.passHash)) {
+            freshPassHash = uData.passHash;
+          }
+          if (typeof uData.pass === "string" && uData.pass.trim() !== "") {
+            freshPass = uData.pass.trim();
+          }
+        } else if (user.id === "admin" || user.role === "admin") {
+          const adminDocSnap = await getDoc(doc(db, "users", "admin"));
+          if (adminDocSnap.exists()) {
+            resolvedDocId = "admin";
+            existingUserDocData = adminDocSnap.data();
+            if (isPasswordHash(existingUserDocData?.passHash)) {
+              freshPassHash = existingUserDocData.passHash;
             }
-            if (typeof uData.pass === "string" && uData.pass.trim() !== "") {
-              freshPass = uData.pass.trim();
-            }
-          } else if (user.id === "admin" || user.role === "admin") {
-            const adminDocSnap = await getDoc(doc(db, "users", "admin"));
-            if (adminDocSnap.exists()) {
-              resolvedDocId = "admin";
-              existingUserDocData = adminDocSnap.data();
-              if (isPasswordHash(existingUserDocData?.passHash)) {
-                freshPassHash = existingUserDocData.passHash;
-              }
-              if (
-                typeof existingUserDocData?.pass === "string" &&
-                existingUserDocData.pass.trim() !== ""
-              ) {
-                freshPass = existingUserDocData.pass.trim();
-              }
+            if (
+              typeof existingUserDocData?.pass === "string" &&
+              existingUserDocData.pass.trim() !== ""
+            ) {
+              freshPass = existingUserDocData.pass.trim();
             }
           }
-        } catch (docErr) {
-          console.warn("Could not fetch user document directly, using cached state:", docErr);
         }
+      } catch (docErr) {
+        console.warn("Could not fetch user document for verification:", docErr);
       }
 
       const isAdminAccount =
@@ -11231,18 +11325,8 @@ export default function App() {
         (user.name && user.name.toLowerCase().includes("admin"));
       const cleanInput = (password || "").trim();
 
-      const storedHash = freshPassHash || user.passHash;
-      const legacyPlain =
-        freshPass ??
-        (!storedHash && typeof user.pass === "string" && user.pass.trim() !== ""
-          ? user.pass.trim()
-          : undefined);
-
-      if (freshPassHash && freshPassHash !== user.passHash) {
-        updateUsersStateAndCache((prev) =>
-          prev.map((u) => (u.id === user!.id ? { ...u, passHash: freshPassHash } : u)),
-        );
-      }
+      const storedHash = freshPassHash;
+      const legacyPlain = freshPass;
 
       let isValidPassword =
         cleanInput !== "" &&
@@ -11267,7 +11351,7 @@ export default function App() {
             { merge: true },
           ).catch(() => {});
           updateUsersStateAndCache((prev) =>
-            prev.map((u) => (u.id === user!.id ? { ...u, passHash: computedHash } : u)),
+            prev.map((u) => (u.id === user!.id ? { ...u, hasPassword: true } : u)),
           );
         }
 
@@ -11302,7 +11386,18 @@ export default function App() {
           color: ROLE_COLORS[user.role],
         };
 
-        // Reset failed login attempts on successful login (only write Firestore if non-zero)
+        // Reset failed login attempts on successful login (server + Firestore + cache)
+        if (staffIdToken) {
+          fetch("/api/staff-login-guard", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Clinic-App": "1",
+              Authorization: `Bearer ${staffIdToken}`,
+            },
+            body: JSON.stringify({ action: "success" }),
+          }).catch(() => {});
+        }
         const emailKey = (googleUser?.email || auth.currentUser?.email || "unknown").toLowerCase().replace(/[^a-z0-9]/g, "_");
         const updatedLock = { failedAttempts: 0, blockedUntil: 0 };
         setLoginLockData(updatedLock);
@@ -11317,7 +11412,7 @@ export default function App() {
         try {
           const loginTimestamp = new Date().toISOString();
           const gEmail = auth.currentUser?.email || "Nenominalizat/Direct";
-          const idToken = await auth.currentUser?.getIdToken().catch(() => "");
+          const idToken = staffIdToken || (await auth.currentUser?.getIdToken().catch(() => ""));
 
           addDoc(collection(db, "connection_logs"), {
             userId: selectedLoginUser,
@@ -11393,8 +11488,30 @@ export default function App() {
         const baseFailed = loginLockData.blockedUntil > Date.now()
           ? loginLockData.failedAttempts
           : (loginLockData.failedAttempts >= MAX_FAILED_ATTEMPTS ? 0 : (loginLockData.failedAttempts || 0));
-        const nextFailed = baseFailed + 1;
-        const nextBlockedUntil = nextFailed >= MAX_FAILED_ATTEMPTS ? Date.now() + LOCK_DURATION_MS : 0;
+        let nextFailed = baseFailed + 1;
+        let nextBlockedUntil = nextFailed >= MAX_FAILED_ATTEMPTS ? Date.now() + LOCK_DURATION_MS : 0;
+
+        if (staffIdToken) {
+          try {
+            const failRes = await fetch("/api/staff-login-guard", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Clinic-App": "1",
+                Authorization: `Bearer ${staffIdToken}`,
+              },
+              body: JSON.stringify({ action: "fail" }),
+            });
+            const failData = await failRes.json().catch(() => null);
+            if (failData && typeof failData.failedAttempts === "number") {
+              nextFailed = Math.max(nextFailed, failData.failedAttempts);
+            }
+            if (failData && typeof failData.blockedUntil === "number") {
+              nextBlockedUntil = Math.max(nextBlockedUntil, failData.blockedUntil);
+            }
+          } catch {}
+        }
+
         const updatedLock = { failedAttempts: nextFailed, blockedUntil: nextBlockedUntil };
         setLoginLockData(updatedLock);
         setDoc(doc(db, "settings", `login_lock_${emailKey}`), updatedLock, { merge: true }).catch((dbErr) =>
@@ -11415,28 +11532,20 @@ export default function App() {
 
   const handleUnlockBackupCenter = async () => {
     const p = (backupAuthPassword || "").trim();
-    const localAdmin = availableUsers.find(
-      (u) => u.id === "admin" || u.role === "admin",
-    );
-    let adminHash = localAdmin?.passHash;
-    let adminPlain = localAdmin?.pass?.trim() || undefined;
-    const hasCachedAdminCred = Boolean(
-      isPasswordHash(adminHash) || adminPlain,
-    );
-    if (!usersLoadedFromDb || !hasCachedAdminCred) {
-      try {
-        const adminSnap = await getDoc(doc(db, "users", "admin"));
-        if (adminSnap.exists()) {
-          const d = adminSnap.data();
-          if (typeof d?.passHash === "string" && d.passHash.trim()) {
-            adminHash = d.passHash.trim();
-          }
-          if (typeof d?.pass === "string" && d.pass.trim()) {
-            adminPlain = d.pass.trim();
-          }
+    let adminHash: string | undefined = undefined;
+    let adminPlain: string | undefined = undefined;
+    try {
+      const adminSnap = await getDoc(doc(db, "users", "admin"));
+      if (adminSnap.exists()) {
+        const d = adminSnap.data();
+        if (typeof d?.passHash === "string" && d.passHash.trim()) {
+          adminHash = d.passHash.trim();
         }
-      } catch {}
-    }
+        if (typeof d?.pass === "string" && d.pass.trim()) {
+          adminPlain = d.pass.trim();
+        }
+      }
+    } catch {}
     const isPassOk =
       p !== "" &&
       Boolean(adminHash || adminPlain) &&
@@ -12255,25 +12364,9 @@ export default function App() {
     } catch (err) {
       console.error("Error fetching fresh medical record from Firestore:", err);
     }
-    // 3. Ensure historical medicalDocuments (>30 days) for this patient are loaded and find latest document info
-    const fetchedArchiveDocs = !isManualNew
-      ? await fetchPatientMedicalDocuments({
-          patientId: data?.id || recordId,
-          patientName: data?.patientName || appointment.patientName,
-          patientPhone: data?.patientPhone || appointment.patientPhone,
-          patientCnp: data?.patientCnp || appointment.patientCnp,
-        })
-      : [];
-
-    const combinedDocsMap = new Map<string, any>();
-    (medicalDocuments || []).forEach((d) => {
-      if (d?.id && !d.isDeleted) combinedDocsMap.set(d.id, d);
-    });
-    fetchedArchiveDocs.forEach((d) => {
-      if (d?.id && !d.isDeleted) combinedDocsMap.set(d.id, d);
-    });
-    const patientDocs = Array.from(combinedDocsMap.values()).filter((docItem) => {
-      if (!docItem || !docItem.formValues) return false;
+    // 3. Folosim documentele deja încărcate în memorie (fără interogări Firestore suplimentare la fiecare deschidere de fișă; arhiva se încarcă la deschiderea Documentelor / Sumarului)
+    const patientDocs = (medicalDocuments || []).filter((docItem) => {
+      if (!docItem || docItem.isDeleted || !docItem.formValues) return false;
       if (isManualNew) return false;
       return doesMedicalDocumentBelongToPatient(docItem, {
         id: data?.id || recordId,
@@ -13620,6 +13713,7 @@ export default function App() {
         ...sanitizedRecord,
         id: newRecordId,
         patientName: newPatientName,
+        patientNameNormalized: normalizePatientName(newPatientName),
         prescriptionHistory: newHistory,
         patientAge: finalAge,
         updatedAt: now,
@@ -13710,6 +13804,7 @@ export default function App() {
           recoveryPrognosis: updatedRecord.recoveryPrognosis,
           medications: updatedRecord.medications,
           patientName: newPatientName,
+          patientNameNormalized: normalizePatientName(newPatientName),
           patientPhone: phone || undefined,
           patientCnp: updatedRecord.patientCnp || undefined,
           patientAge: finalAge !== undefined ? finalAge : undefined,
@@ -13835,6 +13930,7 @@ export default function App() {
             const payload: Record<string, any> = {};
             if (identityChanged) {
               payload.patientName = newPatientName;
+              payload.patientNameNormalized = normalizePatientName(newPatientName);
               payload.patientPhone = phone || undefined;
               payload.patientCnp = activeRecord.patientCnp || undefined;
               payload.patientAge = finalAge !== undefined ? finalAge : existingDocData?.patientAge;
@@ -13927,8 +14023,12 @@ export default function App() {
         setSuccessMessage(`Fișa pacientului "${newPatientName}" a fost salvată cu succes!`);
       }
 
-      // Clear local auto-save draft
+      // Clear local auto-save draft (session + any legacy localStorage keys)
       try {
+        sessionStorage.removeItem(`opticenter_draft_mr_${oldRecordId}`);
+        sessionStorage.removeItem(`opticenter_draft_mr_${newRecordId}`);
+        sessionStorage.removeItem(`opticenter_draft_backup_${oldRecordId}`);
+        sessionStorage.removeItem(`opticenter_draft_backup_${newRecordId}`);
         localStorage.removeItem(`opticenter_draft_mr_${oldRecordId}`);
         localStorage.removeItem(`opticenter_draft_mr_${newRecordId}`);
         localStorage.removeItem(`opticenter_draft_backup_${oldRecordId}`);
@@ -16443,6 +16543,7 @@ export default function App() {
         const newRec: MedicalRecord = removeUndefined({
           id: newRecId,
           patientName: cleanName.slice(0, 200),
+          patientNameNormalized: normalizePatientName(cleanName.slice(0, 200)),
           patientPhone: safePhone,
           patientAge: Number(app.patientAge) || 0,
           patientBirthDate: app.patientBirthDate || "",
@@ -16564,6 +16665,7 @@ export default function App() {
     try {
       const quickAppData = {
         patientName: quickBookingPatient.name,
+        patientNameNormalized: normalizePatientName(quickBookingPatient.name),
         patientAge: calculatedAge,
         patientBirthDate: quickBookingPatient.birthDate,
         patientPhone: quickBookingPatient.phone,
@@ -18087,6 +18189,7 @@ export default function App() {
         const oldId = reschedulingAppointment.id;
         const appData = {
           patientName,
+          patientNameNormalized: normalizePatientName(patientName),
           patientAge: calculatedAge,
           patientBirthDate,
           patientPhone: valPhone,
@@ -18178,6 +18281,7 @@ export default function App() {
           doc(db, "appointments", editingAppointment.id),
           removeUndefined({
             patientName,
+            patientNameNormalized: normalizePatientName(patientName),
             patientAge: calculatedAge,
             patientBirthDate,
             patientPhone: valPhone,
@@ -18239,6 +18343,7 @@ export default function App() {
         );
         const newAppData = {
           patientName,
+          patientNameNormalized: normalizePatientName(patientName),
           patientAge: calculatedAge,
           patientBirthDate,
           patientPhone: valPhone,
@@ -18814,30 +18919,32 @@ export default function App() {
         await batch.commit();
       }
 
-      // 6. Purge from local backups and localStorage
+      // 6. Purge from local backups and browser storage
       setDeletedAppointments((prev) => prev.filter((item) => !isPatientMatch(item)));
       setDeletedPatientsBackup((prev) => prev.filter((item) => !isPatientMatch(item.data || item)));
       setDeletedAppointmentsBackup((prev) => prev.filter((item) => !isPatientMatch(item.data || item)));
 
       try {
-        const savedPatients = localStorage.getItem("deletedPatientsBackup");
+        localStorage.removeItem("deletedPatientsBackup");
+        localStorage.removeItem("deletedAppointmentsBackup");
+        const savedPatients = sessionStorage.getItem("deletedPatientsBackup");
         if (savedPatients) {
           const parsed = JSON.parse(savedPatients);
           if (Array.isArray(parsed)) {
             const updated = parsed.filter((item) => !isPatientMatch(item.data || item));
-            localStorage.setItem("deletedPatientsBackup", JSON.stringify(updated));
+            sessionStorage.setItem("deletedPatientsBackup", JSON.stringify(updated));
           }
         }
-        const savedApps = localStorage.getItem("deletedAppointmentsBackup");
+        const savedApps = sessionStorage.getItem("deletedAppointmentsBackup");
         if (savedApps) {
           const parsed = JSON.parse(savedApps);
           if (Array.isArray(parsed)) {
             const updated = parsed.filter((item) => !isPatientMatch(item.data || item));
-            localStorage.setItem("deletedAppointmentsBackup", JSON.stringify(updated));
+            sessionStorage.setItem("deletedAppointmentsBackup", JSON.stringify(updated));
           }
         }
       } catch (e) {
-        console.error("Error updating localStorage backups on permanent delete", e);
+        console.error("Error updating sessionStorage backups on permanent delete", e);
       }
 
       // 7. Instantly purge from active React state
@@ -19969,62 +20076,62 @@ export default function App() {
       symptomsOffset = splitSymptoms.length * 3.5 + 2.5;
     }
 
+    const measureDiacriticTextWidth = (txt: string) =>
+      doc.getTextWidth(
+        cleanStrExceptTAndS(
+          txt
+            .replace(/[țţ]/g, "t")
+            .replace(/[ȚŢ]/g, "T")
+            .replace(/[șş]/g, "s")
+            .replace(/[ȘŞ]/g, "S")
+            .replace(/ă/g, "a")
+            .replace(/Ă/g, "A"),
+        ),
+      );
+
+    const wrapTextWithDiacritics = (txt: string, maxW: number): string[] => {
+      const lines: string[] = [];
+      const paragraphs = String(txt).split(/\r?\n/);
+      for (const para of paragraphs) {
+        const words = para.trim().split(/\s+/).filter(Boolean);
+        if (words.length === 0) continue;
+        let currentLine = "";
+        for (const word of words) {
+          const candidate = currentLine ? `${currentLine} ${word}` : word;
+          if (measureDiacriticTextWidth(candidate) <= maxW) {
+            currentLine = candidate;
+          } else {
+            if (currentLine) {
+              lines.push(currentLine);
+              currentLine = "";
+            }
+            if (measureDiacriticTextWidth(word) <= maxW) {
+              currentLine = word;
+            } else {
+              let chunk = "";
+              for (const ch of word) {
+                const nextChunk = chunk + ch;
+                if (measureDiacriticTextWidth(nextChunk) <= maxW) {
+                  chunk = nextChunk;
+                } else {
+                  if (chunk) lines.push(chunk);
+                  chunk = ch;
+                }
+              }
+              currentLine = chunk;
+            }
+          }
+        }
+        if (currentLine) lines.push(currentLine);
+      }
+      return lines.length > 0 ? lines : [txt];
+    };
+
     const allergiesTextForPresc = (currentMedicalRecord.allergiesAndConditions || "").trim();
     let allergiesMinNextY = 0;
     if (allergiesTextForPresc) {
       doc.setFontSize(8.5);
       doc.setFont("helvetica", "bold");
-
-      const measureDiacriticTextWidth = (txt: string) =>
-        doc.getTextWidth(
-          cleanStrExceptTAndS(
-            txt
-              .replace(/[țţ]/g, "t")
-              .replace(/[ȚŢ]/g, "T")
-              .replace(/[șş]/g, "s")
-              .replace(/[ȘŞ]/g, "S")
-              .replace(/ă/g, "a")
-              .replace(/Ă/g, "A"),
-          ),
-        );
-
-      const wrapTextWithDiacritics = (txt: string, maxW: number): string[] => {
-        const lines: string[] = [];
-        const paragraphs = String(txt).split(/\r?\n/);
-        for (const para of paragraphs) {
-          const words = para.trim().split(/\s+/).filter(Boolean);
-          if (words.length === 0) continue;
-          let currentLine = "";
-          for (const word of words) {
-            const candidate = currentLine ? `${currentLine} ${word}` : word;
-            if (measureDiacriticTextWidth(candidate) <= maxW) {
-              currentLine = candidate;
-            } else {
-              if (currentLine) {
-                lines.push(currentLine);
-                currentLine = "";
-              }
-              if (measureDiacriticTextWidth(word) <= maxW) {
-                currentLine = word;
-              } else {
-                let chunk = "";
-                for (const ch of word) {
-                  const nextChunk = chunk + ch;
-                  if (measureDiacriticTextWidth(nextChunk) <= maxW) {
-                    chunk = nextChunk;
-                  } else {
-                    if (chunk) lines.push(chunk);
-                    chunk = ch;
-                  }
-                }
-                currentLine = chunk;
-              }
-            }
-          }
-          if (currentLine) lines.push(currentLine);
-        }
-        return lines.length > 0 ? lines : [txt];
-      };
 
       const leftTableWidth = pageWidth * 0.70;
       const rightColX = 14 + leftTableWidth + 4;
@@ -21415,8 +21522,130 @@ export default function App() {
       finalY = currentY + 3;
     }
 
+    const numericPatientAgeForPdf: number | null = (() => {
+      if (currentMedicalRecord.patientBirthDate) {
+        const calcAge = calculateAge(currentMedicalRecord.patientBirthDate, referenceDate);
+        if (typeof calcAge === "number" && Number.isFinite(calcAge)) {
+          return calcAge;
+        }
+        const dmy = String(currentMedicalRecord.patientBirthDate)
+          .trim()
+          .match(/^(\d{2})[-./](\d{2})[-./](\d{4})$/);
+        if (dmy) {
+          const iso = `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+          const calcDmy = calculateAge(iso, referenceDate);
+          if (typeof calcDmy === "number" && Number.isFinite(calcDmy)) return calcDmy;
+        }
+      }
+      const rawAge = currentMedicalRecord.patientAge;
+      if (typeof rawAge === "number" && Number.isFinite(rawAge)) return rawAge;
+      if (typeof rawAge === "string" && rawAge.trim() !== "") {
+        const parsed = parseFloat(rawAge.replace(",", "."));
+        if (Number.isFinite(parsed)) return parsed;
+      }
+      return null;
+    })();
+
+    const parseSphereValForWarning = (val: unknown): number | null => {
+      if (val === undefined || val === null) return null;
+      const s = String(val).trim().replace(/\s+/g, "").replace(",", ".");
+      if (!s || s === "-" || s === "+") return null;
+      const n = parseFloat(s);
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const hasMinusSphereForWarning = [
+      currentMedicalRecord.od?.sph,
+      currentMedicalRecord.os?.sph,
+      currentMedicalRecord.od?.near_sph,
+      currentMedicalRecord.os?.near_sph,
+      currentMedicalRecord.intermediate_enabled ? currentMedicalRecord.od?.intermediate_sph : null,
+      currentMedicalRecord.intermediate_enabled ? currentMedicalRecord.os?.intermediate_sph : null,
+      currentMedicalRecord.cl_od?.sph,
+      currentMedicalRecord.cl_os?.sph,
+    ].some((val) => {
+      const n = parseSphereValForWarning(val);
+      return n !== null && n < 0;
+    });
+
+    const shouldShowPediatricMyopiaWarning =
+      numericPatientAgeForPdf !== null &&
+      numericPatientAgeForPdf >= 3 &&
+      numericPatientAgeForPdf <= 17 &&
+      hasMinusSphereForWarning;
+
+    if (shouldShowPediatricMyopiaWarning) {
+      const myopiaWarningText =
+        "ATENȚIE!! Miopia progresivă necontrolată poate evolua spre miopie înaltă și crește riscul unor complicații care amenință vederea, precum dezlipirea de retină, maculopatia miopică și glaucomul. Refracția, evaluată singură, nu permite diagnosticul miopiei patologice; sunt necesare biometria (măsurătoarea lungimii axiale oculare) și examinarea structurilor oculare.";
+
+      const warningBoxX = 14;
+      const warningBoxWidth = pageWidth - 28;
+      const warningPadX = 3;
+
+      doc.setFontSize(8.5);
+      doc.setFont("helvetica", "bold");
+
+      const warningLines = wrapTextWithDiacritics(
+        myopiaWarningText,
+        warningBoxWidth - warningPadX * 2,
+      );
+      const warningLineH = 4.0;
+      const warningFirstBaseline = 4.2;
+      const warningBottomPad = 2.4;
+      const warningBoxHeight =
+        warningFirstBaseline +
+        Math.max(0, warningLines.length - 1) * warningLineH +
+        warningBottomPad;
+
+      const currentPageBeforeBox = (doc as any).internal.getNumberOfPages();
+      const maxBoxBottomY =
+        currentPageBeforeBox === 1 ? pageHeight - 33 : pageHeight - 16;
+
+      let warningBoxY = finalY + 3;
+      if (warningBoxY + warningBoxHeight > maxBoxBottomY) {
+        doc.addPage();
+        warningBoxY = 14;
+      }
+
+      doc.setDrawColor(217, 119, 6);
+      doc.setFillColor(255, 251, 235);
+      doc.setLineWidth(0.4);
+      doc.roundedRect(
+        warningBoxX,
+        warningBoxY,
+        warningBoxWidth,
+        warningBoxHeight,
+        1.5,
+        1.5,
+        "FD",
+      );
+
+      doc.setTextColor(153, 27, 27);
+      warningLines.forEach((line, idx) => {
+        drawPdfTextWithDiacritics(
+          doc,
+          line,
+          warningBoxX + warningPadX,
+          warningBoxY + warningFirstBaseline + idx * warningLineH,
+        );
+      });
+
+      doc.setTextColor(0);
+      doc.setDrawColor(0);
+      doc.setLineWidth(0.2);
+      doc.setFont("helvetica", "normal");
+
+      finalY = warningBoxY + warningBoxHeight + 2;
+    }
+
+    const sigNeededH = currentMedicalRecord?.gdprSignature ? 27 : 18;
+    const sigBreakY =
+      shouldShowPediatricMyopiaWarning &&
+      (doc as any).internal.getNumberOfPages() === 1
+        ? pageHeight - 33 - sigNeededH
+        : pageHeight - 40;
     let finalSigY = finalY + 4;
-    if (finalSigY > pageHeight - 40) {
+    if (finalSigY > sigBreakY) {
       doc.addPage();
       finalSigY = 14;
     }
@@ -22130,6 +22359,39 @@ export default function App() {
     })(currentMedicalRecordRef.current || currentMedicalRecord);
   };
 
+  const dynamicDocumentDoctorOptions = useMemo(() => {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    const addCandidate = (raw?: string | null) => {
+      const cleaned = (raw || "").trim();
+      if (!cleaned) return;
+      const key = normalizePatientName(cleaned);
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      names.push(cleaned);
+    };
+
+    activeDoctorRoles.forEach((role) => {
+      const matchedUser = availableUsers.find((u) => u.role === role);
+      if (matchedUser?.name) {
+        addCandidate(matchedUser.name);
+      } else {
+        addCandidate(roleLabelsState[role]);
+      }
+    });
+
+    availableUsers.forEach((u) => {
+      if (isDoctorProfileRole(u.role)) {
+        addCandidate(u.name);
+      }
+    });
+
+    if (names.length === 0) {
+      return ["Dr. Turcanu Irina", "Dr. Zorila Cristina", "Dr. Ilie Larisa"];
+    }
+    return names;
+  }, [activeDoctorRoles, availableUsers, roleLabelsState]);
+
   const openDocumentModal = (
     type: "adeverinta" | "referat" | "raport" | "certificat" | "expertiza",
     targetRecord?: any,
@@ -22153,6 +22415,14 @@ export default function App() {
         patientAge: "",
       };
     }
+    if (activeRecord?.id || activeRecord?.patientName) {
+      fetchPatientMedicalDocuments({
+        patientId: activeRecord.id,
+        patientName: activeRecord.patientName,
+        patientPhone: activeRecord.patientPhone,
+        patientCnp: activeRecord.patientCnp,
+      }).catch(() => {});
+    }
     try {
       const currentMedicalRecord = activeRecord;
       const monthsList = [
@@ -22171,11 +22441,31 @@ export default function App() {
       ];
       const now = getActiveDate(currentMedicalRecord);
 
-      const docOptions = [
-        "Dr. Turcanu Irina",
-        "Dr. Zorila Cristina",
-        "Dr. Ilie Larisa",
-      ];
+      const docOptions = dynamicDocumentDoctorOptions;
+      const matchDoctorOption = (candidate?: string | null) => {
+        const cleanCand = (candidate || "").trim();
+        if (!cleanCand) return "";
+        const normCand = normalizePatientName(cleanCand);
+        const exact = docOptions.find((d) => normalizePatientName(d) === normCand);
+        if (exact) return exact;
+        const partial = docOptions.find((d) => {
+          const normD = normalizePatientName(d);
+          return normD.includes(normCand) || normCand.includes(normD);
+        });
+        if (partial) return partial;
+        const candTokens = normCand
+          .split(/\s+/)
+          .filter((t) => t.length >= 3 && t !== "dr" && t !== "ing" && t !== "optometrist");
+        if (candTokens.length > 0) {
+          const tokenMatch = docOptions.find((d) => {
+            const normD = normalizePatientName(d);
+            return candTokens.some((tok) => normD.includes(tok));
+          });
+          if (tokenMatch) return tokenMatch;
+        }
+        return "";
+      };
+
       let prioritizedDoc = examiningDoctorName || "";
       if (
         profile?.role === "admin" ||
@@ -22185,31 +22475,18 @@ export default function App() {
       ) {
         prioritizedDoc = examiningDoctorName || "";
       }
-      const matchedDoctor = docOptions.find(
-        (d) =>
-          (prioritizedDoc && d.toLowerCase().includes(prioritizedDoc.toLowerCase())) ||
-          (prioritizedDoc && prioritizedDoc.toLowerCase().includes(d.toLowerCase())),
-      );
-      if (matchedDoctor) {
-        prioritizedDoc = matchedDoctor;
-      } else if (!docOptions.includes(prioritizedDoc)) {
-        prioritizedDoc = "";
-      }
+      const matchedDoctor = matchDoctorOption(prioritizedDoc);
+      prioritizedDoc = matchedDoctor || (docOptions.includes(prioritizedDoc) ? prioritizedDoc : "");
 
-      let defaultDocName = prioritizedDoc || (profile?.displayName && docOptions.find(d => d.toLowerCase().includes(profile.displayName.toLowerCase()) || profile.displayName.toLowerCase().includes(d.toLowerCase()))) || docOptions[0];
+      let defaultDocName =
+        prioritizedDoc ||
+        (profile?.displayName ? matchDoctorOption(profile.displayName) : "") ||
+        docOptions[0] ||
+        "";
 
       const getSigningDoctorDefault = (doctorNameStr: string) => {
-        const norm = (doctorNameStr || "").toLowerCase();
-        if (norm.includes("turcanu") || norm.includes("irina")) {
-          return "Dr. Turcanu Irina";
-        }
-        if (norm.includes("ilie") || norm.includes("larisa")) {
-          return "Dr. Ilie Larisa";
-        }
-        if (norm.includes("zorila") || norm.includes("cristina")) {
-          return "Dr. Zorila Cristina";
-        }
-        return doctorNameStr;
+        const matched = matchDoctorOption(doctorNameStr);
+        return matched || doctorNameStr;
       };
 
       defaultDocName = getSigningDoctorDefault(defaultDocName);
@@ -23029,6 +23306,7 @@ export default function App() {
     const documentRecord = {
       type: activeDocumentModal,
       patientName: resolvedPatientName,
+      patientNameNormalized: normalizePatientName(resolvedPatientName),
       patientPhone: resolvedPatientPhone,
       patientId: resolvedPatientId,
       date: editingMedicalDocId
@@ -23247,60 +23525,93 @@ export default function App() {
       const resolvedBirthForRecord =
         effectiveBirthSync || detectedFormBirth || activeRec.patientBirthDate || "";
 
-      const updatedRecord: MedicalRecord = {
-        ...activeRec,
-        ...(formCnpTrimmed ? { patientCnp: formCnpTrimmed } : {}),
-        ...(detectedFormSex ? { patientSex: detectedFormSex } : {}),
-        ...(resolvedBirthForRecord ? { patientBirthDate: resolvedBirthForRecord } : {}),
-        ...(resolvedPatientAge !== undefined ? { patientAge: resolvedPatientAge } : {}),
-        isConsultComplet: docIsConsultComplet,
-        isControl: docIsControl,
-        isGratis: docIsGratis,
-        diagnostic: diagVal,
-        treatment: treatVal,
-        symptoms: sympVal,
-        history: histVal,
-        medications: medVal,
-        otherEyeDiseases: otherDiseasesVal,
-        examinationInterpretation: interpVal,
-        recoveryPlan: planVal,
-        recoveryPrognosis: progVal,
-        clinicalTreatment: clinTreatVal,
-        iop: iopVal,
-        correctedIop: corrIopVal,
-        pachymetry: pachyVal,
-        axialLength: axialVal,
-        anteriorSegment: antSegVal,
-        posteriorSegment: postSegVal,
-        contrastSensitivity: finalFormValues.contrastSensitivity || activeRec.contrastSensitivity || "",
-        colorVision: finalFormValues.colorVision || activeRec.colorVision || "",
-        binocularVision: finalFormValues.binocularVision || activeRec.binocularVision || "",
-        worthTest: finalFormValues.worthTest || activeRec.worthTest || "",
-        coverTest: finalFormValues.coverTest || activeRec.coverTest || "",
-        ocularMotility: finalFormValues.ocularMotility || activeRec.ocularMotility || "",
-        stereoscopicVision: finalFormValues.stereoscopicVision || activeRec.stereoscopicVision || "",
-        prescriptionHistory: updatedHistory,
-        updatedAt: new Date().toISOString(),
-      };
+      const isHistoricalVisit =
+        !editingMedicalDocId &&
+        currentModalIdx !== null &&
+        currentModalIdx > 0 &&
+        currentModalIdx < updatedHistory.length &&
+        isMedicalRecordModalOpen;
+
+      const updatedRecord: MedicalRecord = isHistoricalVisit
+        ? {
+            ...activeRec,
+            ...(formCnpTrimmed ? { patientCnp: formCnpTrimmed } : {}),
+            ...(detectedFormSex ? { patientSex: detectedFormSex } : {}),
+            ...(resolvedBirthForRecord ? { patientBirthDate: resolvedBirthForRecord } : {}),
+            ...(resolvedPatientAge !== undefined ? { patientAge: resolvedPatientAge } : {}),
+            prescriptionHistory: updatedHistory,
+            updatedAt: new Date().toISOString(),
+          }
+        : {
+            ...activeRec,
+            ...(formCnpTrimmed ? { patientCnp: formCnpTrimmed } : {}),
+            ...(detectedFormSex ? { patientSex: detectedFormSex } : {}),
+            ...(resolvedBirthForRecord ? { patientBirthDate: resolvedBirthForRecord } : {}),
+            ...(resolvedPatientAge !== undefined ? { patientAge: resolvedPatientAge } : {}),
+            isConsultComplet: docIsConsultComplet,
+            isControl: docIsControl,
+            isGratis: docIsGratis,
+            diagnostic: diagVal,
+            treatment: treatVal,
+            symptoms: sympVal,
+            history: histVal,
+            medications: medVal,
+            otherEyeDiseases: otherDiseasesVal,
+            examinationInterpretation: interpVal,
+            recoveryPlan: planVal,
+            recoveryPrognosis: progVal,
+            clinicalTreatment: clinTreatVal,
+            iop: iopVal,
+            correctedIop: corrIopVal,
+            pachymetry: pachyVal,
+            axialLength: axialVal,
+            anteriorSegment: antSegVal,
+            posteriorSegment: postSegVal,
+            contrastSensitivity: finalFormValues.contrastSensitivity || activeRec.contrastSensitivity || "",
+            colorVision: finalFormValues.colorVision || activeRec.colorVision || "",
+            binocularVision: finalFormValues.binocularVision || activeRec.binocularVision || "",
+            worthTest: finalFormValues.worthTest || activeRec.worthTest || "",
+            coverTest: finalFormValues.coverTest || activeRec.coverTest || "",
+            ocularMotility: finalFormValues.ocularMotility || activeRec.ocularMotility || "",
+            stereoscopicVision: finalFormValues.stereoscopicVision || activeRec.stereoscopicVision || "",
+            prescriptionHistory: updatedHistory,
+            updatedAt: new Date().toISOString(),
+          };
 
       latestRecord = updatedRecord;
-      setCurrentMedicalRecord(updatedRecord);
+      let savedFullRecordFromDoc = false;
+      let recordValidationFailed = false;
       if (isMedicalRecordModalOpen) {
-        draftBaselineSnapshotRef.current = JSON.stringify(updatedRecord);
+        savedFullRecordFromDoc = await saveMedicalRecord(true, true, updatedRecord);
+        if (!savedFullRecordFromDoc) {
+          recordValidationFailed = true;
+        }
       }
-      setMedicalRecords((prev) =>
-        prev.map((r) => (r.id === updatedRecord.id ? updatedRecord : r))
-      );
 
-      // Save updated medicalRecord to Firestore (non-blocking)
-      setDoc(
-        doc(db, "medicalRecords", activeRec.id),
-        removeUndefined(updatedRecord),
-        { merge: true }
-      ).catch((err) => console.warn("Firestore medicalRecords sync notice:", err));
+      if (!isMedicalRecordModalOpen) {
+        setCurrentMedicalRecord(updatedRecord);
+        setMedicalRecords((prev) =>
+          prev.map((r) => (r.id === updatedRecord.id ? updatedRecord : r))
+        );
 
-      // Sincronizare cu programarea curentă activă (fără a suprascrie programările vechi)
-      if (activeAppointment?.id) {
+        // Save updated medicalRecord to Firestore (non-blocking)
+        setDoc(
+          doc(db, "medicalRecords", activeRec.id),
+          removeUndefined({
+            ...updatedRecord,
+            patientNameNormalized: normalizePatientName(updatedRecord.patientName || ""),
+          }),
+          { merge: true }
+        ).catch((err) => console.warn("Firestore medicalRecords sync notice:", err));
+      }
+
+      // Sincronizare cu programarea curentă activă (fără a suprascrie programările vechi și fără a forța când validarea fișei a eșuat)
+      if (
+        activeAppointment?.id &&
+        !isHistoricalVisit &&
+        !recordValidationFailed &&
+        (!savedFullRecordFromDoc || !hasMedicalRecordEnteredData(updatedRecord))
+      ) {
         const activeAppId = activeAppointment.id;
         const appUpdatePayload: Record<string, any> = {
           isConsultComplet: docIsConsultComplet,
@@ -23346,6 +23657,22 @@ export default function App() {
             : prev
         );
       }
+
+      setDocumentForm(finalFormValues);
+      if (recordValidationFailed) {
+        setAppNotification({
+          message:
+            "Documentul a fost salvat în registru și pregătit pentru tipărire, însă fișa pacientului a rămas deschisă pentru a corecta câmpurile invalide.",
+          type: "warning",
+          id: Date.now(),
+        });
+      } else {
+        setSuccessMessage(
+          isMedicalRecordModalOpen
+            ? "Documentul și fișa pacientului au fost salvate cu succes!"
+            : "Documentul a fost salvat cu succes în registru și în fișa pacientului!"
+        );
+      }
     } else if (activeAppointment?.id) {
       const activeAppId = activeAppointment.id;
       const appSeenPayload = {
@@ -23363,10 +23690,12 @@ export default function App() {
       setActiveAppointment((prev) =>
         prev && prev.id === activeAppId ? { ...prev, ...appSeenPayload } : prev
       );
+      setDocumentForm(finalFormValues);
+      setSuccessMessage("Documentul a fost salvat cu succes în registru!");
+    } else {
+      setDocumentForm(finalFormValues);
+      setSuccessMessage("Documentul a fost salvat cu succes în registru!");
     }
-
-    setDocumentForm(finalFormValues);
-    setSuccessMessage("Documentul a fost salvat cu succes în registru și în fișa pacientului!");
 
     const currentDocType = activeDocumentModal;
     setActiveDocumentModal(null);
@@ -23520,6 +23849,7 @@ export default function App() {
         lockedByName: profile?.displayName || (profile as any)?.name || profile?.role || "Utilizator",
         lockedByUid: currentUid,
         lockedAt: new Date().toISOString(),
+        lockedAtMs: Date.now(),
       }).catch((err) => console.warn("Notice setting slot lock:", err));
     }
 
@@ -23639,6 +23969,7 @@ export default function App() {
         }
         try {
           localStorage.setItem("clinic_doctor_configs", JSON.stringify(updated));
+          localStorage.setItem("clinic_doctor_configs_last_sync", String(Date.now()));
         } catch {}
         return updated;
       });
@@ -23918,21 +24249,17 @@ export default function App() {
           merge: true,
         }),
       );
-      // Curăță cheile operaționale vechi din documentul public settings/clinic
-      const cleanupLegacyKeys: Record<string, any> = {};
-      STAFF_PREFERENCE_KEYS.forEach((k) => {
-        if ((publicClinicCfgRef.current as any)[k] !== undefined) {
-          cleanupLegacyKeys[k] = deleteField();
-          delete (publicClinicCfgRef.current as any)[k];
-        }
-      });
-      if (Object.keys(cleanupLegacyKeys).length > 0) {
-        writeOps.push(
-          setDoc(doc(db, "settings", "clinic"), cleanupLegacyKeys, { merge: true }).catch(() => {}),
-        );
-      }
     }
     await Promise.all(writeOps);
+    try {
+      const nowStr = String(Date.now());
+      if (Object.keys(publicFields).length > 0) {
+        localStorage.setItem("clinic_config_last_sync_public", nowStr);
+      }
+      if (Object.keys(staffFields).length > 0) {
+        localStorage.setItem("clinic_config_last_sync_staff", nowStr);
+      }
+    } catch {}
   };
 
   const [isCleaningLogs, setIsCleaningLogs] = useState(false);
@@ -23982,15 +24309,11 @@ export default function App() {
         deletedConnection += chunk.length;
       }
 
-      // 3. reception_alerts (query numeric createdAt + fallback legacy ISO string createdAt)
-      const [alertNumSnap, alertStrSnap] = await Promise.all([
-        getDocs(query(collection(db, "reception_alerts"), where("createdAt", "<", cutoffDate.getTime()))),
-        getDocs(query(collection(db, "reception_alerts"), where("createdAt", "<", cutoffISO))),
-      ]);
-      const alertRefsMap = new Map<string, any>();
-      alertNumSnap.docs.forEach((d) => alertRefsMap.set(d.id, d.ref));
-      alertStrSnap.docs.forEach((d) => alertRefsMap.set(d.id, d.ref));
-      const alertBatchDocs = Array.from(alertRefsMap.values());
+      // 3. reception_alerts (query numeric createdAt)
+      const alertNumSnap = await getDocs(
+        query(collection(db, "reception_alerts"), where("createdAt", "<", cutoffDate.getTime())),
+      );
+      const alertBatchDocs = alertNumSnap.docs.map((d) => d.ref);
 
       for (let i = 0; i < alertBatchDocs.length; i += 300) {
         const chunk = alertBatchDocs.slice(i, i + 300);
@@ -24159,7 +24482,7 @@ export default function App() {
     const backupData = {
       appointments: exportAppointments,
       medicalRecords: exportRecords,
-      availableUsers: availableUsers.map(({ pass: _plain, ...rest }) => rest),
+      availableUsers: availableUsers.map((u) => ({ ...u })),
       configs,
       clinicConfig,
       frameStockList,
@@ -24524,8 +24847,22 @@ export default function App() {
             setAppointments(json.appointments);
             setMedicalRecords(json.medicalRecords);
             if (sanitizedUsers) updateUsersStateAndCache(sanitizedUsers);
-            if (json.configs) setConfigs(json.configs);
-            if (json.clinicConfig) setClinicConfig(json.clinicConfig);
+            if (json.configs) {
+              setConfigs(json.configs);
+              try {
+                localStorage.setItem("clinic_doctor_configs", JSON.stringify(json.configs));
+                localStorage.setItem("clinic_doctor_configs_last_sync", String(Date.now()));
+              } catch {}
+            }
+            if (json.clinicConfig) {
+              setClinicConfig(json.clinicConfig);
+              try {
+                localStorage.setItem("clinic_config_cache", JSON.stringify(json.clinicConfig));
+                localStorage.setItem("opticenter_clinic_config", JSON.stringify(json.clinicConfig));
+                localStorage.setItem("clinic_config_last_sync_public", String(Date.now()));
+                localStorage.setItem("clinic_config_last_sync_staff", String(Date.now()));
+              } catch {}
+            }
             if (Array.isArray(json.frameStockList)) {
               setFrameStockList(json.frameStockList);
             }
@@ -24552,6 +24889,320 @@ export default function App() {
     reader.readAsText(file);
     e.target.value = "";
   };
+
+  // --- Unificare Fișe Pacient Duplicate & Contor Consulturi Nefinalizate Azi ---
+  const [isMergePatientsModalOpen, setIsMergePatientsModalOpen] = useState(false);
+  const [mergeInitialPrimaryId, setMergeInitialPrimaryId] = useState<string | null>(null);
+  const [isUnfinishedConsultsModalOpen, setIsUnfinishedConsultsModalOpen] = useState(false);
+
+  const unfinishedTodayConsultations = useMemo(() => {
+    if (!profile) return [];
+    const allowed =
+      profile.role === "admin" ||
+      profile.role === "frontdesk" ||
+      isDoctorProfileRole(profile.role);
+    if (!allowed) return [];
+    const now = new Date();
+    const isDoctorRole = isDoctorProfileRole(profile.role);
+
+    return appointments
+      .filter((app) => {
+        if (app.status !== "scheduled" || !app.startTime) return false;
+        if (app.ignoreSeen || app.forceSeen) return false;
+        if (isDoctorRole && app.doctorId !== profile.role) return false;
+        const startDate = parseISO(app.startTime);
+        if (isNaN(startDate.getTime())) return false;
+        if (!isSameDay(startDate, now)) return false;
+        if (startDate.getTime() > now.getTime()) return false;
+        const slotMeta = slotMetadataMap.get(app.id);
+        if (slotMeta?.patientRecordForToday || slotMeta?.hasMedicalReportToday) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+  }, [appointments, profile, slotMetadataMap]);
+
+  const mergeDuplicatePatients = useCallback(
+    async (primaryId: string, duplicateId: string) => {
+      if (!primaryId || !duplicateId || primaryId === duplicateId) {
+        throw new Error("Selectați două fișe distincte pentru unificare.");
+      }
+
+      const [primarySnap, dupSnap] = await Promise.all([
+        getDoc(doc(db, "medicalRecords", primaryId)),
+        getDoc(doc(db, "medicalRecords", duplicateId)),
+      ]);
+
+      const primaryBase =
+        (primarySnap.exists()
+          ? ({ id: primarySnap.id, ...primarySnap.data() } as MedicalRecord)
+          : medicalRecords.find((r) => r.id === primaryId)) || null;
+      const dupBase =
+        (dupSnap.exists()
+          ? ({ id: dupSnap.id, ...dupSnap.data() } as MedicalRecord)
+          : medicalRecords.find((r) => r.id === duplicateId)) || null;
+
+      if (!primaryBase || !dupBase) {
+        throw new Error("Una dintre fișele selectate nu mai există în baza de date.");
+      }
+
+      const mergeHistoryUnique = <T extends Record<string, any>>(
+        a: T[] = [],
+        b: T[] = [],
+        keyFn: (item: T) => string,
+      ) => {
+        const seen = new Set<string>();
+        const combined: T[] = [];
+        [...a, ...b].forEach((item) => {
+          if (!item) return;
+          const k = keyFn(item);
+          if (!seen.has(k)) {
+            seen.add(k);
+            combined.push(item);
+          }
+        });
+        return combined;
+      };
+
+      const mergedPrescriptions = mergeHistoryUnique(
+        primaryBase.prescriptionHistory || [],
+        dupBase.prescriptionHistory || [],
+        (p) => `${p.date || ""}|${p.od?.sph || ""}|${p.os?.sph || ""}|${p.diagnostic || ""}`,
+      ).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+
+      const mergedOrders = mergeHistoryUnique(
+        primaryBase.orderHistory || [],
+        dupBase.orderHistory || [],
+        (o) => String(o.orderNumber || `${o.orderDate || o.createdAt || ""}|${o.total || ""}`),
+      ).sort((a, b) =>
+        String(b.orderDate || b.createdAt || "").localeCompare(
+          String(a.orderDate || a.createdAt || ""),
+        ),
+      );
+
+      const mergedAxialHistory = mergeHistoryUnique(
+        (primaryBase as any).axialLengthHistory || [],
+        (dupBase as any).axialLengthHistory || [],
+        (x) => `${x.date || ""}|${x.od || ""}|${x.os || ""}`,
+      ).sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+
+      const mergedAllergies = Array.from(
+        new Set(
+          [primaryBase.allergiesAndConditions, dupBase.allergiesAndConditions]
+            .map((v) => (v || "").trim())
+            .filter(Boolean),
+        ),
+      ).join("; ");
+
+      const finalName = primaryBase.patientName || dupBase.patientName;
+      const finalPhone = primaryBase.patientPhone || dupBase.patientPhone || "";
+      const finalCnp = primaryBase.patientCnp || dupBase.patientCnp || "";
+      const finalBirthDate = primaryBase.patientBirthDate || dupBase.patientBirthDate || "";
+      const finalSex = primaryBase.patientSex || dupBase.patientSex || "";
+      const finalAge = primaryBase.patientAge ?? dupBase.patientAge;
+
+      const mergedRecord = removeUndefined({
+        ...dupBase,
+        ...primaryBase,
+        id: primaryId,
+        patientName: finalName,
+        patientNameNormalized: normalizePatientName(finalName),
+        patientPhone: finalPhone,
+        patientCnp: finalCnp,
+        patientBirthDate: finalBirthDate,
+        patientSex: finalSex,
+        patientAge: finalAge,
+        allergiesAndConditions: mergedAllergies,
+        gdprSigned: Boolean(primaryBase.gdprSigned || dupBase.gdprSigned),
+        gdprSignature: primaryBase.gdprSignature || dupBase.gdprSignature || undefined,
+        gdprSignedAt: primaryBase.gdprSignedAt || dupBase.gdprSignedAt || undefined,
+        glassesOrder: primaryBase.glassesOrder || dupBase.glassesOrder || undefined,
+        prescriptionHistory: mergedPrescriptions,
+        orderHistory: mergedOrders,
+        ...(mergedAxialHistory.length > 0 ? { axialLengthHistory: mergedAxialHistory } : {}),
+        updatedAt: new Date().toISOString(),
+      }) as MedicalRecord;
+
+      await setDoc(doc(db, "medicalRecords", primaryId), mergedRecord, { merge: true });
+
+      // Mută referințele din programări, documente medicale, alerte și comenzi standalone către pacientul principal
+      const dupNameTrim = (dupBase.patientName || "").trim();
+      const [
+        appsByRecId,
+        appsByName,
+        docsByPatientId,
+        docsByName,
+        alertsById,
+        alertsByName,
+        ordersById,
+        ordersByName,
+      ] = await Promise.all([
+        getDocs(query(collection(db, "appointments"), where("medicalRecordId", "==", duplicateId))).catch(() => null),
+        dupNameTrim
+          ? getDocs(query(collection(db, "appointments"), where("patientName", "==", dupNameTrim))).catch(() => null)
+          : Promise.resolve(null),
+        getDocs(query(collection(db, "medicalDocuments"), where("patientId", "==", duplicateId))).catch(() => null),
+        dupNameTrim
+          ? getDocs(query(collection(db, "medicalDocuments"), where("patientName", "==", dupNameTrim))).catch(() => null)
+          : Promise.resolve(null),
+        getDocs(query(collection(db, "reception_alerts"), where("patientId", "==", duplicateId))).catch(() => null),
+        dupNameTrim
+          ? getDocs(query(collection(db, "reception_alerts"), where("patientName", "==", dupNameTrim))).catch(() => null)
+          : Promise.resolve(null),
+        getDocs(query(collection(db, "glasses_orders"), where("patientId", "==", duplicateId))).catch(() => null),
+        dupNameTrim
+          ? getDocs(query(collection(db, "glasses_orders"), where("patientName", "==", dupNameTrim))).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      const dupPhoneNorm = normalizePhone(dupBase.patientPhone);
+      const belongsToDup = (d: any, matchedById: boolean) => {
+        if (matchedById) return true;
+        const dPhone = normalizePhone(d?.patientPhone);
+        if (dupPhoneNorm && dPhone && dupPhoneNorm !== dPhone) return false;
+        if (dupBase.patientCnp && d?.patientCnp && dupBase.patientCnp !== d.patientCnp) return false;
+        return true;
+      };
+
+      const batchOps: Array<{ col: string; id: string; data: Record<string, any> }> = [];
+      const seenKeys = new Set<string>();
+      const queueUpdate = (col: string, id: string, data: Record<string, any>) => {
+        const key = `${col}/${id}`;
+        if (seenKeys.has(key)) return;
+        seenKeys.add(key);
+        batchOps.push({ col, id, data: removeUndefined(data) });
+      };
+
+      const updatedAppIds = new Set<string>();
+      appsByRecId?.docs.forEach((d) => {
+        updatedAppIds.add(d.id);
+        queueUpdate("appointments", d.id, {
+          medicalRecordId: primaryId,
+          patientName: finalName,
+          patientNameNormalized: normalizePatientName(finalName),
+          patientPhone: finalPhone || d.data().patientPhone,
+          patientCnp: finalCnp || d.data().patientCnp,
+          patientBirthDate: finalBirthDate || d.data().patientBirthDate,
+        });
+      });
+      appsByName?.docs.forEach((d) => {
+        if (!belongsToDup(d.data(), false)) return;
+        updatedAppIds.add(d.id);
+        queueUpdate("appointments", d.id, {
+          medicalRecordId: primaryId,
+          patientName: finalName,
+          patientNameNormalized: normalizePatientName(finalName),
+          patientPhone: finalPhone || d.data().patientPhone,
+          patientCnp: finalCnp || d.data().patientCnp,
+          patientBirthDate: finalBirthDate || d.data().patientBirthDate,
+        });
+      });
+
+      const updatedDocIds = new Set<string>();
+      docsByPatientId?.docs.forEach((d) => {
+        updatedDocIds.add(d.id);
+        queueUpdate("medicalDocuments", d.id, {
+          patientId: primaryId,
+          patientName: finalName,
+          patientNameNormalized: normalizePatientName(finalName),
+          patientPhone: finalPhone || d.data().patientPhone,
+        });
+      });
+      docsByName?.docs.forEach((d) => {
+        if (!belongsToDup(d.data(), false)) return;
+        updatedDocIds.add(d.id);
+        queueUpdate("medicalDocuments", d.id, {
+          patientId: primaryId,
+          patientName: finalName,
+          patientNameNormalized: normalizePatientName(finalName),
+          patientPhone: finalPhone || d.data().patientPhone,
+        });
+      });
+
+      alertsById?.docs.forEach((d) => {
+        queueUpdate("reception_alerts", d.id, {
+          patientId: primaryId,
+          patientName: finalName,
+        });
+      });
+      alertsByName?.docs.forEach((d) => {
+        if (!belongsToDup(d.data(), false)) return;
+        queueUpdate("reception_alerts", d.id, {
+          patientId: primaryId,
+          patientName: finalName,
+        });
+      });
+
+      ordersById?.docs.forEach((d) => {
+        queueUpdate("glasses_orders", d.id, {
+          patientId: primaryId,
+          patientName: finalName,
+          patientPhone: finalPhone || d.data().patientPhone,
+        });
+      });
+      ordersByName?.docs.forEach((d) => {
+        if (!belongsToDup(d.data(), false)) return;
+        queueUpdate("glasses_orders", d.id, {
+          patientId: primaryId,
+          patientName: finalName,
+          patientPhone: finalPhone || d.data().patientPhone,
+        });
+      });
+
+      for (let i = 0; i < batchOps.length; i += 400) {
+        const batch = writeBatch(db);
+        batchOps.slice(i, i + 400).forEach((op) => {
+          batch.update(doc(db, op.col, op.id), op.data);
+        });
+        await batch.commit();
+      }
+
+      await deleteDoc(doc(db, "medicalRecords", duplicateId));
+
+      setMedicalRecords((prev) => [
+        mergedRecord,
+        ...prev.filter((r) => r.id !== primaryId && r.id !== duplicateId),
+      ]);
+      if (updatedAppIds.size > 0) {
+        setAppointments((prev) =>
+          prev.map((a) =>
+            updatedAppIds.has(a.id)
+              ? {
+                  ...a,
+                  medicalRecordId: primaryId,
+                  patientName: finalName,
+                  patientPhone: finalPhone || a.patientPhone,
+                  patientCnp: finalCnp || a.patientCnp,
+                  patientBirthDate: finalBirthDate || a.patientBirthDate,
+                }
+              : a,
+          ),
+        );
+      }
+      if (updatedDocIds.size > 0) {
+        setMedicalDocuments((prev) =>
+          prev.map((d) =>
+            updatedDocIds.has(d.id)
+              ? {
+                  ...d,
+                  patientId: primaryId,
+                  patientName: finalName,
+                  patientPhone: finalPhone || d.patientPhone,
+                }
+              : d,
+          ),
+        );
+      }
+
+      await logActivity(
+        "Unificare Fișe Pacient",
+        `Fișa duplicată „${dupBase.patientName}” (${dupBase.patientPhone || "fără tel"}) a fost unită în fișa principală „${finalName}” (${finalPhone || "fără tel"}).`,
+      );
+      setSuccessMessage(`Fișele au fost unite cu succes în dosarul „${finalName}”.`);
+    },
+    [medicalRecords, logActivity],
+  );
 
   if (standalonePortalBypass && googleUser && (!profile || profile.role === "patient")) {
     const activePatientProfile: UserProfile = profile || {
@@ -24962,7 +25613,11 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  const email = googleUser?.email || "pacient@opticenter.ro";
+                  const email = (googleUser?.email || "").trim();
+                  if (!email) {
+                    setErrorMessage("Contul Google nu are o adresă de email validă.");
+                    return;
+                  }
                   const newProfile: UserProfile = {
                     uid: "patient_" + email,
                     displayName: googleUser?.displayName || email,
@@ -24973,11 +25628,13 @@ export default function App() {
                   try {
                     localStorage.setItem("clinic_login_type", "patient");
                     localStorage.setItem("clinic_last_interaction_ts", Date.now().toString());
+                    localStorage.removeItem("clinic_user");
                   } catch {}
                   setIsAutoClosedForInactivity(false);
                   setProfile(newProfile);
-                  sessionStorage.setItem("clinic_user", JSON.stringify(newProfile));
-                  localStorage.setItem("clinic_user", JSON.stringify(newProfile));
+                  try {
+                    sessionStorage.setItem("clinic_user", JSON.stringify(newProfile));
+                  } catch {}
                 }}
                 className="w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 px-4 rounded-xl transition-all shadow-md active:scale-[0.98] cursor-pointer text-xs"
               >
@@ -25158,7 +25815,11 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              const email = googleUser?.email || "pacient@opticenter.ro";
+              const email = (googleUser?.email || "").trim();
+              if (!email) {
+                setErrorMessage("Contul Google nu are o adresă de email validă.");
+                return;
+              }
               const newProfile: UserProfile = {
                 uid: "patient_" + email,
                 displayName: email,
@@ -25168,11 +25829,13 @@ export default function App() {
               };
               try {
                 localStorage.setItem("clinic_last_interaction_ts", Date.now().toString());
+                localStorage.removeItem("clinic_user");
               } catch {}
               setIsAutoClosedForInactivity(false);
               setProfile(newProfile);
-              sessionStorage.setItem("clinic_user", JSON.stringify(newProfile));
-              localStorage.setItem("clinic_user", JSON.stringify(newProfile));
+              try {
+                sessionStorage.setItem("clinic_user", JSON.stringify(newProfile));
+              } catch {}
             }}
             className={cn(
               "flex items-center gap-2 py-2 px-3.5 rounded-xl font-bold text-xs transition-all border cursor-pointer shadow-2xs active:scale-95",
@@ -26514,6 +27177,25 @@ export default function App() {
                       title="Istoric Programări"
                     >
                       <CalendarClock className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+
+                  {unfinishedTodayConsultations.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setIsUnfinishedConsultsModalOpen(true)}
+                      className={cn(
+                        "px-2.5 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer",
+                        darkMode
+                          ? "bg-amber-950/50 border-amber-800/70 text-amber-300 hover:bg-amber-900/50"
+                          : "bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100",
+                      )}
+                      title="Consulturi de astăzi fără fișă salvată"
+                    >
+                      <ClipboardList className="w-3.5 h-3.5" />
+                      <span className="text-[10px] tracking-tight whitespace-nowrap">
+                        {unfinishedTodayConsultations.length} fără fișă
+                      </span>
                     </button>
                   )}
 
@@ -28285,6 +28967,25 @@ export default function App() {
                   </p>
                 </div>
                 <div className="flex items-center gap-3">
+                  {(profile?.role === "admin" || isDoctor) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMergeInitialPrimaryId(null);
+                        setIsMergePatientsModalOpen(true);
+                      }}
+                      className={cn(
+                        "flex items-center gap-1.5 px-3 py-2.5 rounded-xl font-bold transition-all text-xs border cursor-pointer",
+                        darkMode
+                          ? "bg-slate-800 border-slate-700 text-blue-300 hover:bg-slate-700"
+                          : "bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100",
+                      )}
+                      title="Unește două fișe duplicate ale aceluiași pacient"
+                    >
+                      <GitMerge className="w-4 h-4" />
+                      <span>Unește fișe</span>
+                    </button>
+                  )}
                   <button
                     onClick={() => openNewPatientModal(searchName, searchPhone)}
                     className={cn(
@@ -31847,15 +32548,11 @@ export default function App() {
                                               type={visiblePasswords[user.id] ? "text" : "password"}
                                               autoComplete="new-password"
                                               placeholder={
-                                              user.passHash
+                                              user.hasPassword
                                                 ? "Parolă nouă (opțional)"
                                                 : "Parolă..."
                                             }
-                                            value={
-                                              passwordDrafts[user.id] ??
-                                              user.pass ??
-                                              ""
-                                            }
+                                            value={passwordDrafts[user.id] ?? ""}
                                             onChange={(e) =>
                                               setPasswordDrafts((prev) => ({
                                                 ...prev,
@@ -31865,12 +32562,8 @@ export default function App() {
                                             onKeyDown={async (e) => {
                                               if (e.key === "Enter") {
                                                 e.preventDefault();
-                                                const newPass = (
-                                                  passwordDrafts[user.id] !== undefined
-                                                    ? passwordDrafts[user.id]
-                                                    : user.pass ?? ""
-                                                ).trim();
-                                                if (!newPass && !user.passHash) {
+                                                const newPass = (passwordDrafts[user.id] ?? "").trim();
+                                                if (!newPass && !user.hasPassword) {
                                                   setErrorMessage("Parola nu poate fi goală!");
                                                   return;
                                                 }
@@ -31888,11 +32581,11 @@ export default function App() {
                                                 updateUsersStateAndCache((prev) =>
                                                   prev.map((u) => {
                                                     if (u.id !== user.id) return u;
-                                                    if (newHash) {
-                                                      const { pass: _plain, ...rest } = u;
-                                                      return { ...rest, name: cleanName, passHash: newHash };
-                                                    }
-                                                    return { ...u, name: cleanName };
+                                                    return {
+                                                      ...u,
+                                                      name: cleanName,
+                                                      hasPassword: Boolean(u.hasPassword || newHash),
+                                                    };
                                                   }),
                                                 );
                                                 setPasswordDrafts((prev) => {
@@ -31935,12 +32628,8 @@ export default function App() {
                                         <div className="flex items-end gap-1">
                                           <button
                                             onClick={async () => {
-                                              const newPass = (
-                                                passwordDrafts[user.id] !== undefined
-                                                  ? passwordDrafts[user.id]
-                                                  : user.pass ?? ""
-                                              ).trim();
-                                              if (!newPass && !user.passHash) {
+                                              const newPass = (passwordDrafts[user.id] ?? "").trim();
+                                              if (!newPass && !user.hasPassword) {
                                                 setErrorMessage("Parola nu poate fi goală!");
                                                 return;
                                               }
@@ -31958,11 +32647,11 @@ export default function App() {
                                               updateUsersStateAndCache((prev) =>
                                                 prev.map((u) => {
                                                   if (u.id !== user.id) return u;
-                                                  if (newHash) {
-                                                    const { pass: _plain, ...rest } = u;
-                                                    return { ...rest, name: cleanName, passHash: newHash };
-                                                  }
-                                                  return { ...u, name: cleanName };
+                                                  return {
+                                                    ...u,
+                                                    name: cleanName,
+                                                    hasPassword: Boolean(u.hasPassword || newHash),
+                                                  };
                                                 }),
                                               );
                                               setPasswordDrafts((prev) => {
@@ -32004,7 +32693,7 @@ export default function App() {
                                           setEditUserName(user.name);
                                           setPasswordDrafts((prev) => ({
                                             ...prev,
-                                            [user.id]: user.pass ?? "",
+                                            [user.id]: "",
                                           }));
                                         }}
                                       >
@@ -32026,13 +32715,11 @@ export default function App() {
                                           </div>
                                           <div className="flex items-center gap-2">
                                             <span className="text-[10px] font-mono text-slate-500">
-                                              {user.passHash && !user.pass
+                                              {user.hasPassword
                                                 ? (visiblePasswords[user.id]
                                                     ? "Criptată (SHA-256)"
                                                     : "••••••")
-                                                : visiblePasswords[user.id]
-                                                  ? user.pass
-                                                  : "••••"}
+                                                : "Nesetată"}
                                             </span>
                                             <button
                                               onClick={(e) => {
@@ -33227,7 +33914,7 @@ export default function App() {
                                         <input
                                           type={visiblePasswords[userAccount.id] ? "text" : "password"}
                                           autoComplete="new-password"
-                                          value={passwordDrafts[userAccount.id] ?? userAccount.pass ?? ""}
+                                          value={passwordDrafts[userAccount.id] ?? ""}
                                           onChange={(e) => {
                                             const val = e.target.value;
                                             setPasswordDrafts((prev) => ({ ...prev, [userAccount.id]: val }));
@@ -33235,9 +33922,9 @@ export default function App() {
                                           onKeyDown={async (e) => {
                                             if (e.key === "Enter") {
                                               e.preventDefault();
-                                              const p = (passwordDrafts[userAccount.id] ?? userAccount.pass ?? "").trim();
+                                              const p = (passwordDrafts[userAccount.id] ?? "").trim();
                                               if (!p) {
-                                                if (userAccount.passHash) {
+                                                if (userAccount.hasPassword) {
                                                   setSuccessMessage("Parola existentă este păstrată.");
                                                 } else {
                                                   setErrorMessage("Parola nu poate fi goală!");
@@ -33249,8 +33936,7 @@ export default function App() {
                                               updateUsersStateAndCache((prev) =>
                                                 prev.map((u) => {
                                                   if (u.id !== userAccount.id) return u;
-                                                  const { pass: _plain, ...rest } = u;
-                                                  return { ...rest, passHash: newHash };
+                                                  return { ...u, hasPassword: true };
                                                 })
                                               );
                                               setPasswordDrafts((prev) => {
@@ -33261,8 +33947,8 @@ export default function App() {
                                               setSuccessMessage("Parolă medic salvată!");
                                             }
                                           }}
-                                          placeholder={userAccount.passHash ? "Parolă nouă..." : "Parolă"}
-                                          title={userAccount.passHash ? "Introduceți o parolă nouă pentru a o schimba" : "Parolă medic"}
+                                          placeholder={userAccount.hasPassword ? "Parolă nouă..." : "Parolă"}
+                                          title={userAccount.hasPassword ? "Introduceți o parolă nouă pentru a o schimba" : "Parolă medic"}
                                           className={cn(
                                             "w-24 text-xs font-mono font-bold bg-transparent outline-none",
                                             darkMode ? "text-slate-100" : "text-slate-900"
@@ -33309,8 +33995,7 @@ export default function App() {
                                           updateUsersStateAndCache((prev) =>
                                             prev.map((u) => {
                                               if (u.id !== userAccount.id) return u;
-                                              const { pass: _plain, ...rest } = u;
-                                              return { ...rest, passHash: newHash };
+                                              return { ...u, hasPassword: true };
                                             })
                                           );
                                         }
@@ -36072,6 +36757,7 @@ export default function App() {
                           const updated = Array.from(map.values());
                           try {
                             localStorage.setItem("clinic_doctor_configs", JSON.stringify(updated));
+                            localStorage.setItem("clinic_doctor_configs_last_sync", String(Date.now()));
                           } catch {}
                           return updated;
                         });
@@ -36094,7 +36780,7 @@ export default function App() {
                                 ...(cleanEditName ? { name: cleanEditName } : {}),
                               };
                               savedStateUpdatesById[userId] = {
-                                ...(newHash ? { passHash: newHash } : {}),
+                                ...(newHash ? { hasPassword: true } : {}),
                                 ...(cleanEditName ? { name: cleanEditName } : {}),
                               };
                               await setDoc(doc(db, "users", userId), firestoreUpdates, { merge: true }).catch((err) =>
@@ -36107,10 +36793,6 @@ export default function App() {
                               prev.map((u) => {
                                 const upd = savedStateUpdatesById[u.id];
                                 if (!upd) return u;
-                                if (upd.passHash) {
-                                  const { pass: _plain, ...rest } = u;
-                                  return { ...rest, ...upd };
-                                }
                                 return { ...u, ...upd };
                               }),
                             );
@@ -37481,7 +38163,10 @@ export default function App() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setIsMyopiaChartOpen(false)}
+                    onClick={() => {
+                      setIsMyopiaChartOpen(false);
+                      setMyopiaModalTab("axial");
+                    }}
                     className={cn(
                       "p-2 rounded-full transition-colors",
                       darkMode
@@ -37545,13 +38230,19 @@ export default function App() {
                     >
                       <MyopiaTrajectorySimulator
                         record={currentMedicalRecord}
+                        medicalRecords={medicalRecords}
+                        activePrescriptionIndex={activePrescriptionIndex}
+                        isArchiveLoaded={hasLoadedMedicalRecordsArchive || hasLoadedAllHistory}
                         darkMode={darkMode}
                       />
                     </Suspense>
                     <div className="mt-6 flex justify-end border-t border-slate-200 dark:border-slate-800/60 pt-4">
                       <button
                         type="button"
-                        onClick={() => setIsMyopiaChartOpen(false)}
+                        onClick={() => {
+                          setIsMyopiaChartOpen(false);
+                          setMyopiaModalTab("axial");
+                        }}
                         className="px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl transition-all shadow-lg shadow-blue-900/20"
                       >
                         Închide
@@ -37602,7 +38293,10 @@ export default function App() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setIsMyopiaChartOpen(false)}
+                      onClick={() => {
+                        setIsMyopiaChartOpen(false);
+                        setMyopiaModalTab("axial");
+                      }}
                       className={cn(
                         "mt-10 text-xs font-bold uppercase tracking-wider underline cursor-pointer",
                         darkMode ? "text-slate-400 hover:text-slate-300" : "text-slate-500 hover:text-slate-700"
@@ -38079,7 +38773,10 @@ export default function App() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setIsMyopiaChartOpen(false)}
+                    onClick={() => {
+                      setIsMyopiaChartOpen(false);
+                      setMyopiaModalTab("axial");
+                    }}
                     className="px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl transition-all shadow-lg shadow-blue-900/20"
                   >
                     Închide
@@ -38118,6 +38815,7 @@ export default function App() {
         darkMode={darkMode}
         handleSaveAndPrintDocument={handleSaveAndPrintDocument}
         syncPatientUniversal={syncPatientUniversal}
+        doctorOptions={dynamicDocumentDoctorOptions}
       />
 
       {/* GDPR Consent Form Modal */}
@@ -38168,6 +38866,31 @@ export default function App() {
                 )
         }
         onSave={handleSaveGdpr}
+      />
+
+      {/* Merge Duplicate Patient Records Modal */}
+      <MergePatientsModal
+        isOpen={isMergePatientsModalOpen}
+        onClose={() => {
+          setIsMergePatientsModalOpen(false);
+          setMergeInitialPrimaryId(null);
+        }}
+        darkMode={darkMode}
+        medicalRecords={medicalRecords}
+        onMerge={mergeDuplicatePatients}
+        hasLoadedFullArchive={hasLoadedMedicalRecordsArchive || hasLoadedAllHistory}
+        onLoadFullArchive={() => ensureMedicalRecordsArchiveLoaded(false)}
+        initialPrimaryId={mergeInitialPrimaryId}
+      />
+
+      {/* Unfinished Today Consultations Modal */}
+      <UnfinishedConsultsModal
+        isOpen={isUnfinishedConsultsModalOpen}
+        onClose={() => setIsUnfinishedConsultsModalOpen(false)}
+        darkMode={darkMode}
+        appointments={unfinishedTodayConsultations}
+        getDoctorName={getDoctorName}
+        onOpenRecord={(app) => openMedicalRecord(app)}
       />
       </Suspense>
 

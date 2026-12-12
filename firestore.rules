@@ -27,7 +27,10 @@ service cloud.firestore {
     }
 
     function isValidDocId(docId) {
-      return docId is string && docId.size() > 0 && docId.size() <= 200;
+      return docId is string &&
+             docId.size() > 0 &&
+             docId.size() <= 200 &&
+             !docId.matches('.*(/|\\.\\.).*');
     }
 
     function isValidPhone(phone) {
@@ -72,8 +75,8 @@ service cloud.firestore {
     function isValidClinicSettings(data) {
       return data is map &&
              data.keys().size() <= 60 &&
-             (!('logoUrl' in data) || data.logoUrl is string) &&
-             (!('secondaryLogoUrl' in data) || data.secondaryLogoUrl is string);
+             (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 800000)) &&
+             (!('secondaryLogoUrl' in data) || (data.secondaryLogoUrl is string && data.secondaryLogoUrl.size() <= 800000));
     }
 
     function isValidMedicalRecord(data) {
@@ -151,7 +154,10 @@ service cloud.firestore {
              data.keys().size() <= 15 &&
              isNonEmptyString(data.doctorId, 60) &&
              isNonEmptyString(data.slotTime, 60) &&
-             isNonEmptyString(data.lockedByUid, 120);
+             isNonEmptyString(data.lockedByUid, 120) &&
+             (!('lockedByName' in data) || (data.lockedByName is string && data.lockedByName.size() <= 120)) &&
+             (!('lockedAt' in data) || (data.lockedAt is string && data.lockedAt.size() <= 60)) &&
+             (!('lockedAtMs' in data) || data.lockedAtMs is number);
     }
 
     function isValidSlotAvailability(data) {
@@ -187,18 +193,31 @@ service cloud.firestore {
                        (isClinicStaff() ||
                         (isVerifiedSignedIn() &&
                          request.resource.data.status == 'pending_validation' &&
-                         request.resource.data.bookedByUid == request.auth.uid));
+                         request.resource.data.bookedByUid == request.auth.uid &&
+                         request.resource.data.isOnline == true &&
+                         request.resource.data.gdprSigned == true &&
+                         !('medicalRecordId' in request.resource.data) &&
+                         !('forceSeen' in request.resource.data) &&
+                         !('isControl' in request.resource.data) &&
+                         !('isGratis' in request.resource.data) &&
+                         !('isConsultComplet' in request.resource.data)));
       allow update: if isClinicStaff() && isValidDocId(appointmentId) && isValidAppointment(request.resource.data);
       allow delete: if isClinicStaff() && isValidDocId(appointmentId);
     }
 
     // Anonymized Slot Availability Collection (Zero PII: strictly doctorId, startTime, endTime, status for Patient Portal)
     match /slot_availability/{slotId} {
-      allow read: if isSignedIn();
+      allow read: if isVerifiedSignedIn();
       allow create: if isValidDocId(slotId) &&
                        isValidSlotAvailability(request.resource.data) &&
                        (isClinicStaff() ||
-                        (isVerifiedSignedIn() && request.resource.data.status == 'pending_validation'));
+                        (isVerifiedSignedIn() &&
+                         request.resource.data.status == 'pending_validation' &&
+                         existsAfter(/databases/$(database)/documents/appointments/$(slotId)) &&
+                         getAfter(/databases/$(database)/documents/appointments/$(slotId)).data.bookedByUid == request.auth.uid &&
+                         getAfter(/databases/$(database)/documents/appointments/$(slotId)).data.status == 'pending_validation' &&
+                         getAfter(/databases/$(database)/documents/appointments/$(slotId)).data.doctorId == request.resource.data.doctorId &&
+                         getAfter(/databases/$(database)/documents/appointments/$(slotId)).data.startTime == request.resource.data.startTime));
       allow update: if isClinicStaff() && isValidDocId(slotId) && isValidSlotAvailability(request.resource.data);
       allow delete: if isClinicStaff() && isValidDocId(slotId);
     }
@@ -217,9 +236,9 @@ service cloud.firestore {
       allow delete: if isClinicStaff() && isValidDocId(documentId);
     }
 
-    // Configs Collection (Schedules readable for Patient Portal; writable ONLY by Clinic Staff)
+    // Configs Collection (Schedules readable for verified Patient Portal users; writable ONLY by Clinic Staff)
     match /configs/{configId} {
-      allow read: if isSignedIn();
+      allow read: if isVerifiedSignedIn();
       allow create, update: if isClinicStaff() && isValidDocId(configId) && isValidConfig(request.resource.data);
       allow delete: if isClinicStaff() && isValidDocId(configId);
     }
@@ -294,13 +313,26 @@ service cloud.firestore {
       allow delete: if isClinicStaff() && isValidDocId(logId);
     }
 
-    // Slot Locks Collection (Staff can list/manage; Patients can get specific lock during booking transaction with anonymized label)
+    // Slot Locks Collection (Staff can list/manage; Patients can get specific lock and update only own or expired online locks)
     match /slot_locks/{lockId} {
       allow get: if isClinicStaff() || isVerifiedSignedIn();
       allow list: if isClinicStaff();
-      allow create, update: if isValidDocId(lockId) &&
-                               isValidSlotLock(request.resource.data) &&
-                               (isClinicStaff() || (isVerifiedSignedIn() && request.resource.data.lockedByUid == request.auth.uid && request.resource.data.lockedByName == 'Rezervare Online'));
+      allow create: if isValidDocId(lockId) &&
+                       isValidSlotLock(request.resource.data) &&
+                       (isClinicStaff() ||
+                        (isVerifiedSignedIn() &&
+                         request.resource.data.lockedByUid == request.auth.uid &&
+                         request.resource.data.lockedByName == 'Rezervare Online'));
+      allow update: if isValidDocId(lockId) &&
+                       isValidSlotLock(request.resource.data) &&
+                       (isClinicStaff() ||
+                        (isVerifiedSignedIn() &&
+                         request.resource.data.lockedByUid == request.auth.uid &&
+                         request.resource.data.lockedByName == 'Rezervare Online' &&
+                         (resource.data.lockedByUid == request.auth.uid ||
+                          (resource.data.lockedByName == 'Rezervare Online' &&
+                           resource.data.lockedAtMs is number &&
+                           request.time.toMillis() - resource.data.lockedAtMs > 300000))));
       allow delete: if isValidDocId(lockId) &&
                        (isClinicStaff() || (isVerifiedSignedIn() && resource.data.lockedByUid == request.auth.uid));
     }

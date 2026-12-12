@@ -1266,6 +1266,7 @@ export const generateWorkshopTicketPdf = ({
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a6" }); // 105 x 148 mm
   const pageWidth = doc.internal.pageSize.getWidth();
   const normalize = (text: string | undefined): string => normalizeForPDF(text).toUpperCase();
+  const isUrgentOrder = Boolean(order.isUrgent || order.nearIsUrgent);
 
   // Header
   doc.setFillColor(15, 23, 42);
@@ -1274,34 +1275,54 @@ export const generateWorkshopTicketPdf = ({
   doc.setFontSize(10);
   doc.setFont(undefined, "bold");
   doc.text("BON ATELIER / MONTAJ OPTICA", 6, 7);
+  if (isUrgentOrder) {
+    doc.setFillColor(220, 38, 38);
+    doc.roundedRect(pageWidth - 23, 2.5, 18, 5.5, 1, 1, "F");
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(7.5);
+    doc.setFont(undefined, "bold");
+    doc.text("URGENT", pageWidth - 14, 6.2, { align: "center" });
+  }
   doc.setFontSize(7.5);
   doc.setFont(undefined, "normal");
   const clinicTitle = normalize(clinicConfig?.clinicName || "OPTICENTER");
   doc.text(`${clinicTitle}  |  CMD #${normalize(String(order.orderNumber || "-"))}`, 6, 12.5);
 
-  let y = 21;
+  let y = 20.5;
   doc.setTextColor(30, 41, 59);
-  doc.setFontSize(7.5);
+  doc.setFontSize(7.2);
   const placedAt = order.createdAt
     ? safeFormatDate(order.createdAt, "dd.MM.yyyy")
     : format(new Date(), "dd.MM.yyyy");
   const deliveryStr = order.deliveryDate ? safeFormatDate(order.deliveryDate, "dd.MM.yyyy") : "-";
+  const nearDeliveryStr =
+    order.orderType === "both" && order.nearDeliveryDate
+      ? safeFormatDate(order.nearDeliveryDate, "dd.MM.yyyy")
+      : "";
   doc.text(`PLASATA: ${placedAt}`, 6, y);
   doc.setFont(undefined, "bold");
-  doc.text(`GATA: ${deliveryStr}`, pageWidth - 6, y, { align: "right" });
+  doc.text(
+    nearDeliveryStr ? `GATA: ${deliveryStr} / APR ${nearDeliveryStr}` : `GATA: ${deliveryStr}`,
+    pageWidth - 6,
+    y,
+    { align: "right" }
+  );
 
-  y += 4;
+  y += 3.5;
   doc.setFillColor(241, 245, 249);
   doc.rect(5, y, pageWidth - 10, 9, "F");
   doc.setFontSize(8.5);
   doc.text(normalize(record.patientName), 7, y + 4);
-  doc.setFontSize(7);
+  doc.setFontSize(6.8);
   doc.setFont(undefined, "normal");
   doc.text(
     record.patientPhone ? `TEL: ${formatPhoneNumber(record.patientPhone)}` : "TEL: -",
     7,
     y + 7.5
   );
+  if (order.sellerName) {
+    doc.text(`OP: ${normalize(order.sellerName)}`, pageWidth - 7, y + 7.5, { align: "right" });
+  }
 
   y += 12;
 
@@ -1323,25 +1344,29 @@ export const generateWorkshopTicketPdf = ({
     });
     y = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 4 : y + 22;
   } else {
+    const formatPrismCell = (eye?: { prism?: string; base?: string }) => {
+      if (!eye?.prism) return "-";
+      return `${eye.prism}${eye.base ? ` ${normalize(eye.base).slice(0, 4)}` : ""}`;
+    };
     const rows: string[][] = [];
     if (order.orderType !== "near") {
       rows.push([
-        "OD DIST",
+        order.orderType === "progressive_bifocal" ? "OD" : "OD DIST",
         order.od?.sph || "-",
         order.od?.cyl || "-",
         order.od?.axis || "-",
         order.od?.add || "-",
-        order.od?.prism ? `${order.od.prism}${order.od.base || ""}` : "-",
+        formatPrismCell(order.od),
         order.dp_od || order.dp || "-",
         order.fittingHeight_od || "-",
       ]);
       rows.push([
-        "OS DIST",
+        order.orderType === "progressive_bifocal" ? "OS" : "OS DIST",
         order.os?.sph || "-",
         order.os?.cyl || "-",
         order.os?.axis || "-",
         order.os?.add || "-",
-        order.os?.prism ? `${order.os.prism}${order.os.base || ""}` : "-",
+        formatPrismCell(order.os),
         order.dp_os || "-",
         order.fittingHeight_os || "-",
       ]);
@@ -1356,8 +1381,8 @@ export const generateWorkshopTicketPdf = ({
         "-",
         "-",
         isNearOnly
-          ? order.dp_od || order.nearDp_od || order.dp || "-"
-          : order.nearDp_od || order.dpNear || order.dp || "-",
+          ? order.dp_od || order.nearDp_od || order.nearDp || order.dp || "-"
+          : order.nearDp_od || order.nearDp || order.dp || "-",
         isNearOnly
           ? order.fittingHeight_od || order.nearFittingHeight_od || "-"
           : order.nearFittingHeight_od || "-",
@@ -1384,14 +1409,14 @@ export const generateWorkshopTicketPdf = ({
       head: [["Ochi", "SPH", "CYL", "AX", "ADD", "PR", "DP", "H"]],
       body: rows,
       theme: "grid",
-      styles: { fontSize: 6.5, cellPadding: 1, halign: "center" },
-      headStyles: { fillColor: [30, 41, 59], fontSize: 6.5 },
+      styles: { fontSize: 6.4, cellPadding: 0.9, halign: "center" },
+      headStyles: { fillColor: [30, 41, 59], fontSize: 6.4 },
       columnStyles: { 0: { halign: "left", fontStyle: "bold" } },
     });
-    y = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 4 : y + 28;
+    y = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 3.5 : y + 27;
   }
 
-  doc.setFontSize(7.2);
+  doc.setFontSize(7);
   doc.setTextColor(30, 41, 59);
   const frameTypeMap: Record<string, string> = {
     full: "CONTUR INTREG",
@@ -1400,58 +1425,106 @@ export const generateWorkshopTicketPdf = ({
     semi: "PE FIR (NYLON)",
     rimless: "SURUB / CAPSA",
   };
+  const designMap: Record<string, string> = {
+    progressive: "PROGRESIV",
+    bifocal: "BIFOCAL",
+  };
   const details: string[] = [];
   const isBothPairs = order.orderType === "both";
-  if (order.frameCode || order.nearFrameCode) {
-    if (isBothPairs && order.frameCode && order.nearFrameCode) {
-      details.push(`RAME: DIST ${normalize(order.frameCode)} | APR ${normalize(order.nearFrameCode)}`);
-    } else {
-      details.push(`RAMA: ${normalize([order.frameCode, order.nearFrameCode].filter(Boolean).join(" / "))}`);
+
+  if (order.orderType === "contact_lens") {
+    const clBrands = [order.cl_od?.brand, order.cl_os?.brand]
+      .filter(Boolean)
+      .filter((v, i, a) => a.indexOf(v) === i);
+    if (clBrands.length > 0) {
+      details.push(`BRAND LC: ${normalize(clBrands.join(" / "))}`);
+    }
+    const clWearing = [order.cl_od?.wearingType, order.cl_os?.wearingType]
+      .filter(Boolean)
+      .filter((v, i, a) => a.indexOf(v) === i);
+    if (clWearing.length > 0) {
+      details.push(`PORT: ${normalize(clWearing.join(" / "))}`);
+    }
+  } else {
+    if (order.frameCode || order.nearFrameCode) {
+      if (isBothPairs && order.frameCode && order.nearFrameCode) {
+        details.push(`RAME: DIST ${normalize(order.frameCode)} | APR ${normalize(order.nearFrameCode)}`);
+      } else {
+        details.push(`RAMA: ${normalize([order.frameCode, order.nearFrameCode].filter(Boolean).join(" / "))}`);
+      }
+    }
+    if (order.frameType || (isBothPairs && order.nearFrameType)) {
+      const distFt = order.frameType ? (frameTypeMap[order.frameType] || normalize(order.frameType)) : "";
+      const nearFt = isBothPairs && order.nearFrameType ? (frameTypeMap[order.nearFrameType] || normalize(order.nearFrameType)) : "";
+      if (distFt && nearFt && distFt !== nearFt) {
+        details.push(`TIP MONTURA: DIST ${distFt} | APR ${nearFt}`);
+      } else {
+        details.push(`TIP MONTURA: ${distFt || nearFt}`);
+      }
+    }
+    const hasDistBox = Boolean(order.lensWidth || order.lensHeight || order.bridgeSize || order.lensDiameter);
+    const hasNearBox = Boolean(isBothPairs && (order.nearLensWidth || order.nearLensHeight || order.nearBridgeSize || order.nearLensDiameter));
+    if (hasDistBox) {
+      details.push(`${hasNearBox ? "CASETAT DIST" : "CASETAT"}: ${order.lensWidth || "?"}x${order.lensHeight || "?"} [] ${order.bridgeSize || "?"} mm${order.lensDiameter ? ` | DIA: ${order.lensDiameter}` : ""}`);
+    }
+    if (hasNearBox) {
+      details.push(`CASETAT APR: ${order.nearLensWidth || "?"}x${order.nearLensHeight || "?"} [] ${order.nearBridgeSize || "?"} mm${order.nearLensDiameter ? ` | DIA: ${order.nearLensDiameter}` : ""}`);
+    }
+
+    const designParts: string[] = [];
+    if (order.lensStyle && designMap[order.lensStyle]) {
+      designParts.push(designMap[order.lensStyle]);
+    } else if (order.orderType === "progressive_bifocal") {
+      designParts.push("PROGRESIV / BIFOCAL");
+    }
+    if (order.lensType) designParts.push(normalize(order.lensType));
+    if (order.lensMaterial) designParts.push(normalize(order.lensMaterial));
+    if (order.lensHeliomat) designParts.push(normalize(order.lensHeliomat));
+    if (designParts.length > 0) {
+      details.push(`SPECIFICATII: ${designParts.join(" | ")}`);
     }
   }
-  if (order.frameType || (isBothPairs && order.nearFrameType)) {
-    const distFt = order.frameType ? (frameTypeMap[order.frameType] || normalize(order.frameType)) : "";
-    const nearFt = isBothPairs && order.nearFrameType ? (frameTypeMap[order.nearFrameType] || normalize(order.nearFrameType)) : "";
-    if (distFt && nearFt && distFt !== nearFt) {
-      details.push(`TIP MONTURA: DIST ${distFt} | APR ${nearFt}`);
-    } else {
-      details.push(`TIP MONTURA: ${distFt || nearFt}`);
-    }
-  }
-  const hasDistBox = Boolean(order.lensWidth || order.lensHeight || order.bridgeSize);
-  const hasNearBox = Boolean(isBothPairs && (order.nearLensWidth || order.nearLensHeight || order.nearBridgeSize || order.nearLensDiameter));
-  if (hasDistBox) {
-    details.push(`${hasNearBox ? "CASETAT DIST" : "CASETAT"}: ${order.lensWidth || "?"}x${order.lensHeight || "?"} [] ${order.bridgeSize || "?"} mm${order.lensDiameter ? ` | DIA: ${order.lensDiameter}` : ""}`);
-  }
-  if (hasNearBox) {
-    details.push(`CASETAT APR: ${order.nearLensWidth || "?"}x${order.nearLensHeight || "?"} [] ${order.nearBridgeSize || "?"} mm${order.nearLensDiameter ? ` | DIA: ${order.nearLensDiameter}` : ""}`);
-  }
+
   if (order.lensRightName || order.lensLeftName) {
     details.push(`${isBothPairs ? "LENTILE DIST" : "LENTILE"}: ${normalize([order.lensRightName, order.lensLeftName !== order.lensRightName ? order.lensLeftName : ""].filter(Boolean).join(" / "))}`);
   }
   if (isBothPairs && (order.nearLensRightName || order.nearLensLeftName)) {
     details.push(`LENTILE APR: ${normalize([order.nearLensRightName, order.nearLensLeftName !== order.nearLensRightName ? order.nearLensLeftName : ""].filter(Boolean).join(" / "))}`);
   }
-  if (Array.isArray(order.lensTreatments) && order.lensTreatments.length > 0) {
-    details.push(`TRATAMENTE: ${normalize(order.lensTreatments.join(", "))}`);
+
+  const allTreatments = [
+    ...(Array.isArray(order.lensTreatments) ? order.lensTreatments : []),
+    ...(order.lensTreatment ? [order.lensTreatment] : []),
+  ]
+    .map((t) => String(t).trim())
+    .filter(Boolean)
+    .filter((t, i, arr) => arr.indexOf(t) === i);
+  if (allTreatments.length > 0) {
+    details.push(`TRATAMENTE: ${normalize(allTreatments.join(", "))}`);
   }
-  if (order.notes) {
-    details.push(`NOTE: ${normalize(order.notes)}`);
+
+  const combinedNotes = [order.notes, order.note]
+    .map((n) => (n || "").trim())
+    .filter(Boolean)
+    .filter((n, i, arr) => arr.indexOf(n) === i)
+    .join(" | ");
+  if (combinedNotes) {
+    details.push(`OBS. LAB: ${normalize(combinedNotes)}`);
   }
 
   details.forEach((line) => {
     const wrapped = doc.splitTextToSize(line, pageWidth - 12);
-    if (y + wrapped.length * 3.5 < 140) {
+    if (y + wrapped.length * 3.3 <= 140) {
       doc.setFont(undefined, "bold");
       doc.text(wrapped, 6, y);
-      y += wrapped.length * 3.6 + 1.2;
+      y += wrapped.length * 3.3 + 1;
     }
   });
 
   doc.setFontSize(6.5);
   doc.setTextColor(120);
   doc.setFont(undefined, "italic");
-  doc.text("Fisa interna atelier optic (fara valori financiare)", pageWidth / 2, 143, { align: "center" });
+  doc.text("Fisa interna atelier optic (fara valori financiare)", pageWidth / 2, 143.5, { align: "center" });
 
   triggerPdfPrint(
     doc,

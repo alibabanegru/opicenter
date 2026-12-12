@@ -93,6 +93,153 @@ const formatPrevDiopterLine = (eye?: EyePrescription): string => {
   return parts.join(" • ");
 };
 
+const stripClinicalDiacritics = (s: string): string =>
+  s
+    ? s
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .trim()
+    : "";
+
+const parseClinicalNumber = (val?: string, treatPlanZero = false): number | null => {
+  if (!val) return null;
+  const trimmed = String(val).trim().replace(/mm|dpt|d/gi, "").trim();
+  if (!trimmed || trimmed === "-") return null;
+  if (treatPlanZero && /^pl(an)?$/i.test(trimmed)) return 0;
+  const parsed = parseFloat(trimmed.replace(",", "."));
+  return isNaN(parsed) || !isFinite(parsed) ? null : parsed;
+};
+
+interface DeltaBadgeItem {
+  label: string;
+  text: string;
+  tone: "neutral" | "mild" | "alert";
+}
+
+const getDiopterDeltaItems = (
+  curr?: EyePrescription,
+  prev?: EyePrescription,
+): DeltaBadgeItem[] => {
+  if (!curr || !prev) return [];
+  const items: DeltaBadgeItem[] = [];
+  const cSph = parseClinicalNumber(curr.sph, true);
+  const pSph = parseClinicalNumber(prev.sph, true);
+  if (cSph !== null && pSph !== null) {
+    const diff = Math.round((cSph - pSph) * 100) / 100;
+    const absDiff = Math.abs(diff);
+    items.push({
+      label: "Δ Sf",
+      text: absDiff < 0.005 ? "0.00" : `${diff > 0 ? "+" : ""}${diff.toFixed(2)}`,
+      tone: absDiff < 0.005 ? "neutral" : absDiff >= 0.75 ? "alert" : "mild",
+    });
+  }
+  const cCyl = parseClinicalNumber(curr.cyl, true);
+  const pCyl = parseClinicalNumber(prev.cyl, true);
+  if (cCyl !== null && pCyl !== null) {
+    const diff = Math.round((cCyl - pCyl) * 100) / 100;
+    const absDiff = Math.abs(diff);
+    if (absDiff >= 0.005 || items.length === 0) {
+      items.push({
+        label: "Δ Cyl",
+        text: absDiff < 0.005 ? "0.00" : `${diff > 0 ? "+" : ""}${diff.toFixed(2)}`,
+        tone: absDiff < 0.005 ? "neutral" : absDiff >= 0.75 ? "alert" : "mild",
+      });
+    }
+  }
+  return items;
+};
+
+const getAxialLengthDelta = (
+  currVal?: string,
+  prevVal?: string,
+): { text: string; tone: "neutral" | "mild" | "alert" } | null => {
+  const cAl = parseClinicalNumber(currVal, false);
+  const pAl = parseClinicalNumber(prevVal, false);
+  if (cAl === null || pAl === null) return null;
+  const diff = Math.round((cAl - pAl) * 100) / 100;
+  return {
+    text: `${diff > 0 ? "+" : ""}${diff.toFixed(2)} mm`,
+    tone: diff >= 0.15 ? "alert" : diff >= 0.08 ? "mild" : "neutral",
+  };
+};
+
+const ALLERGY_CONTRAINDICATION_RULES: Array<{
+  allergyKeys: string[];
+  rxKeys: string[];
+  warning: string;
+}> = [
+  {
+    allergyKeys: ["sulfam", "sulfa", "biseptol", "acetazolam", "diamox", "brinzol", "dorzolam"],
+    rxKeys: ["azopt", "brinzolam", "trusopt", "dorzolam", "cosopt", "simbrinza", "azarga", "diamox", "edemox", "acetazolam"],
+    warning: "Alergie la sulfamide / inhibitori de anhidrază carbonică",
+  },
+  {
+    allergyKeys: ["astm", "bpoc", "bronsit", "bradicard", "bloc av", "bloc cardiac", "insuficienta cardiaca"],
+    rxKeys: ["timolol", "cosopt", "azarga", "combigan", "duotrav", "ganfort", "xalacom", "betoptic", "betaxolol", "carteol", "levobunolol", "taptiqom", "rocpre"],
+    warning: "Astm / BPOC / bradicardie — prudență la beta-blocante (ex. Timolol)",
+  },
+  {
+    allergyKeys: ["cortiz", "cortic", "steroid", "dexamet", "prednis", "glaucom", "hipertensiune oculara"],
+    rxKeys: ["tobradex", "maxidex", "maxitrol", "dexamet", "flumetol", "fluoromet", "lotemax", "lotepred", "prednis", "spersadex", "efflumidex", "hydrocort", "cortizon"],
+    warning: "Sensibilitate la corticoizi / risc de creștere a TIO",
+  },
+  {
+    allergyKeys: ["chinol", "fluorochinol", "moxiflox", "ciproflox", "oflox", "levoflox", "vigamox", "floksal", "oftaquix", "ciloxan"],
+    rxKeys: ["vigamox", "moxiflox", "ciloxan", "ciproflox", "floksal", "oflox", "oftaquix", "levoflox"],
+    warning: "Alergie declarată la fluorochinolone",
+  },
+  {
+    allergyKeys: ["aminoglic", "tobram", "gentam", "neomic", "kanam", "netilm", "tobrex", "tobradex"],
+    rxKeys: ["tobrex", "tobradex", "tobram", "gentam", "garasone", "neomic", "maxitrol", "netildex", "netacin", "kanamic"],
+    warning: "Alergie declarată la aminoglicozide",
+  },
+  {
+    allergyKeys: ["ains", "antiinflamator", "aspirin", "salicil", "diclofenac", "ibuprofen", "ketorol", "indometac", "nepafenac"],
+    rxKeys: ["naclof", "diclo", "indocollyre", "nevanac", "ketorol", "acuvail", "yellox", "bromfenac", "voltaren"],
+    warning: "Sensibilitate la AINS / salicilați",
+  },
+  {
+    allergyKeys: ["unghi inchis", "unghi ingust", "atropin", "tropicam", "ciclopent", "midriat", "mydriacyl", "cyclogyl"],
+    rxKeys: ["atropin", "tropicam", "mydriacyl", "ciclopent", "cyclogyl", "fenilefrin", "neosin", "midrium"],
+    warning: "Prudență la midriatice / cicloplegice (unghi îngust / sensibilitate)",
+  },
+  {
+    allergyKeys: ["conservant", "bak", "benzalcon", "benzalkon", "thimerosal"],
+    rxKeys: ["picatur", "colir", "gtt", "1x1", "2x1", "3x1", "4x1"],
+    warning: "Sensibilitate la conservanți (BAK) — verificați formulări fără conservanți / unidoze",
+  },
+];
+
+const ALLERGY_STOPWORDS = new Set([
+  "alergie",
+  "alergii",
+  "alergic",
+  "alergica",
+  "boli",
+  "boala",
+  "fara",
+  "cunoscut",
+  "cunoscute",
+  "medicament",
+  "medicamente",
+  "picaturi",
+  "colir",
+  "ochi",
+  "ochii",
+  "pacient",
+  "istoric",
+  "sindrom",
+  "cronica",
+  "cronic",
+  "tratament",
+  "intoleranta",
+  "toleranta",
+  "nesetat",
+  "observatii",
+  "asociate",
+]);
+
 const processTreatmentValue = (newVal: string): string => {
   const header = "Medicamentele se administreaza in ordinea prescrisa :";
   let processed = newVal;
@@ -886,7 +1033,9 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
           v?.iop?.od ||
           v?.iop?.os ||
           v?.correctedIop?.od ||
-          v?.correctedIop?.os,
+          v?.correctedIop?.os ||
+          v?.axialLength?.od ||
+          v?.axialLength?.os,
       );
 
     const histList = Array.isArray(currentMedicalRecord.prescriptionHistory)
@@ -947,6 +1096,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
         os: chosenHist.os || ({} as EyePrescription),
         iop: chosenHist.iop || { od: "", os: "" },
         correctedIop: chosenHist.correctedIop || { od: "", os: "" },
+        axialLength: chosenHist.axialLength || { od: "", os: "" },
       };
     }
 
@@ -979,11 +1129,69 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
         os: prevRec.os || ({} as EyePrescription),
         iop: prevRec.iop || { od: "", os: "" },
         correctedIop: prevRec.correctedIop || { od: "", os: "" },
+        axialLength: prevRec.axialLength || { od: "", os: "" },
       };
     }
 
     return null;
   }, [isOpen, currentMedicalRecord, activePrescriptionIndex, medicalRecords]);
+
+  const treatmentAllergyAlert = React.useMemo(() => {
+    if (!isOpen || !currentMedicalRecord) return null;
+    const rawAllergies = (currentMedicalRecord.allergiesAndConditions || "").trim();
+    if (!rawAllergies) return null;
+
+    const normAllergies = stripClinicalDiacritics(rawAllergies);
+    if (/^(fara|niciuna|nu are|negativ|nimic)\b/.test(normAllergies) && normAllergies.length < 24) {
+      return null;
+    }
+
+    const normRx = stripClinicalDiacritics(
+      `${currentMedicalRecord.treatment || ""} ${currentMedicalRecord.medications || ""}`,
+    );
+
+    const warnings: string[] = [];
+    if (normRx) {
+      ALLERGY_CONTRAINDICATION_RULES.forEach((rule) => {
+        const allergyHit = rule.allergyKeys.some((k) => normAllergies.includes(k));
+        if (!allergyHit) return;
+        const rxHit = rule.rxKeys.some((k) => normRx.includes(k));
+        if (!rxHit) return;
+        if (
+          rule.allergyKeys.includes("conservant") &&
+          /(fara conserv|unidoz|monodoz|comod|abak)/.test(normRx)
+        ) {
+          return;
+        }
+        if (!warnings.includes(rule.warning)) {
+          warnings.push(rule.warning);
+        }
+      });
+
+      const tokens = normAllergies
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length >= 4 && !ALLERGY_STOPWORDS.has(t));
+      tokens.forEach((tok) => {
+        if (normRx.includes(tok)) {
+          const directMsg = `Potrivire directă în tratament: „${tok}”`;
+          if (!warnings.some((w) => w.includes(tok))) {
+            warnings.push(directMsg);
+          }
+        }
+      });
+    }
+
+    return {
+      allergiesText: rawAllergies,
+      warnings,
+      hasConflict: warnings.length > 0,
+    };
+  }, [
+    isOpen,
+    currentMedicalRecord?.allergiesAndConditions,
+    currentMedicalRecord?.treatment,
+    currentMedicalRecord?.medications,
+  ]);
 
   const handleSaveAllergiesInline = async (rawVal: string) => {
     if (!currentMedicalRecord) return;
@@ -1032,14 +1240,14 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
         `opticenter_draft_mr_${targetDraftId || "new"}`,
         `opticenter_draft_backup_${targetDraftId || "new"}`,
       ].forEach((draftKey) => {
-        const rawDraft = localStorage.getItem(draftKey);
+        const rawDraft = sessionStorage.getItem(draftKey);
         if (rawDraft) {
           try {
             const parsedDraft = JSON.parse(rawDraft);
             if (parsedDraft?.record) {
               parsedDraft.record.allergiesAndConditions = trimmed;
               parsedDraft.savedAt = now;
-              localStorage.setItem(draftKey, JSON.stringify(parsedDraft));
+              sessionStorage.setItem(draftKey, JSON.stringify(parsedDraft));
             }
           } catch {}
         }
@@ -1086,10 +1294,10 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
     }> = [];
     try {
       const seen = new Set<string>();
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const k = sessionStorage.key(i);
         if (k && (k.startsWith("opticenter_draft_mr_") || k.startsWith("opticenter_draft_backup_"))) {
-          const raw = localStorage.getItem(k);
+          const raw = sessionStorage.getItem(k);
           if (raw) {
             try {
               const p = JSON.parse(raw);
@@ -3410,14 +3618,37 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 </div>
                               ))}
                           </div>
-                          {previousVisitSummary && formatPrevDiopterLine(previousVisitSummary.od) && (
-                            <div className="mt-1.5 w-full px-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-snug">
-                              Ultima vizită ({previousVisitSummary.dateLabel}):{" "}
-                              <span className="font-bold text-slate-700 dark:text-slate-300">
-                                {formatPrevDiopterLine(previousVisitSummary.od)}
-                              </span>
-                            </div>
-                          )}
+                          {previousVisitSummary && formatPrevDiopterLine(previousVisitSummary.od) && (() => {
+                            const odDeltas = getDiopterDeltaItems(
+                              currentMedicalRecord.od,
+                              previousVisitSummary.od,
+                            );
+                            return (
+                              <div className="mt-1.5 w-full px-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-snug flex flex-wrap items-center gap-x-2 gap-y-1">
+                                <span>
+                                  Ultima vizită ({previousVisitSummary.dateLabel}):{" "}
+                                  <span className="font-bold text-slate-700 dark:text-slate-300">
+                                    {formatPrevDiopterLine(previousVisitSummary.od)}
+                                  </span>
+                                </span>
+                                {odDeltas.map((d) => (
+                                  <span
+                                    key={d.label}
+                                    className={cn(
+                                      "text-[10px] font-black px-1.5 py-0.5 rounded-md border",
+                                      d.tone === "alert"
+                                        ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25"
+                                        : d.tone === "mild"
+                                          ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25"
+                                          : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20",
+                                    )}
+                                  >
+                                    {d.label} {d.text}
+                                  </span>
+                                ))}
+                              </div>
+                            );
+                          })()}
 
                           {/* Customizable Semidistance (Intermediate) Diopters Section (OD) */}
                           {currentMedicalRecord.intermediate_enabled && (
@@ -4382,6 +4613,31 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                     >
                                       Lungime Axială
                                     </span>
+                                    {previousVisitSummary?.axialLength?.od && (() => {
+                                      const odAlDelta = getAxialLengthDelta(
+                                        currentMedicalRecord.axialLength?.od,
+                                        previousVisitSummary.axialLength.od,
+                                      );
+                                      return (
+                                        <span className="ml-auto text-[10px] font-bold text-slate-400 flex items-center gap-1.5">
+                                          <span>Ant: {previousVisitSummary.axialLength.od} mm</span>
+                                          {odAlDelta && (
+                                            <span
+                                              className={cn(
+                                                "font-black px-1.5 py-0.5 rounded-md",
+                                                odAlDelta.tone === "alert"
+                                                  ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                                                  : odAlDelta.tone === "mild"
+                                                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                                    : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+                                              )}
+                                            >
+                                              Δ {odAlDelta.text}
+                                            </span>
+                                          )}
+                                        </span>
+                                      );
+                                    })()}
                                   </button>
 
                                   {isVaAlExpanded && (
@@ -4458,6 +4714,36 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                           )}
                                           placeholder={`Ex: ${getExpectedAxialLength(currentMedicalRecord.patientBirthDate, currentMedicalRecord.patientAge, currentMedicalRecord.patientSex)} mm`}
                                         />
+                                        {previousVisitSummary?.axialLength?.od && (() => {
+                                          const odAlDelta = getAxialLengthDelta(
+                                            currentMedicalRecord.axialLength?.od,
+                                            previousVisitSummary.axialLength.od,
+                                          );
+                                          return (
+                                            <div className="mt-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                              <span>
+                                                Ultima vizită ({previousVisitSummary.dateLabel}):{" "}
+                                                <span className="font-bold text-slate-700 dark:text-slate-300">
+                                                  {previousVisitSummary.axialLength.od} mm
+                                                </span>
+                                              </span>
+                                              {odAlDelta && (
+                                                <span
+                                                  className={cn(
+                                                    "text-[10px] font-black px-1.5 py-0.5 rounded-md border",
+                                                    odAlDelta.tone === "alert"
+                                                      ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25"
+                                                      : odAlDelta.tone === "mild"
+                                                        ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25"
+                                                        : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20",
+                                                  )}
+                                                >
+                                                  Δ AL {odAlDelta.text}
+                                                </span>
+                                              )}
+                                            </div>
+                                          );
+                                        })()}
                                       </div>
                                     </div>
                                   )}
@@ -6623,14 +6909,37 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 </div>
                               ))}
                           </div>
-                          {previousVisitSummary && formatPrevDiopterLine(previousVisitSummary.os) && (
-                            <div className="mt-1.5 w-full px-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-snug">
-                              Ultima vizită ({previousVisitSummary.dateLabel}):{" "}
-                              <span className="font-bold text-slate-700 dark:text-slate-300">
-                                {formatPrevDiopterLine(previousVisitSummary.os)}
-                              </span>
-                            </div>
-                          )}
+                          {previousVisitSummary && formatPrevDiopterLine(previousVisitSummary.os) && (() => {
+                            const osDeltas = getDiopterDeltaItems(
+                              currentMedicalRecord.os,
+                              previousVisitSummary.os,
+                            );
+                            return (
+                              <div className="mt-1.5 w-full px-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-snug flex flex-wrap items-center gap-x-2 gap-y-1">
+                                <span>
+                                  Ultima vizită ({previousVisitSummary.dateLabel}):{" "}
+                                  <span className="font-bold text-slate-700 dark:text-slate-300">
+                                    {formatPrevDiopterLine(previousVisitSummary.os)}
+                                  </span>
+                                </span>
+                                {osDeltas.map((d) => (
+                                  <span
+                                    key={d.label}
+                                    className={cn(
+                                      "text-[10px] font-black px-1.5 py-0.5 rounded-md border",
+                                      d.tone === "alert"
+                                        ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25"
+                                        : d.tone === "mild"
+                                          ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25"
+                                          : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20",
+                                    )}
+                                  >
+                                    {d.label} {d.text}
+                                  </span>
+                                ))}
+                              </div>
+                            );
+                          })()}
 
                           {/* Customizable Semidistance (Intermediate) Diopters Section (OS) */}
                           {currentMedicalRecord.intermediate_enabled && (
@@ -7594,6 +7903,31 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                     >
                                       Lungime Axială
                                     </span>
+                                    {previousVisitSummary?.axialLength?.os && (() => {
+                                      const osAlDelta = getAxialLengthDelta(
+                                        currentMedicalRecord.axialLength?.os,
+                                        previousVisitSummary.axialLength.os,
+                                      );
+                                      return (
+                                        <span className="ml-auto text-[10px] font-bold text-slate-400 flex items-center gap-1.5">
+                                          <span>Ant: {previousVisitSummary.axialLength.os} mm</span>
+                                          {osAlDelta && (
+                                            <span
+                                              className={cn(
+                                                "font-black px-1.5 py-0.5 rounded-md",
+                                                osAlDelta.tone === "alert"
+                                                  ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                                                  : osAlDelta.tone === "mild"
+                                                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                                    : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+                                              )}
+                                            >
+                                              Δ {osAlDelta.text}
+                                            </span>
+                                          )}
+                                        </span>
+                                      );
+                                    })()}
                                   </button>
 
                                   {isVaAlExpanded && (
@@ -7670,6 +8004,36 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                           )}
                                           placeholder={`Ex: ${getExpectedAxialLength(currentMedicalRecord.patientBirthDate, currentMedicalRecord.patientAge, currentMedicalRecord.patientSex)} mm`}
                                         />
+                                        {previousVisitSummary?.axialLength?.os && (() => {
+                                          const osAlDelta = getAxialLengthDelta(
+                                            currentMedicalRecord.axialLength?.os,
+                                            previousVisitSummary.axialLength.os,
+                                          );
+                                          return (
+                                            <div className="mt-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                              <span>
+                                                Ultima vizită ({previousVisitSummary.dateLabel}):{" "}
+                                                <span className="font-bold text-slate-700 dark:text-slate-300">
+                                                  {previousVisitSummary.axialLength.os} mm
+                                                </span>
+                                              </span>
+                                              {osAlDelta && (
+                                                <span
+                                                  className={cn(
+                                                    "text-[10px] font-black px-1.5 py-0.5 rounded-md border",
+                                                    osAlDelta.tone === "alert"
+                                                      ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25"
+                                                      : osAlDelta.tone === "mild"
+                                                        ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25"
+                                                        : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20",
+                                                  )}
+                                                >
+                                                  Δ AL {osAlDelta.text}
+                                                </span>
+                                              )}
+                                            </div>
+                                          );
+                                        })()}
                                       </div>
                                     </div>
                                   )}
@@ -8841,8 +9205,14 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                               <option value="Essilor Stellest">
                                 Essilor Stellest
                               </option>
+                              <option value="Essilor Stellest 2.0">
+                                Essilor Stellest 2.0
+                              </option>
                               <option value="Zeiss MyoCare">
                                 Zeiss MyoCare
+                              </option>
+                              <option value="Zeiss MyoActive">
+                                Zeiss MyoActive
                               </option>
                               <option value="Interoptik Optim Kids Myo">
                                 Interoptik Optim Kids Myo
@@ -9614,6 +9984,47 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                           Printează Tratament
                         </button>
                       </h3>
+
+                      {treatmentAllergyAlert && (
+                        <div
+                          className={cn(
+                            "px-3 py-2 rounded-xl border text-xs flex items-start gap-2 transition-all",
+                            treatmentAllergyAlert.hasConflict
+                              ? darkMode
+                                ? "bg-rose-950/40 border-rose-700/70 text-rose-200"
+                                : "bg-rose-50 border-rose-300 text-rose-800"
+                              : darkMode
+                                ? "bg-amber-950/25 border-amber-700/50 text-amber-200"
+                                : "bg-amber-50/75 border-amber-200 text-amber-900",
+                          )}
+                        >
+                          <AlertTriangle
+                            className={cn(
+                              "w-4 h-4 shrink-0 mt-0.5",
+                              treatmentAllergyAlert.hasConflict
+                                ? "text-rose-500"
+                                : "text-amber-500",
+                            )}
+                          />
+                          <div className="min-w-0 flex-1 leading-snug">
+                            <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                              <span className="font-black uppercase text-[10px] tracking-wider">
+                                {treatmentAllergyAlert.hasConflict
+                                  ? "Alertă contraindicație / alergie:"
+                                  : "Alergii / Afecțiuni declarate:"}
+                              </span>
+                              <span className="font-bold">
+                                {treatmentAllergyAlert.allergiesText}
+                              </span>
+                            </div>
+                            {treatmentAllergyAlert.warnings.length > 0 && (
+                              <div className="mt-1 text-[11px] font-bold">
+                                {treatmentAllergyAlert.warnings.join(" • ")}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
 
                       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 mb-2 p-3 rounded-xl border bg-slate-50/30 dark:bg-slate-900/10 border-slate-200 dark:border-slate-800">
                         {/* Predefined Protocols */}
@@ -10525,7 +10936,19 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                           type="button"
                           onClick={() => {
                             try {
-                              const keysToRemove: string[] = [];
+                              const sessionKeysToRemove: string[] = [];
+                              for (let i = 0; i < sessionStorage.length; i++) {
+                                const k = sessionStorage.key(i);
+                                if (
+                                  k &&
+                                  (k.startsWith("opticenter_draft_mr_") ||
+                                    k.startsWith("opticenter_draft_backup_"))
+                                ) {
+                                  sessionKeysToRemove.push(k);
+                                }
+                              }
+                              sessionKeysToRemove.forEach((k) => sessionStorage.removeItem(k));
+                              const legacyLocalKeys: string[] = [];
                               for (let i = 0; i < localStorage.length; i++) {
                                 const k = localStorage.key(i);
                                 if (
@@ -10533,10 +10956,10 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                   (k.startsWith("opticenter_draft_mr_") ||
                                     k.startsWith("opticenter_draft_backup_"))
                                 ) {
-                                  keysToRemove.push(k);
+                                  legacyLocalKeys.push(k);
                                 }
                               }
-                              keysToRemove.forEach((k) => localStorage.removeItem(k));
+                              legacyLocalKeys.forEach((k) => localStorage.removeItem(k));
                               setAvailableDrafts([]);
                               setDraftRestoredNotice(null);
                             } catch (e) {

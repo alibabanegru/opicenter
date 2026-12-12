@@ -468,36 +468,40 @@ export function PatientPortal({
           lockedByName: "Rezervare Online",
           lockedByUid: currentUid,
           lockedAt: nowIso,
+          lockedAtMs: Date.now(),
         });
       });
 
-      // Trimite email de notificare catre pacient
+      // Trimite email de notificare exclusiv către adresa verificată a contului autentificat
       try {
+        const authUserEmail = (auth.currentUser?.email || "").toLowerCase().trim();
         const idToken = await auth.currentUser?.getIdToken().catch(() => "");
-        fetch("/api/notify-booking", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Clinic-App": "1",
-            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-          },
-          body: JSON.stringify({
-            patientName: appData.patientName,
-            patientEmail: appData.patientEmail,
-            patientPhone: appData.patientPhone,
-            startTime: appData.startTime,
-            doctorName: getDoctorName(appData.doctorId),
-          }),
-        })
-          .then(async (res) => {
-            const data = await res.json().catch(() => null);
-            if (!res.ok || data?.success === false) {
-              console.warn("Avertisment notificare email programare:", data || res.status);
-            }
+        if (authUserEmail && idToken) {
+          fetch("/api/notify-booking", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Clinic-App": "1",
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              patientName: appData.patientName,
+              patientEmail: authUserEmail,
+              patientPhone: appData.patientPhone,
+              startTime: appData.startTime,
+              doctorName: getDoctorName(appData.doctorId),
+            }),
           })
-          .catch((e) => {
-            console.error("Fetch email booking error:", e);
-          });
+            .then(async (res) => {
+              const data = await res.json().catch(() => null);
+              if (!res.ok || data?.success === false) {
+                console.warn("Avertisment notificare email programare:", data || res.status);
+              }
+            })
+            .catch((e) => {
+              console.error("Fetch email booking error:", e);
+            });
+        }
       } catch (e) {
         console.error("Send email error:", e);
       }
