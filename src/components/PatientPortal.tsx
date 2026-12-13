@@ -24,6 +24,10 @@ import {
   Stethoscope, 
   Sparkles,
   AlertTriangle,
+  Phone,
+  MapPin,
+  ExternalLink,
+  CheckCircle2,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { collection, doc, runTransaction } from "firebase/firestore";
@@ -31,6 +35,99 @@ import SignaturePad from "signature_pad";
 import { compressSignatureCanvas } from "../lib/signatureUtils";
 import { validateCNP } from "../appConstants";
 import { auth } from "../firebase";
+
+const CLINIC_PHONE = "0248223162";
+const CLINIC_ADDRESS = "Pitești, str. Mihai Eminescu, bl. 30, sc. A, ap. 2";
+const CLINIC_MAPS_URL = "https://maps.app.goo.gl/tMP3rEFGjVSHfYh86";
+const CLINIC_LOCATION_IMAGE_URL = "/clinic-mini-map.jpg";
+const CLINIC_MAPS_EMBED_URL =
+  "https://maps.google.com/maps?q=Pitesti%20Strada%20Mihai%20Eminescu%2030&t=&z=16&ie=UTF8&iwloc=&output=embed";
+
+function ClinicLocationBox({ darkMode, compact = false }: { darkMode: boolean; compact?: boolean }) {
+  return (
+    <div
+      className={`rounded-2xl border p-3.5 text-left space-y-3 ${
+        darkMode
+          ? "bg-slate-950/60 border-slate-800 text-slate-200"
+          : "bg-slate-50 border-slate-200 text-slate-800"
+      }`}
+    >
+      <div className="space-y-1.5">
+        <div className="flex items-center gap-2 text-xs">
+          <Phone className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+          <span className={darkMode ? "text-slate-400" : "text-slate-500"}>Telefon clinică:</span>
+          <a
+            href={`tel:${CLINIC_PHONE}`}
+            className="font-black text-blue-500 hover:underline"
+          >
+            {CLINIC_PHONE}
+          </a>
+        </div>
+        <div className="flex items-start gap-2 text-xs">
+          <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+          <div>
+            <span className={darkMode ? "text-slate-400" : "text-slate-500"}>Adresa clinicii: </span>
+            <span className="font-bold">{CLINIC_ADDRESS}</span>
+          </div>
+        </div>
+      </div>
+
+      <div className={`grid gap-2.5 ${compact ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"}`}>
+        <a
+          href={CLINIC_MAPS_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={`group relative block overflow-hidden rounded-xl border transition-all hover:shadow-md ${
+            darkMode ? "border-slate-700 bg-slate-900" : "border-slate-200 bg-white"
+          }`}
+          title="Apăsați pentru a deschide locația în Google Maps"
+        >
+          <img
+            src={CLINIC_LOCATION_IMAGE_URL}
+            alt={`Locația Clinicii Oftalmologice Negreanu — ${CLINIC_ADDRESS}`}
+            referrerPolicy="no-referrer"
+            className={`w-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
+              compact ? "h-28" : "h-32"
+            }`}
+          />
+          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/85 via-slate-950/50 to-transparent px-2.5 py-2 flex items-center justify-between gap-1.5">
+            <span className="text-[10px] font-bold text-white truncate">
+              Locație Clinică • Google Maps
+            </span>
+            <ExternalLink className="w-3 h-3 text-blue-300 shrink-0" />
+          </div>
+        </a>
+
+        <div
+          className={`overflow-hidden rounded-xl border flex flex-col ${
+            darkMode ? "border-slate-700 bg-slate-900" : "border-slate-200 bg-white"
+          }`}
+        >
+          <iframe
+            title="Hartă Clinica Oftalmologică Negreanu Pitești"
+            src={CLINIC_MAPS_EMBED_URL}
+            loading="lazy"
+            referrerPolicy="no-referrer-when-downgrade"
+            className={`w-full border-0 ${compact ? "h-28" : "h-32"}`}
+          />
+          <a
+            href={CLINIC_MAPS_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`px-2.5 py-1.5 text-[10px] font-black flex items-center justify-center gap-1 border-t transition-colors ${
+              darkMode
+                ? "border-slate-800 text-blue-400 hover:bg-slate-800"
+                : "border-slate-100 text-blue-600 hover:bg-blue-50"
+            }`}
+          >
+            <span>Deschide harta în Google Maps</span>
+            <ExternalLink className="w-3 h-3 shrink-0" />
+          </a>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 interface PatientPortalProps {
   db: any;
@@ -384,7 +481,7 @@ export function PatientPortal({
       });
 
       if (hasRecentBooking) {
-        setFormError("Ați înregistrat deja o solicitare de programare în ultima oră. Vă rugăm să așteptați validarea sau să contactați recepția telefonic.");
+        setFormError("Ați înregistrat deja o solicitare de programare în ultima oră. Un reprezentant al clinicii vă va suna pentru validarea programării sau ne puteți contacta la 0248223162.");
         setIsSubmitting(false);
         return;
       }
@@ -507,7 +604,7 @@ export function PatientPortal({
       }
 
       setBookingSuccess(true);
-      setBookingMessage("Solicitarea dumneavoastră de programare online a fost înregistrată cu succes! Aceasta este în curs de validare de către un administrator al clinicii pentru a fi adăugată în calendar. Veți primi confirmarea în cel mai scurt timp.");
+      setBookingMessage("Solicitarea dumneavoastră de programare a fost înregistrată! Un reprezentant al clinicii vă va suna pentru validarea programării.");
     } catch (err: any) {
       if (err?.message === "SLOT_LOCKED") {
         setFormError("Acest interval orar este în curs de rezervare de către un alt pacient. Vă rugăm să alegeți o altă oră.");
@@ -659,39 +756,70 @@ export function PatientPortal({
             {appointments.length > 0 && (
               <div className={`p-5 rounded-3xl border transition-all ${darkMode ? "bg-slate-900/60 border-slate-800" : "bg-white border-slate-200/80 shadow-sm"}`}>
                 <label className={`text-[10px] font-black uppercase tracking-wider block mb-3 ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
-                  Programările Mele
+                  Programările & Mesajele Mele
                 </label>
-                <div className="space-y-2.5">
+                <div className="space-y-3">
                   {[...appointments]
                     .sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime())
                     .slice(0, 5)
-                    .map((app) => {
+                    .map((app, index) => {
                       const appStart = parseISO(app.startTime);
                       const isDateOk = !isNaN(appStart.getTime());
+                      const isPending = app.status === "pending_validation";
+                      const isValidated = app.status === "scheduled";
                       const statusMeta =
-                        app.status === "pending_validation"
-                          ? { label: "În așteptare", cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/25" }
-                          : app.status === "scheduled"
-                            ? { label: "Confirmată", cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/25" }
+                        isPending
+                          ? { label: "Confirmare telefonică", cls: "bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/25" }
+                          : isValidated
+                            ? { label: "Programare Validată", cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/25" }
                             : app.status === "cancelled"
                               ? { label: "Anulată", cls: "bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/25" }
                               : { label: "Finalizată", cls: "bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/25" };
                       return (
                         <div
                           key={app.id}
-                          className={`p-3 rounded-2xl border flex items-center justify-between gap-2 ${darkMode ? "bg-slate-950/50 border-slate-800" : "bg-slate-50 border-slate-200/80"}`}
+                          className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                            isValidated
+                              ? darkMode
+                                ? "bg-emerald-950/20 border-emerald-800/50"
+                                : "bg-emerald-50/70 border-emerald-200"
+                              : darkMode
+                                ? "bg-slate-950/50 border-slate-800"
+                                : "bg-slate-50 border-slate-200/80"
+                          }`}
                         >
-                          <div className="min-w-0">
-                            <p className={`text-xs font-black truncate ${darkMode ? "text-slate-100" : "text-slate-900"}`}>
-                              {isDateOk ? format(appStart, "dd.MM.yyyy • HH:mm") : "-"}
-                            </p>
-                            <p className="text-[10px] font-semibold text-slate-500 truncate">
-                              {getDoctorName(app.doctorId)}
-                            </p>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className={`text-xs font-black truncate ${darkMode ? "text-slate-100" : "text-slate-900"}`}>
+                                {isDateOk ? format(appStart, "dd.MM.yyyy • HH:mm") : "-"}
+                              </p>
+                              <p className="text-[10px] font-semibold text-slate-500 truncate">
+                                {getDoctorName(app.doctorId)}
+                              </p>
+                            </div>
+                            <span className={`text-[9px] font-black uppercase tracking-wider px-2 py-1 rounded-lg border shrink-0 ${statusMeta.cls}`}>
+                              {statusMeta.label}
+                            </span>
                           </div>
-                          <span className={`text-[9px] font-black uppercase tracking-wider px-2 py-1 rounded-lg border shrink-0 ${statusMeta.cls}`}>
-                            {statusMeta.label}
-                          </span>
+
+                          {isPending && (
+                            <p className={`text-[11px] font-semibold leading-relaxed ${darkMode ? "text-blue-300" : "text-blue-700"}`}>
+                              Un reprezentant al clinicii vă va suna pentru validarea programării.
+                            </p>
+                          )}
+
+                          {isValidated && (
+                            <div className={`flex items-start gap-2 text-[11px] font-bold leading-relaxed ${darkMode ? "text-emerald-300" : "text-emerald-700"}`}>
+                              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                              <span>
+                                Programare validată! Vă așteptăm la Clinica Oftalmologică Negreanu.
+                              </span>
+                            </div>
+                          )}
+
+                          {(isPending || isValidated) && index === 0 && (
+                            <ClinicLocationBox darkMode={darkMode} compact />
+                          )}
                         </div>
                       );
                     })}
@@ -1055,22 +1183,32 @@ export function PatientPortal({
                   </form>
                 </>
               ) : bookingSuccess ? (
-                <div className="text-center py-6 space-y-4 shrink-0">
-                  <div className="w-16 h-16 rounded-full flex items-center justify-center mx-auto bg-emerald-500">
-                    <Check className="w-10 h-10 text-white stroke-[3px]" />
+                <div className="overflow-y-auto pr-1 text-center py-4 space-y-4">
+                  <div className="w-14 h-14 rounded-full flex items-center justify-center mx-auto bg-emerald-500">
+                    <Check className="w-8 h-8 text-white stroke-[3px]" />
                   </div>
                   
                   <h3 className="text-lg font-black text-emerald-600 dark:text-emerald-400">
-                    Rezervare Înregistrată!
+                    Solicitare Înregistrată!
                   </h3>
 
-                  <p className={`text-xs leading-relaxed ${darkMode ? "text-slate-300" : "text-slate-600"}`}>
+                  <p className={`text-xs font-bold leading-relaxed ${darkMode ? "text-slate-200" : "text-slate-700"}`}>
                     {bookingMessage}
                   </p>
 
+                  {selectedSlotTime && (
+                    <div className={`p-3 rounded-2xl border text-xs flex flex-wrap items-center justify-center gap-x-4 gap-y-1 ${darkMode ? "bg-slate-950/50 border-slate-800 text-slate-300" : "bg-blue-50/70 border-blue-200 text-slate-700"}`}>
+                      <span><strong>Medic:</strong> {getDoctorName(selectedDoctorId)}</span>
+                      <span><strong>Data:</strong> {format(selectedSlotTime, "dd.MM.yyyy")}</span>
+                      <span><strong>Ora:</strong> {format(selectedSlotTime, "HH:mm")}</span>
+                    </div>
+                  )}
+
+                  <ClinicLocationBox darkMode={darkMode} />
+
                   <button
                     onClick={handleCloseBookingModal}
-                    className="mt-4 px-6 py-2.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-xl transition-all outline-none"
+                    className="mt-2 px-6 py-2.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-xl transition-all outline-none cursor-pointer"
                   >
                     Închide Fereastra
                   </button>

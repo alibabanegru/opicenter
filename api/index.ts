@@ -491,24 +491,70 @@ async function sendBookingConfirmationEmail(details: {
   const safeFormattedDate = escapeHtml(formattedDate);
   const isValidated = bookingStatus === "validated";
 
+  const CLINIC_PHONE = "0248223162";
+  const CLINIC_ADDRESS = "Pitești, str. Mihai Eminescu, bl. 30, sc. A, ap. 2";
+  const CLINIC_MAPS_URL = "https://maps.app.goo.gl/tMP3rEFGjVSHfYh86";
+
+  const candidateMapPaths = [
+    path.join(process.cwd(), "public", "clinic-mini-map.jpg"),
+    path.join(process.cwd(), "dist", "clinic-mini-map.jpg"),
+    path.join(process.cwd(), "src", "assets", "images", "clinic_mini_map_1797160767104.jpg"),
+  ];
+  const mapImagePath = candidateMapPaths.find((p) => {
+    try {
+      return fs.existsSync(p);
+    } catch {
+      return false;
+    }
+  });
+
   const emailSubject = isValidated
-    ? `✅ Programare Confirmată: ${sanitizeHeaderValue(patientName)} — ${sanitizeHeaderValue(formattedDate)}`
-    : `Confirmare Solicitare Programare: ${sanitizeHeaderValue(patientName)}`;
+    ? `✅ Programare Validată: ${sanitizeHeaderValue(patientName)} — ${sanitizeHeaderValue(formattedDate)}`
+    : `Solicitare Programare Înregistrată: ${sanitizeHeaderValue(patientName)}`;
 
   const phoneRowHtml = safePatientPhone
     ? `
           <tr>
-            <td style="padding: 6px 0; font-size: 14px; color: #475569; font-weight: bold;">Telefon:</td>
+            <td style="padding: 6px 0; font-size: 14px; color: #475569; font-weight: bold;">Telefon pacient:</td>
             <td style="padding: 6px 0; font-size: 14px; color: #0f172a; font-family: monospace;">${safePatientPhone}</td>
           </tr>`
     : "";
+
+  const clinicLocationSectionHtml = `
+      <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px; margin: 20px 0;">
+        <h4 style="margin: 0 0 10px 0; color: #0f172a; font-size: 15px;">📍 Date Contact & Locație Clinica Oftalmologică Negreanu</h4>
+        <p style="margin: 0 0 6px 0; font-size: 14px; color: #334155;">
+          <strong>Telefon clinică:</strong>
+          <a href="tel:${CLINIC_PHONE}" style="color: #0284c7; font-weight: bold; text-decoration: none;">${CLINIC_PHONE}</a>
+        </p>
+        <p style="margin: 0 0 12px 0; font-size: 14px; color: #334155;">
+          <strong>Adresă clinică:</strong> ${escapeHtml(CLINIC_ADDRESS)}
+        </p>
+        ${
+          mapImagePath
+            ? `
+        <a href="${CLINIC_MAPS_URL}" target="_blank" rel="noopener noreferrer" style="display: block; text-decoration: none;">
+          <img src="cid:clinic-location-map" alt="Hartă locație Clinica Oftalmologică Negreanu — ${escapeHtml(CLINIC_ADDRESS)}" style="width: 100%; max-width: 520px; height: auto; border-radius: 10px; border: 1px solid #cbd5e1; display: block; margin: 0 auto 10px auto;" />
+        </a>`
+            : ""
+        }
+        <div style="text-align: center; margin-top: 8px;">
+          <a href="${CLINIC_MAPS_URL}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 13px; font-weight: bold; text-decoration: none; padding: 10px 18px; border-radius: 8px;">
+            🗺️ Deschide Locația pe Google Maps
+          </a>
+          <p style="margin: 6px 0 0 0; font-size: 11px; color: #64748b;">
+            Apăsați pe poză sau pe buton pentru a deschide traseul în Google Maps.
+          </p>
+        </div>
+      </div>
+  `;
 
   const emailHtml = isValidated
     ? `
     <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #d1fae5; border-radius: 14px; background-color: #ffffff;">
       <div style="text-align: center; border-bottom: 2px solid #059669; padding-bottom: 16px; margin-bottom: 22px;">
         <h2 style="color: #065f46; margin: 0; font-size: 22px;">Clinica Oftalmologică Negreanu</h2>
-        <p style="color: #059669; margin: 6px 0 0 0; font-size: 13px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.8px;">Programare Confirmată și Validată</p>
+        <p style="color: #059669; margin: 6px 0 0 0; font-size: 13px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.8px;">Programare Validată și Confirmată</p>
       </div>
 
       <p style="font-size: 16px; color: #1e293b; line-height: 1.6;">
@@ -531,10 +577,12 @@ async function sendBookingConfirmationEmail(details: {
           </tr>${phoneRowHtml}
           <tr>
             <td style="padding: 6px 0; font-size: 14px; color: #475569; font-weight: bold;">Status:</td>
-            <td style="padding: 6px 0; color: #059669; font-weight: bold; text-transform: uppercase; font-size: 12px; letter-spacing: 0.8px;">Confirmată</td>
+            <td style="padding: 6px 0; color: #059669; font-weight: bold; text-transform: uppercase; font-size: 12px; letter-spacing: 0.8px;">Programare Validată</td>
           </tr>
         </table>
       </div>
+
+      ${clinicLocationSectionHtml}
 
       <div style="background-color: #f8fafc; border-left: 4px solid #059669; border-radius: 6px; padding: 12px 14px; margin: 18px 0;">
         <p style="margin: 0; font-size: 13px; color: #475569; line-height: 1.5;">
@@ -543,7 +591,7 @@ async function sendBookingConfirmationEmail(details: {
       </div>
 
       <p style="font-size: 14px; color: #475569; line-height: 1.6;">
-        În cazul în care intervine o situație neprevăzută și nu mai puteți ajunge, vă rugăm să ne contactați telefonic din timp pentru a putea reprograma consultația.
+        În cazul în care intervine o situație neprevăzută și nu mai puteți ajunge, vă rugăm să ne contactați din timp la <a href="tel:${CLINIC_PHONE}" style="color: #0284c7; font-weight: bold;">${CLINIC_PHONE}</a> pentru a putea reprograma consultația.
       </p>
 
       <p style="font-size: 14px; color: #334155; line-height: 1.6; margin-top: 22px;">
@@ -555,39 +603,43 @@ async function sendBookingConfirmationEmail(details: {
   `
     : `
     <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
-      <div style="text-align: center; border-bottom: 2px solid #10b981; padding-bottom: 15px; margin-bottom: 20px;">
-        <h2 style="color: #065f46; margin: 0; font-size: 22px;">Clinica Oftalmologică Negreanu</h2>
-        <p style="color: #64748b; margin: 5px 0 0 0; font-size: 14px;">Solicitare Programare Înregistrată</p>
+      <div style="text-align: center; border-bottom: 2px solid #2563eb; padding-bottom: 15px; margin-bottom: 20px;">
+        <h2 style="color: #1e3a8a; margin: 0; font-size: 22px;">Clinica Oftalmologică Negreanu</h2>
+        <p style="color: #2563eb; margin: 5px 0 0 0; font-size: 13px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.6px;">Solicitare Programare Înregistrată</p>
       </div>
       
       <p style="font-size: 16px; color: #334155; line-height: 1.5;">
         Stimate/Stimată <strong>${safePatientName}</strong>,
       </p>
       <p style="font-size: 15px; color: #334155; line-height: 1.5;">
-        Vă mulțumim pentru utilizarea portalului nostru de programări online. Solicitarea dumneavoastră a fost înregistrată în baza noastră de date și este în așteptarea validării de către echipa noastră administrativă.
+        Vă mulțumim pentru utilizarea portalului nostru de programări online. Solicitarea dumneavoastră a fost înregistrată cu succes!
       </p>
+
+      <div style="background-color: #eff6ff; border-left: 4px solid #2563eb; border-radius: 6px; padding: 12px 14px; margin: 16px 0;">
+        <p style="margin: 0; font-size: 14px; color: #1e40af; font-weight: bold; line-height: 1.5;">
+          📞 Un reprezentant al clinicii vă va suna pentru validarea programării.
+        </p>
+      </div>
       
       <div style="background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 15px; margin: 20px 0;">
         <h4 style="margin: 0 0 10px 0; color: #166534; font-size: 16px;">Detaliile Programării:</h4>
         <table style="width: 100%; border-collapse: collapse;">
           <tr>
             <td style="padding: 5px 0; font-size: 14px; color: #475569; font-weight: bold; width: 40%;">Medic:</td>
-            <td style="padding: 5px 0; font-size: 14px; color: #0f172a;">${safeDoctorName}</td>
+            <td style="padding: 5px 0; font-size: 14px; color: #0f172a; font-weight: bold;">${safeDoctorName}</td>
           </tr>
           <tr>
             <td style="padding: 5px 0; font-size: 14px; color: #475569; font-weight: bold;">Dată și Oră:</td>
-            <td style="padding: 5px 0; font-size: 14px; font-weight: bold; color: #10b981;">${safeFormattedDate}</td>
+            <td style="padding: 5px 0; font-size: 14px; font-weight: bold; color: #059669;">${safeFormattedDate}</td>
           </tr>${phoneRowHtml}
           <tr>
             <td style="padding: 5px 0; font-size: 14px; color: #475569; font-weight: bold;">Stare:</td>
-            <td style="padding: 5px 0; color: #ef4444; font-weight: bold; text-transform: uppercase; font-size: 11px; letter-spacing: 1px;">În așteptarea validării</td>
+            <td style="padding: 5px 0; color: #1d4ed8; font-weight: bold; font-size: 13px;">Solicitare înregistrată (confirmare telefonică)</td>
           </tr>
         </table>
       </div>
-      
-      <p style="font-size: 14px; color: #475569; line-height: 1.5;">
-        În cel mai scurt timp, un recepționist al clinicii noastre va analiza graficul de lucru și vă va contacta telefonic sau prin email pentru a finaliza programarea dumneavoastră în sistem. 
-      </p>
+
+      ${clinicLocationSectionHtml}
       
       <p style="font-size: 14px; color: #475569; line-height: 1.5; margin-top: 20px;">
         Cu stimă,<br>
@@ -605,6 +657,16 @@ async function sendBookingConfirmationEmail(details: {
         to: patientEmail.trim(),
         subject: emailSubject,
         html: emailHtml,
+        attachments: mapImagePath
+          ? [
+              {
+                filename: "locatie-clinica-negreanu.jpg",
+                path: mapImagePath,
+                cid: "clinic-location-map",
+                contentDisposition: "inline",
+              },
+            ]
+          : [],
       });
       console.log(`[Booking Email] Successfully sent (${bookingStatus}). MessageId: ${info.messageId}`);
       return { success: true, messageId: info.messageId };

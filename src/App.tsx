@@ -1776,6 +1776,7 @@ export default function App() {
       const approvedApp = appointments.find((a) => a.id === appId);
       await updateDoc(doc(db, "appointments", appId), {
         status: "scheduled",
+        validatedAt: new Date().toISOString(),
       });
       if (approvedApp?.doctorId && approvedApp?.startTime) {
         setDoc(doc(db, "slot_availability", appId), {
@@ -1827,8 +1828,8 @@ export default function App() {
 
       setSuccessMessage(
         emailSent
-          ? "Programarea a fost validată și emailul de confirmare a fost trimis pacientului!"
-          : "Programarea a fost validată cu succes!",
+          ? "Programarea a fost validată, iar al doilea mesaj de confirmare (cu telefonul, adresa și harta clinicii) a fost trimis pacientului!"
+          : "Programarea a fost validată! Mesajul „Programare Validată” cu datele și harta clinicii este activ în Portalul Pacienților.",
       );
     } catch (err) {
       console.error("Error approving booking:", err);

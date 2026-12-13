@@ -2359,12 +2359,17 @@ export const sanitizeSiteKey = (key: string | undefined): string => {
   return trimmed;
 };
 
+let cachedLiveSiteKey: string | null = null;
+
 export const resolveActiveRecaptchaSiteKey = async (): Promise<string> => {
+  if (cachedLiveSiteKey) {
+    return cachedLiveSiteKey;
+  }
   const envKey = (import.meta as any).env.VITE_RECAPTCHA_ENTERPRISE_KEY;
   const fallbackKey = sanitizeSiteKey(envKey);
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 1500);
+    const timeoutId = setTimeout(() => controller.abort(), 4000);
     const res = await fetch("/api/recaptcha-config", {
       method: "GET",
       cache: "no-store",
@@ -2374,7 +2379,11 @@ export const resolveActiveRecaptchaSiteKey = async (): Promise<string> => {
     if (res.ok) {
       const data = await res.json().catch(() => null);
       if (data && typeof data.siteKey === "string" && data.siteKey.trim()) {
-        return sanitizeSiteKey(data.siteKey);
+        const resolved = sanitizeSiteKey(data.siteKey);
+        if (resolved !== DEFAULT_RECAPTCHA_KEY) {
+          cachedLiveSiteKey = resolved;
+        }
+        return resolved;
       }
     }
   } catch {
