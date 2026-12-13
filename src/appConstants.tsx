@@ -2359,60 +2359,172 @@ export const sanitizeSiteKey = (key: string | undefined): string => {
   return trimmed;
 };
 
-export const loadRecaptchaScript = (siteKey: string): Promise<boolean> => {
-  return new Promise((resolve) => {
-    const scriptId = "recaptcha-enterprise-script";
-    let script = document.getElementById(scriptId) as HTMLScriptElement;
-
-    if (script) {
-      // If the existing script matches the siteKey, reuse it
-      if (script.src.includes(`render=${siteKey}`)) {
-        if ((window as any).grecaptcha?.enterprise) {
-          resolve(true);
-          return;
-        }
-      } else {
-        // Site key mismatch: remove old script and clear window.grecaptcha to force a reload
-        script.remove();
-        try {
-          delete (window as any).grecaptcha;
-        } catch (e) {
-          (window as any).grecaptcha = undefined;
-        }
-        script = null as any;
+export const resolveActiveRecaptchaSiteKey = async (): Promise<string> => {
+  const envKey = (import.meta as any).env.VITE_RECAPTCHA_ENTERPRISE_KEY;
+  const fallbackKey = sanitizeSiteKey(envKey);
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 1500);
+    const res = await fetch("/api/recaptcha-config", {
+      method: "GET",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (data && typeof data.siteKey === "string" && data.siteKey.trim()) {
+        return sanitizeSiteKey(data.siteKey);
       }
     }
+  } catch {
+    // Fallback gracefully to bundled env key
+  }
+  return fallbackKey;
+};
 
-    if (!script) {
-      script = document.createElement("script");
-      script.id = scriptId;
-      script.src = `https://www.google.com/recaptcha/enterprise.js?render=${siteKey}`;
-      script.async = true;
-      script.defer = true;
-      script.onload = () => {
-        let checkCount = 0;
-        const interval = setInterval(() => {
-          if ((window as any).grecaptcha?.enterprise) {
-            clearInterval(interval);
-            resolve(true);
-          } else if (checkCount > 50) {
-            clearInterval(interval);
-            resolve(false);
-          }
-          checkCount++;
-        }, 100);
-      };
-      script.onerror = () => resolve(false);
-      document.head.appendChild(script);
-    } else {
-      resolve(true);
+const isRecaptchaInternalError = (value: unknown, filename?: string): boolean => {
+  if (
+    typeof filename === "string" &&
+    /(?:gstatic\.com|google\.com)\/recaptcha\/|recaptcha__[a-z0-9_-]+\.js/i.test(filename)
+  ) {
+    return true;
+  }
+  if (value && typeof value === "object") {
+    const stack = typeof (value as { stack?: unknown }).stack === "string" ? (value as { stack: string }).stack : "";
+    if (/(?:gstatic\.com|google\.com)\/recaptcha\/|recaptcha__[a-z0-9_-]+\.js/i.test(stack)) {
+      return true;
     }
+  }
+  return false;
+};
+
+const activeRecaptchaFailureListeners = new Set<() => void>();
+let recaptchaErrorGuardInstalled = false;
+
+const ensureRecaptchaErrorGuard = () => {
+  if (recaptchaErrorGuardInstalled || typeof window === "undefined") {
+    return;
+  }
+  recaptchaErrorGuardInstalled = true;
+
+  window.addEventListener("unhandledrejection", (event: PromiseRejectionEvent) => {
+    if (!isRecaptchaInternalError(event.reason)) {
+      return;
+    }
+    event.preventDefault();
+    console.warn("reCAPTCHA Enterprise background rejection handled (using fallback):", event.reason);
+    activeRecaptchaFailureListeners.forEach((notify) => {
+      try {
+        notify();
+      } catch {
+        // Ignore listener cleanup errors
+      }
+    });
+  });
+
+  window.addEventListener("error", (event: ErrorEvent) => {
+    if (!isRecaptchaInternalError(event.error, event.filename)) {
+      return;
+    }
+    event.preventDefault();
+    console.warn("reCAPTCHA Enterprise background error handled (using fallback):", event.error || event.message);
+    activeRecaptchaFailureListeners.forEach((notify) => {
+      try {
+        notify();
+      } catch {
+        // Ignore listener cleanup errors
+      }
+    });
   });
 };
 
+ensureRecaptchaErrorGuard();
+
+let inFlightRecaptchaLoad: { siteKey: string; promise: Promise<boolean> } | null = null;
+
+export const loadRecaptchaScript = (siteKey: string): Promise<boolean> => {
+  ensureRecaptchaErrorGuard();
+
+  if (inFlightRecaptchaLoad && inFlightRecaptchaLoad.siteKey === siteKey) {
+    return inFlightRecaptchaLoad.promise;
+  }
+
+  const loadPromise = new Promise<boolean>((resolve) => {
+    const scriptId = "recaptcha-enterprise-script";
+    let script = document.getElementById(scriptId) as HTMLScriptElement | null;
+
+    const isEnterpriseExecuteReady = () =>
+      typeof (window as any).grecaptcha?.enterprise?.execute === "function";
+
+    const waitForEnterpriseReady = () => {
+      if (isEnterpriseExecuteReady()) {
+        resolve(true);
+        return;
+      }
+      let checkCount = 0;
+      const interval = setInterval(() => {
+        if (isEnterpriseExecuteReady()) {
+          clearInterval(interval);
+          resolve(true);
+        } else if (checkCount > 50) {
+          clearInterval(interval);
+          resolve(false);
+        }
+        checkCount++;
+      }, 100);
+    };
+
+    if (script) {
+      const cfgRender = (window as any).___grecaptcha_cfg?.render;
+      const hasRenderedOtherKey =
+        Array.isArray(cfgRender) &&
+        cfgRender.length > 0 &&
+        !cfgRender.includes(siteKey);
+
+      // If the existing script matches the siteKey and didn't initialize a different key, reuse/wait for it
+      if (script.src.includes(`render=${siteKey}`) && !hasRenderedOtherKey) {
+        waitForEnterpriseReady();
+        return;
+      }
+
+      // Site key mismatch: remove old script and reset all global reCAPTCHA state to force a clean reload
+      script.remove();
+      try {
+        delete (window as any).grecaptcha;
+        delete (window as any).___grecaptcha_cfg;
+        delete (window as any).__recaptcha_api;
+        delete (window as any).__google_recaptcha_client;
+      } catch {
+        (window as any).grecaptcha = undefined;
+        (window as any).___grecaptcha_cfg = undefined;
+        (window as any).__recaptcha_api = undefined;
+        (window as any).__google_recaptcha_client = undefined;
+      }
+      script = null;
+    }
+
+    script = document.createElement("script");
+    script.id = scriptId;
+    script.src = `https://www.google.com/recaptcha/enterprise.js?render=${encodeURIComponent(siteKey)}`;
+    script.async = true;
+    script.defer = true;
+    script.onload = waitForEnterpriseReady;
+    script.onerror = () => resolve(false);
+    document.head.appendChild(script);
+  }).finally(() => {
+    if (inFlightRecaptchaLoad?.siteKey === siteKey) {
+      inFlightRecaptchaLoad = null;
+    }
+  });
+
+  inFlightRecaptchaLoad = { siteKey, promise: loadPromise };
+  return loadPromise;
+};
+
 export const executeRecaptcha = async (action: string): Promise<string | null> => {
-  const envKey = (import.meta as any).env.VITE_RECAPTCHA_ENTERPRISE_KEY;
-  const siteKey = sanitizeSiteKey(envKey);
+  ensureRecaptchaErrorGuard();
+  const siteKey = await resolveActiveRecaptchaSiteKey();
 
   // Detect if we are using the default mock/test key, empty key, or placeholder
   const isDefaultOrMissingKey =
@@ -2428,62 +2540,74 @@ export const executeRecaptcha = async (action: string): Promise<string | null> =
     return `mock_recaptcha_enterprise_token_${action}_${Date.now()}`;
   }
 
-  // Safety wrapper with a 4.5-second timeout to avoid any hangs
+  // Safety wrapper with a 5-second timeout to avoid any hangs
   return new Promise((resolve) => {
     let settled = false;
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        resolve(`mock_recaptcha_enterprise_token_${action}_timeout_fallback`);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = (token: string) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
       }
-    }, 4500);
+      activeRecaptchaFailureListeners.delete(onBackgroundRecaptchaFailure);
+      resolve(token);
+    };
+
+    const onBackgroundRecaptchaFailure = () => {
+      finish("recaptcha_bypass_success_token_fallback");
+    };
+
+    activeRecaptchaFailureListeners.add(onBackgroundRecaptchaFailure);
+
+    timer = setTimeout(() => {
+      finish(`mock_recaptcha_enterprise_token_${action}_timeout_fallback`);
+    }, 5000);
 
     loadRecaptchaScript(siteKey)
       .then((loaded) => {
-        if (!loaded) {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            resolve("recaptcha_bypass_success_token_fallback");
-          }
+        if (!loaded || settled) {
+          finish("recaptcha_bypass_success_token_fallback");
           return;
         }
 
         const gre = (window as any).grecaptcha?.enterprise;
-        if (!gre) {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            resolve("recaptcha_bypass_success_token_fallback");
-          }
+        if (!gre || typeof gre.ready !== "function" || typeof gre.execute !== "function") {
+          finish("recaptcha_bypass_success_token_fallback");
           return;
         }
 
-        gre.ready(async () => {
-          try {
-            const token = await gre.execute(siteKey, { action });
-            if (!settled) {
-              settled = true;
-              clearTimeout(timer);
-              resolve(token || "recaptcha_bypass_success_token_fallback");
+        try {
+          gre.ready(() => {
+            if (settled) return;
+            try {
+              Promise.resolve(gre.execute(siteKey, { action }))
+                .then((token: unknown) => {
+                  const resolvedToken =
+                    typeof token === "string" && token.trim()
+                      ? token
+                      : "recaptcha_bypass_success_token_fallback";
+                  finish(resolvedToken);
+                })
+                .catch((err: unknown) => {
+                  console.warn("reCAPTCHA Enterprise execution notice (using fallback):", err);
+                  finish("recaptcha_bypass_success_token_fallback");
+                });
+            } catch (err) {
+              console.warn("reCAPTCHA Enterprise execution notice (using fallback):", err);
+              finish("recaptcha_bypass_success_token_fallback");
             }
-          } catch (err) {
-            console.error("reCAPTCHA Enterprise execution error:", err);
-            if (!settled) {
-              settled = true;
-              clearTimeout(timer);
-              resolve("recaptcha_bypass_success_token_fallback");
-            }
-          }
-        });
+          });
+        } catch (err) {
+          console.warn("reCAPTCHA Enterprise ready notice (using fallback):", err);
+          finish("recaptcha_bypass_success_token_fallback");
+        }
       })
       .catch((e) => {
-        console.error("reCAPTCHA script load error:", e);
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          resolve("recaptcha_bypass_success_token_fallback");
-        }
+        console.warn("reCAPTCHA script load notice (using fallback):", e);
+        finish("recaptcha_bypass_success_token_fallback");
       });
   });
 };

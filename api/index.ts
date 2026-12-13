@@ -284,6 +284,7 @@ function resolveAllowedSmsGateHost(rawServer: string): string | null {
 const KNOWN_API_ENDPOINTS = [
   "/notify-login",
   "/notify-booking",
+  "/recaptcha-config",
   "/verify-recaptcha",
   "/send-sms",
   "/sms-status",
@@ -747,6 +748,14 @@ app.post(
     }
   },
 );
+
+app.get("/api/recaptcha-config", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  const rawSiteKey = String(process.env.VITE_RECAPTCHA_ENTERPRISE_KEY || "")
+    .trim()
+    .replace(/^["']|["']$/g, "");
+  res.json({ siteKey: rawSiteKey });
+});
 
 app.post(
   "/api/verify-recaptcha",

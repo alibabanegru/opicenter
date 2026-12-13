@@ -253,7 +253,7 @@ import {
   removeUndefined,
   WindowsScreenSaver,
   DEFAULT_RECAPTCHA_KEY,
-  sanitizeSiteKey,
+  resolveActiveRecaptchaSiteKey,
   loadRecaptchaScript,
   executeRecaptcha,
   getRomanianPublicHoliday,
@@ -1531,22 +1531,27 @@ export default function App() {
   const [recaptchaVerifying, setRecaptchaVerifying] = useState(false);
 
   useEffect(() => {
-    const envKey = (import.meta as any).env.VITE_RECAPTCHA_ENTERPRISE_KEY;
-    const siteKey = sanitizeSiteKey(envKey);
-
     const isLocalOrPreview =
       window.location.hostname === "localhost" ||
       window.location.hostname === "127.0.0.1" ||
       window.location.hostname.includes("run.app") ||
-      window.location.hostname.includes("aistudio") ||
-      siteKey === DEFAULT_RECAPTCHA_KEY ||
-      siteKey === "6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI";
+      window.location.hostname.includes("aistudio");
 
-    if (!isLocalOrPreview) {
-      loadRecaptchaScript(siteKey).catch((err) => {
-        console.error("Error pre-loading reCAPTCHA Enterprise script:", err);
+    if (isLocalOrPreview) return;
+
+    resolveActiveRecaptchaSiteKey()
+      .then((siteKey) => {
+        if (
+          siteKey &&
+          siteKey !== DEFAULT_RECAPTCHA_KEY &&
+          siteKey !== "6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI"
+        ) {
+          return loadRecaptchaScript(siteKey);
+        }
+      })
+      .catch((err) => {
+        console.warn("Notice pre-loading reCAPTCHA Enterprise script:", err);
       });
-    }
   }, []);
 
   useEffect(() => {
@@ -7616,6 +7621,8 @@ export default function App() {
     id: number;
   } | null>(null);
   const [tempConfigs, setTempConfigs] = useState<ScheduleConfig[]>([]);
+  const hasEditedTempConfigsRef = useRef(false);
+  const wasConfigModalOpenRef = useRef(false);
   const [isCheckingDbConnection, setIsCheckingDbConnection] = useState(false);
 
   const handleRetryDbConnection = async () => {
@@ -7786,33 +7793,77 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (isConfigModalOpen) {
-      // Deduplicate configs by doctorId when loading into modal
-      const map = new Map<string, ScheduleConfig>();
-      // First populate every known doctor role using getDoctorConfig
-      Array.from(new Set([...DOCTOR_ROLES, "admin"])).forEach((dId) => {
-        map.set(dId, getDoctorConfig(dId));
+    if (!isConfigModalOpen) {
+      wasConfigModalOpenRef.current = false;
+      hasEditedTempConfigsRef.current = false;
+      return;
+    }
+
+    if (!wasConfigModalOpenRef.current) {
+      wasConfigModalOpenRef.current = true;
+      hasEditedTempConfigsRef.current = false;
+    }
+
+    if (hasEditedTempConfigsRef.current) {
+      return;
+    }
+
+    const buildDefaultDayConfigs = (): Record<number, DayConfig> => {
+      const defaults: Record<number, DayConfig> = {};
+      for (let i = 0; i < 7; i++) {
+        defaults[i] = {
+          startHour: 9,
+          endHour: 11,
+          intervalMinutes: 30,
+          isAvailable: i !== 0,
+        };
+      }
+      return defaults;
+    };
+
+    // Deduplicate configs by doctorId directly from loaded configs (never from stale tempConfigs)
+    const map = new Map<string, ScheduleConfig>();
+    Array.from(new Set([...DOCTOR_ROLES, "admin"])).forEach((dId) => {
+      map.set(dId, {
+        id: dId,
+        doctorId: dId,
+        dayConfigs: buildDefaultDayConfigs(),
+        blockedDates: [],
+        customActiveDates: [],
+        activeSaturdays: [],
       });
-      // Merge in any loaded configs prioritizing canonical doc IDs
-      configs.forEach((c) => {
-        const dId = c.doctorId || c.id;
-        if (dId && map.has(dId)) {
-          const current = map.get(dId)!;
-          map.set(dId, {
-            ...current,
-            ...c,
-            id: dId,
-            doctorId: dId,
-            dayConfigs: c.dayConfigs || current.dayConfigs,
-            blockedDates: c.blockedDates || current.blockedDates || [],
-            customActiveDates: c.customActiveDates || current.customActiveDates || [],
-            activeSaturdays: c.activeSaturdays || current.activeSaturdays || [],
+    });
+
+    configs.forEach((c) => {
+      const dId = c.doctorId || c.id;
+      if (dId && map.has(dId)) {
+        const current = map.get(dId)!;
+        const mergedDays = buildDefaultDayConfigs();
+        if (c.dayConfigs) {
+          Object.keys(c.dayConfigs).forEach((key) => {
+            const idx = parseInt(key, 10);
+            if (!isNaN(idx)) {
+              mergedDays[idx] = {
+                ...mergedDays[idx],
+                ...c.dayConfigs[idx],
+              };
+            }
           });
         }
-      });
-      setTempConfigs(Array.from(map.values()));
-    }
-  }, [isConfigModalOpen]);
+        map.set(dId, {
+          ...current,
+          ...c,
+          id: dId,
+          doctorId: dId,
+          dayConfigs: mergedDays,
+          blockedDates: c.blockedDates || current.blockedDates || [],
+          customActiveDates: c.customActiveDates || current.customActiveDates || [],
+          activeSaturdays: c.activeSaturdays || current.activeSaturdays || [],
+        });
+      }
+    });
+    setTempConfigs(Array.from(map.values()));
+  }, [isConfigModalOpen, configs]);
 
   useEffect(() => {
     if (successMessage) {
@@ -9680,10 +9731,18 @@ export default function App() {
   const syncDoctorConfigsFromFirebase = useCallback(async (force = false) => {
     try {
       const lastSync = Number(localStorage.getItem("clinic_doctor_configs_last_sync") || 0);
-      const hasCachedConfigs = Boolean(localStorage.getItem("clinic_doctor_configs"));
+      const cachedRaw = localStorage.getItem("clinic_doctor_configs");
       const now = Date.now();
-      if (!force && hasCachedConfigs && now - lastSync < 30 * 60 * 1000) {
-        return;
+      if (!force && cachedRaw && now - lastSync < 30 * 60 * 1000) {
+        try {
+          const parsedCached = JSON.parse(cachedRaw);
+          if (Array.isArray(parsedCached) && parsedCached.length > 0) {
+            setConfigs(parsedCached);
+            return;
+          }
+        } catch {
+          // Corrupted cache: fall through to fresh Firestore read
+        }
       }
       const snapshot = await getDocs(collection(db, "configs"));
       const rawDocs = snapshot.docs.map(
@@ -24380,6 +24439,9 @@ export default function App() {
     if (!canManageConfigs) return;
 
     if (isConfigModalOpen) {
+      if (!forceImmediateSave) {
+        hasEditedTempConfigsRef.current = true;
+      }
       setTempConfigs((prev) => {
         const existing = prev.find((c) => c.doctorId === doctorId || c.id === doctorId);
         if (existing) {
@@ -24482,6 +24544,9 @@ export default function App() {
       : [...currentBlocked, dateStr];
 
     if (isConfigModalOpen) {
+      if (!forceImmediate) {
+        hasEditedTempConfigsRef.current = true;
+      }
       setTempConfigs((prev) =>
         prev.map((c) =>
           c.doctorId === doctorId || c.id === doctorId
@@ -37177,6 +37242,7 @@ export default function App() {
                 <div className="flex gap-4 mt-8">
                   <button
                     onClick={() => {
+                      hasEditedTempConfigsRef.current = false;
                       setTempConfigs(configs);
                       setIsConfigModalOpen(false);
                     }}
@@ -37256,10 +37322,32 @@ export default function App() {
                           }
                         }
 
-                        // 4. Cloud persistence in non-blocking background task with timeout protection
-                        const bgSync = async () => {
-                          try {
-                            if (profile?.role === "admin") {
+                        // 4. Persist doctor configs to Firestore before closing (with 2s offline timeout fallback)
+                        const configWritePromises: Promise<any>[] = [];
+                        for (const tempCfg of configsToSave) {
+                          if (!tempCfg.doctorId) continue;
+                          const docId = tempCfg.doctorId;
+                          const { id, ...dataToSave } = tempCfg;
+                          const cleanData = removeUndefined({
+                            ...dataToSave,
+                            doctorId: docId,
+                          });
+                          configWritePromises.push(
+                            setDoc(doc(db, "configs", docId), cleanData, { merge: true }).catch((err) => {
+                              console.warn(`Error saving config for ${docId}:`, err);
+                            }),
+                          );
+                        }
+                        if (configWritePromises.length > 0) {
+                          await Promise.race([
+                            Promise.allSettled(configWritePromises),
+                            new Promise((resolve) => setTimeout(resolve, 2000)),
+                          ]);
+                        }
+
+                        if (profile?.role === "admin") {
+                          const bgOptionsSync = async () => {
+                            try {
                               saveTreatmentCategories(treatmentCategoriesDraft, categoryOrderDraft, true).catch(() => {});
                               saveTreatmentProtocols(treatmentProtocolsDraft, true).catch(() => {});
                               saveSymptomOptions(symptomOptionsDraft, true).catch(() => {});
@@ -37268,26 +37356,14 @@ export default function App() {
                               saveAnteriorSegmentOptions(anteriorSegmentOptionsDraft, true).catch(() => {});
                               savePosteriorSegmentOptions(posteriorSegmentOptionsDraft, true).catch(() => {});
                               saveRoleLabels(roleLabelsState, true).catch(() => {});
+                            } catch (bgErr) {
+                              console.warn("Background options save notice:", bgErr);
                             }
+                          };
+                          bgOptionsSync();
+                        }
 
-                            for (const tempCfg of configsToSave) {
-                              if (!tempCfg.doctorId) continue;
-                              const docId = tempCfg.doctorId;
-                              const { id, ...dataToSave } = tempCfg;
-                              const cleanData = removeUndefined({
-                                ...dataToSave,
-                                doctorId: docId,
-                              });
-                              setDoc(doc(db, "configs", docId), cleanData, { merge: true }).catch((err) => {
-                                console.warn(`Error background saving config for ${docId}:`, err);
-                              });
-                            }
-                          } catch (bgErr) {
-                            console.warn("Background options save notice:", bgErr);
-                          }
-                        };
-                        bgSync();
-
+                        hasEditedTempConfigsRef.current = false;
                         setIsConfigModalOpen(false);
                         setSuccessMessage("Modificările au fost salvate cu succes în calendar!");
                       } catch (error) {
