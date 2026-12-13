@@ -1786,7 +1786,45 @@ export default function App() {
           status: "scheduled",
         }).catch(() => {});
       }
-      setSuccessMessage("Programarea a fost validată cu succes!");
+
+      const recipientEmail = (approvedApp?.patientEmail || "").trim();
+      let emailSent = false;
+      if (recipientEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+        try {
+          const fbUser = auth.currentUser || googleUser;
+          const idToken = await fbUser?.getIdToken().catch(() => "");
+          if (idToken) {
+            const res = await fetch("/api/notify-booking", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Clinic-App": "1",
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({
+                patientName: approvedApp?.patientName || "Pacient",
+                patientEmail: recipientEmail,
+                patientPhone: approvedApp?.patientPhone || "",
+                startTime: approvedApp?.startTime || new Date().toISOString(),
+                doctorName: approvedApp?.doctorId
+                  ? getDoctorName(approvedApp.doctorId)
+                  : "Medic Specialist",
+                bookingStatus: "validated",
+              }),
+            });
+            const data = await res.json().catch(() => null);
+            emailSent = Boolean(res.ok && data?.success && !data?.mocked);
+          }
+        } catch (emailErr) {
+          console.warn("Nu s-a putut trimite emailul de confirmare către pacient:", emailErr);
+        }
+      }
+
+      setSuccessMessage(
+        emailSent
+          ? "Programarea a fost validată și emailul de confirmare a fost trimis pacientului!"
+          : "Programarea a fost validată cu succes!",
+      );
     } catch (err) {
       console.error("Error approving booking:", err);
       setErrorMessage("Eroare la aprobarea programării. Verificați conexiunea sau permisiunile.");
@@ -1900,8 +1938,63 @@ export default function App() {
         }
       }
       sessionDraftKeys.forEach((k) => sessionStorage.removeItem(k));
+      const patientNotifyKeys: string[] = [];
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const k = sessionStorage.key(i);
+        if (k && k.startsWith("clinic_patient_login_notified_")) {
+          patientNotifyKeys.push(k);
+        }
+      }
+      patientNotifyKeys.forEach((k) => sessionStorage.removeItem(k));
     } catch {}
   }, []);
+
+  const notifyPatientPortalLoginEmail = useCallback(
+    async (fbUser: FirebaseUser | null | undefined) => {
+      try {
+        const email = (fbUser?.email || "").trim();
+        if (!email || !fbUser) return;
+        const dedupKey = `clinic_patient_login_notified_${email.toLowerCase()}`;
+        try {
+          if (sessionStorage.getItem(dedupKey) === "1") return;
+          sessionStorage.setItem(dedupKey, "1");
+        } catch {}
+
+        const idToken = await fbUser.getIdToken().catch(() => "");
+        if (!idToken) {
+          try {
+            sessionStorage.removeItem(dedupKey);
+          } catch {}
+          return;
+        }
+
+        const res = await fetch("/api/notify-login", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Clinic-App": "1",
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            googleEmail: email,
+            timestamp: new Date().toISOString(),
+            userName: fbUser.displayName || email,
+            userRole: "patient",
+          }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          console.warn(
+            "Avertisment notificare email portal pacient:",
+            data || res.status,
+          );
+        }
+      } catch (err) {
+        console.warn("Eroare trimitere notificare email portal pacient:", err);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     setPersistence(auth, browserLocalPersistence).catch(() => {
@@ -1967,6 +2060,8 @@ export default function App() {
           } catch (e) {
             console.error("Error logging patient connection:", e);
           }
+
+          notifyPatientPortalLoginEmail(user);
         }
       } else {
         setGoogleUser(null);
@@ -1975,7 +2070,7 @@ export default function App() {
       }
     });
     return () => unsubscribe();
-  }, [clearSensitiveLocalClinicCaches]);
+  }, [clearSensitiveLocalClinicCaches, notifyPatientPortalLoginEmail]);
 
   useEffect(() => {
     const currProfile = profileRef.current;
@@ -2498,11 +2593,14 @@ export default function App() {
             patientBirthDate: rec.patientBirthDate,
             patientSex: rec.patientSex,
             patientCnp: rec.patientCnp,
-            lastDate: rec.updatedAt || rec.createdAt,
+            lastDate: rec.updatedAt || rec.createdAt || rec.prescriptionHistory?.[0]?.date || "",
             rawRecord: rec,
           });
         } else {
           if (!existing.rawRecord) existing.rawRecord = rec;
+          if (!existing.lastDate) {
+            existing.lastDate = rec.updatedAt || rec.createdAt || rec.prescriptionHistory?.[0]?.date || "";
+          }
           if (!existing.patientBirthDate && rec.patientBirthDate) existing.patientBirthDate = rec.patientBirthDate;
           if (!existing.patientAge && rec.patientAge) existing.patientAge = rec.patientAge;
           if (!existing.patientCnp && rec.patientCnp) existing.patientCnp = rec.patientCnp;
@@ -3130,8 +3228,39 @@ export default function App() {
         return { apps: [], meds: [], docs: [] };
       }
 
+      const words = trimmed.split(/\s+/).filter(Boolean);
+      const reversedTrimmed = words.length >= 2 ? words.slice().reverse().join(" ") : "";
+
+      const buildRoDiacriticVariants = (input: string): string[] => {
+        if (!input) return [];
+        const variants = new Set<string>();
+        const charMap: Record<string, string[]> = {
+          s: ["ș", "ş"],
+          S: ["Ș", "Ş"],
+          t: ["ț", "ţ"],
+          T: ["Ț", "Ţ"],
+          a: ["ă", "â"],
+          A: ["Ă", "Â"],
+          i: ["î"],
+          I: ["Î"],
+        };
+        const chars = input.split("");
+        for (let idx = 0; idx < Math.min(chars.length, 8); idx++) {
+          const alts = charMap[chars[idx]];
+          if (!alts) continue;
+          for (const alt of alts) {
+            const copy = [...chars];
+            copy[idx] = alt;
+            variants.add(copy.join(""));
+          }
+          if (variants.size >= 4) break;
+        }
+        return Array.from(variants);
+      };
+
       const hasLetters = trimmed.length >= 3 && /[a-zA-ZăâîșțĂÂÎȘȚ]/.test(trimmed);
       const normPrefix = hasLetters ? normalizePatientName(trimmed) : "";
+      const normReversedPrefix = reversedTrimmed.length >= 3 ? normalizePatientName(reversedTrimmed) : "";
       const legacyPrefixes = hasLetters
         ? Array.from(
             new Set(
@@ -3141,6 +3270,16 @@ export default function App() {
             )
           )
         : [];
+      const reversedLegacyPrefixes =
+        hasLetters && reversedTrimmed.length >= 3
+          ? Array.from(
+              new Set(
+                [capitalizeWords(reversedTrimmed), reversedTrimmed.toUpperCase()].filter(
+                  (s) => s.length >= 3
+                )
+              )
+            )
+          : [];
 
       const tasks: Promise<void>[] = [];
 
@@ -3249,45 +3388,51 @@ export default function App() {
 
       await Promise.all(tasks);
 
-      // Legacy fallback ONLY when normalized index returned fewer than 5 records (for older records without patientNameNormalized)
-      const needsLegacyFallback =
-        legacyPrefixes.length > 0 &&
-        (mode === "all" ? appsMap.size + medsMap.size < 5 : docsMap.size < 5);
+      // Legacy fallback verificat SEPARAT pentru fiecare colecție (pentru fișe vechi fără patientNameNormalized)
+      const needsAppsLegacy = mode === "all" && legacyPrefixes.length > 0 && appsMap.size < 5;
+      const needsMedsLegacy = mode === "all" && legacyPrefixes.length > 0 && medsMap.size < 5;
+      const needsDocsLegacy = mode === "docsOnly" && legacyPrefixes.length > 0 && docsMap.size < 5;
 
-      if (needsLegacyFallback) {
+      if (needsAppsLegacy || needsMedsLegacy || needsDocsLegacy) {
         const fallbackTasks: Promise<void>[] = [];
         const primaryLegacy = legacyPrefixes.slice(0, 2);
         if (mode === "all") {
           primaryLegacy.forEach((prefix) => {
             const endPrefix = `${prefix}\uf8ff`;
-            fallbackTasks.push(
-              getDocs(
-                query(
-                  collection(db, "appointments"),
-                  where("patientName", ">=", prefix),
-                  where("patientName", "<=", endPrefix),
-                  limit(15)
+            if (needsAppsLegacy) {
+              fallbackTasks.push(
+                getDocs(
+                  query(
+                    collection(db, "appointments"),
+                    where("patientName", ">=", prefix),
+                    where("patientName", "<=", endPrefix),
+                    limit(15)
+                  )
                 )
-              )
-                .then((snap) => {
-                  snap.forEach((d) => appsMap.set(d.id, { id: d.id, ...d.data() } as Appointment));
-                })
-                .catch(() => {}),
-              getDocs(
-                query(
-                  collection(db, "medicalRecords"),
-                  where("patientName", ">=", prefix),
-                  where("patientName", "<=", endPrefix),
-                  limit(15)
+                  .then((snap) => {
+                    snap.forEach((d) => appsMap.set(d.id, { id: d.id, ...d.data() } as Appointment));
+                  })
+                  .catch(() => {})
+              );
+            }
+            if (needsMedsLegacy) {
+              fallbackTasks.push(
+                getDocs(
+                  query(
+                    collection(db, "medicalRecords"),
+                    where("patientName", ">=", prefix),
+                    where("patientName", "<=", endPrefix),
+                    limit(15)
+                  )
                 )
-              )
-                .then((snap) => {
-                  snap.forEach((d) => medsMap.set(d.id, { id: d.id, ...d.data() } as MedicalRecord));
-                })
-                .catch(() => {})
-            );
+                  .then((snap) => {
+                    snap.forEach((d) => medsMap.set(d.id, { id: d.id, ...d.data() } as MedicalRecord));
+                  })
+                  .catch(() => {})
+              );
+            }
           });
-        } else {
+        } else if (needsDocsLegacy) {
           primaryLegacy.forEach((prefix) => {
             const endPrefix = `${prefix}\uf8ff`;
             fallbackTasks.push(
@@ -3313,59 +3458,201 @@ export default function App() {
         }
         await Promise.all(fallbackTasks);
 
-        const rawFallback = legacyPrefixes[2];
-        if (rawFallback && appsMap.size === 0 && medsMap.size === 0 && docsMap.size === 0) {
-          const endPrefix = `${rawFallback}\uf8ff`;
-          const rawTasks: Promise<void>[] = [];
+        // Fallback secundar pentru ordine inversată (Nume Prenume / Prenume Nume), text brut sau diacritice românești
+        const stillNeedsApps = mode === "all" && appsMap.size === 0;
+        const stillNeedsMeds = mode === "all" && medsMap.size === 0;
+        const stillNeedsDocs = mode === "docsOnly" && docsMap.size === 0;
+
+        if (stillNeedsApps || stillNeedsMeds || stillNeedsDocs) {
+          const secondaryTasks: Promise<void>[] = [];
+          const extraPrefixes = Array.from(
+            new Set([
+              ...(legacyPrefixes[2] ? [legacyPrefixes[2]] : []),
+              ...reversedLegacyPrefixes,
+              ...buildRoDiacriticVariants(capitalizeWords(trimmed)),
+              ...buildRoDiacriticVariants(trimmed.toUpperCase()),
+            ])
+          ).slice(0, 6);
+
           if (mode === "all") {
-            rawTasks.push(
-              getDocs(
-                query(
-                  collection(db, "appointments"),
-                  where("patientName", ">=", rawFallback),
-                  where("patientName", "<=", endPrefix),
-                  limit(15)
+            if (normReversedPrefix.length >= 3) {
+              const revEnd = `${normReversedPrefix}\uf8ff`;
+              if (stillNeedsApps) {
+                secondaryTasks.push(
+                  getDocs(
+                    query(
+                      collection(db, "appointments"),
+                      where("patientNameNormalized", ">=", normReversedPrefix),
+                      where("patientNameNormalized", "<=", revEnd),
+                      limit(15)
+                    )
+                  )
+                    .then((snap) => {
+                      snap.forEach((d) => appsMap.set(d.id, { id: d.id, ...d.data() } as Appointment));
+                    })
+                    .catch(() => {})
+                );
+              }
+              if (stillNeedsMeds) {
+                secondaryTasks.push(
+                  getDocs(
+                    query(
+                      collection(db, "medicalRecords"),
+                      where("patientNameNormalized", ">=", normReversedPrefix),
+                      where("patientNameNormalized", "<=", revEnd),
+                      limit(15)
+                    )
+                  )
+                    .then((snap) => {
+                      snap.forEach((d) => medsMap.set(d.id, { id: d.id, ...d.data() } as MedicalRecord));
+                    })
+                    .catch(() => {})
+                );
+              }
+            }
+
+            extraPrefixes.forEach((prefix) => {
+              const endPrefix = `${prefix}\uf8ff`;
+              if (stillNeedsApps) {
+                secondaryTasks.push(
+                  getDocs(
+                    query(
+                      collection(db, "appointments"),
+                      where("patientName", ">=", prefix),
+                      where("patientName", "<=", endPrefix),
+                      limit(15)
+                    )
+                  )
+                    .then((snap) => {
+                      snap.forEach((d) => appsMap.set(d.id, { id: d.id, ...d.data() } as Appointment));
+                    })
+                    .catch(() => {})
+                );
+              }
+              if (stillNeedsMeds) {
+                secondaryTasks.push(
+                  getDocs(
+                    query(
+                      collection(db, "medicalRecords"),
+                      where("patientName", ">=", prefix),
+                      where("patientName", "<=", endPrefix),
+                      limit(15)
+                    )
+                  )
+                    .then((snap) => {
+                      snap.forEach((d) => medsMap.set(d.id, { id: d.id, ...d.data() } as MedicalRecord));
+                    })
+                    .catch(() => {})
+                );
+              }
+            });
+          } else if (stillNeedsDocs) {
+            if (normReversedPrefix.length >= 3) {
+              const revEnd = `${normReversedPrefix}\uf8ff`;
+              secondaryTasks.push(
+                getDocs(
+                  query(
+                    collection(db, "medicalDocuments"),
+                    where("patientNameNormalized", ">=", normReversedPrefix),
+                    where("patientNameNormalized", "<=", revEnd),
+                    limit(20)
+                  )
                 )
-              )
-                .then((snap) => {
-                  snap.forEach((d) => appsMap.set(d.id, { id: d.id, ...d.data() } as Appointment));
-                })
-                .catch(() => {}),
-              getDocs(
-                query(
-                  collection(db, "medicalRecords"),
-                  where("patientName", ">=", rawFallback),
-                  where("patientName", "<=", endPrefix),
-                  limit(15)
+                  .then((snap) => {
+                    snap.forEach((d) => {
+                      const data = d.data() as any;
+                      if (!data.isDeleted) docsMap.set(d.id, { id: d.id, ...data });
+                    });
+                  })
+                  .catch(() => {})
+              );
+            }
+            extraPrefixes.forEach((prefix) => {
+              const endPrefix = `${prefix}\uf8ff`;
+              secondaryTasks.push(
+                getDocs(
+                  query(
+                    collection(db, "medicalDocuments"),
+                    where("patientName", ">=", prefix),
+                    where("patientName", "<=", endPrefix),
+                    limit(20)
+                  )
                 )
-              )
-                .then((snap) => {
-                  snap.forEach((d) => medsMap.set(d.id, { id: d.id, ...d.data() } as MedicalRecord));
-                })
-                .catch(() => {})
-            );
-          } else {
-            rawTasks.push(
-              getDocs(
-                query(
-                  collection(db, "medicalDocuments"),
-                  where("patientName", ">=", rawFallback),
-                  where("patientName", "<=", endPrefix),
-                  limit(20)
-                )
-              )
-                .then((snap) => {
-                  snap.forEach((d) => {
-                    const data = d.data() as any;
-                    if (!data.isDeleted) {
-                      docsMap.set(d.id, { id: d.id, ...data });
-                    }
-                  });
-                })
-                .catch(() => {})
-            );
+                  .then((snap) => {
+                    snap.forEach((d) => {
+                      const data = d.data() as any;
+                      if (!data.isDeleted) docsMap.set(d.id, { id: d.id, ...data });
+                    });
+                  })
+                  .catch(() => {})
+              );
+            });
           }
-          await Promise.all(rawTasks);
+
+          if (secondaryTasks.length > 0) {
+            await Promise.all(secondaryTasks);
+          }
+
+          // Fallback final: căutare după primul/ultimul cuvânt (>= 3 caractere) cu filtrare locală strictă
+          if (mode === "all" && words.length >= 2 && (appsMap.size === 0 || medsMap.size === 0)) {
+            const wordCandidates = Array.from(
+              new Set(
+                [words[0], words[words.length - 1]]
+                  .filter((w) => w.length >= 3)
+                  .flatMap((w) => [capitalizeWords(w), w.toUpperCase()])
+              )
+            ).slice(0, 4);
+
+            const wordTasks: Promise<void>[] = [];
+            wordCandidates.forEach((wPref) => {
+              const wEnd = `${wPref}\uf8ff`;
+              if (appsMap.size === 0) {
+                wordTasks.push(
+                  getDocs(
+                    query(
+                      collection(db, "appointments"),
+                      where("patientName", ">=", wPref),
+                      where("patientName", "<=", wEnd),
+                      limit(25)
+                    )
+                  )
+                    .then((snap) => {
+                      snap.forEach((d) => {
+                        const item = { id: d.id, ...d.data() } as Appointment;
+                        if (matchPatientName(item.patientName, rawQuery)) {
+                          appsMap.set(d.id, item);
+                        }
+                      });
+                    })
+                    .catch(() => {})
+                );
+              }
+              if (medsMap.size === 0) {
+                wordTasks.push(
+                  getDocs(
+                    query(
+                      collection(db, "medicalRecords"),
+                      where("patientName", ">=", wPref),
+                      where("patientName", "<=", wEnd),
+                      limit(25)
+                    )
+                  )
+                    .then((snap) => {
+                      snap.forEach((d) => {
+                        const item = { id: d.id, ...d.data() } as MedicalRecord;
+                        if (matchPatientName(item.patientName, rawQuery)) {
+                          medsMap.set(d.id, item);
+                        }
+                      });
+                    })
+                    .catch(() => {})
+                );
+              }
+            });
+            if (wordTasks.length > 0) {
+              await Promise.all(wordTasks);
+            }
+          }
         }
       }
 
@@ -3407,8 +3694,8 @@ export default function App() {
     if (q.length < 3 && cleanDigits.length < 4) return;
     const qNorm = q.toLowerCase();
 
-    // 1. Dacă pacientul există deja în memoria locală, nu mai consumăm citiri Firebase
-    if (omniboxMatches.length > 0) return;
+    // 1. Dacă avem deja potriviri cu fișe medicale încărcate, nu consumăm citiri Firebase inutile
+    if (omniboxMatches.length >= 3 && omniboxMatches.some((m) => !!m.rawRecord)) return;
 
     // 2. Dacă arhiva completă a fost deja încărcată în memorie, nu mai sunt alte potriviri de căutat în server
     if (hasLoadedAllHistory) return;
@@ -3426,7 +3713,7 @@ export default function App() {
     }, 400);
 
     return () => clearTimeout(timer);
-  }, [deferredUniversalSearchQuery, omniboxMatches.length, hasLoadedAllHistory, searchArchiveByPrefix]);
+  }, [deferredUniversalSearchQuery, omniboxMatches, hasLoadedAllHistory, searchArchiveByPrefix]);
 
 
   const [isSearchModalOpen, setIsSearchModalOpen] = useState(false);
@@ -5945,6 +6232,12 @@ export default function App() {
       window.location.hash === "#portal"
     );
   });
+
+  useEffect(() => {
+    if (standalonePortalBypass && googleUser && (!profile || profile.role === "patient")) {
+      notifyPatientPortalLoginEmail(auth.currentUser || googleUser);
+    }
+  }, [standalonePortalBypass, googleUser, profile?.role, notifyPatientPortalLoginEmail]);
 
   const getDoctorName = (doctorId: string): string => {
     const doctorObj = availableUsers.find(
@@ -10622,24 +10915,26 @@ export default function App() {
         }
       })
       .filter((med) => {
-        return !appointments.some(
-          (app) =>
-            app.patientName === med.patientName &&
-            app.patientPhone === med.patientPhone,
-        );
+        return !appResults.some((app) => isMedicalRecordMatchForAppointment(med, app));
       })
-      .map((med) => ({
-        id: `med_${med.id}`,
-        patientName: med.patientName || "",
-        patientPhone: med.patientPhone || "",
-        patientAge: med.patientAge?.toString() || "",
-        patientBirthDate: med.patientBirthDate || "",
-        patientSex: med.patientSex || "",
-        startTime: med.updatedAt || med.createdAt || new Date(0).toISOString(),
-        doctorId: "all",
-        status: "completed" as const,
-        isFromHistoryOnly: true,
-      }));
+      .map((med) => {
+        const medDate = med.prescriptionHistory?.[0]?.date || med.updatedAt || med.createdAt || new Date(0).toISOString();
+        return {
+          id: `med_${med.id}`,
+          medicalRecordId: med.id,
+          patientName: med.patientName || "",
+          patientPhone: med.patientPhone || "",
+          patientAge: med.patientAge?.toString() || "",
+          patientBirthDate: med.patientBirthDate || "",
+          patientCnp: med.patientCnp || "",
+          patientSex: med.patientSex || "",
+          startTime: medDate,
+          endTime: medDate,
+          doctorId: "all",
+          status: "completed" as const,
+          isFromHistoryOnly: true,
+        };
+      });
 
     const combinedResults = [...appResults, ...medResults];
 
@@ -10652,7 +10947,7 @@ export default function App() {
     setSearchResults(
       uniqueResults.sort(
         (a, b) =>
-          new Date(b.startTime).getTime() - new Date(a.startTime).getTime(),
+          (new Date(b.startTime).getTime() || 0) - (new Date(a.startTime).getTime() || 0),
       ),
     );
     setExpandedHistories({});
@@ -10666,26 +10961,42 @@ export default function App() {
         try {
           const { apps: extraApps, meds: extraMeds } = await searchArchiveByPrefix(queryStr, "all");
 
-          const extraMedResults: Appointment[] = extraMeds.map((med) => ({
-            id: `med_${med.id}`,
-            patientName: med.patientName || "",
-            patientPhone: med.patientPhone || "",
-            patientAge: med.patientAge?.toString() || "",
-            patientBirthDate: med.patientBirthDate || "",
-            patientSex: med.patientSex || "",
-            startTime: med.updatedAt || med.createdAt || new Date(0).toISOString(),
-            endTime: med.updatedAt || med.createdAt || new Date(0).toISOString(),
-            doctorId: "all",
-            status: "completed" as const,
-            isFromHistoryOnly: true,
-          } as unknown as Appointment));
+          const extraMedResults: Appointment[] = extraMeds.map((med) => {
+            const medDate = med.prescriptionHistory?.[0]?.date || med.updatedAt || med.createdAt || new Date(0).toISOString();
+            return {
+              id: `med_${med.id}`,
+              medicalRecordId: med.id,
+              patientName: med.patientName || "",
+              patientPhone: med.patientPhone || "",
+              patientAge: med.patientAge?.toString() || "",
+              patientBirthDate: med.patientBirthDate || "",
+              patientCnp: med.patientCnp || "",
+              patientSex: med.patientSex || "",
+              startTime: medDate,
+              endTime: medDate,
+              doctorId: "all",
+              status: "completed" as const,
+              isFromHistoryOnly: true,
+            } as unknown as Appointment;
+          });
 
-          const allExtra: Appointment[] = [...extraApps, ...extraMedResults];
-          if (allExtra.length > 0) {
+          if (extraApps.length > 0 || extraMedResults.length > 0) {
             setSearchResults((prev) => {
               const existingIds = new Set(prev.map((a) => a.id));
-              const toAdd = allExtra.filter((a) => !existingIds.has(a.id));
-              return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+              const mergedApps = [
+                ...prev,
+                ...extraApps.filter((a) => !existingIds.has(a.id)),
+              ];
+              const mergedIds = new Set(mergedApps.map((a) => a.id));
+              const realApps = mergedApps.filter((a) => !(a as any).isFromHistoryOnly);
+              const medsToAdd = extraMedResults.filter((m) => {
+                if (mergedIds.has(m.id)) return false;
+                return !realApps.some((app) => isMedicalRecordMatchForAppointment(m, app));
+              });
+              if (mergedApps.length === prev.length && medsToAdd.length === 0) return prev;
+              return [...mergedApps, ...medsToAdd].sort(
+                (a, b) => (new Date(b.startTime).getTime() || 0) - (new Date(a.startTime).getTime() || 0)
+              );
             });
           }
         } catch {
@@ -12070,6 +12381,14 @@ export default function App() {
       setShowAdminAppointments(false);
       sessionStorage.removeItem("clinic_user");
       localStorage.removeItem("clinic_user");
+      const patientNotifyKeys: string[] = [];
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const k = sessionStorage.key(i);
+        if (k && k.startsWith("clinic_patient_login_notified_")) {
+          patientNotifyKeys.push(k);
+        }
+      }
+      patientNotifyKeys.forEach((k) => sessionStorage.removeItem(k));
     } catch (err) {
       console.error("Logout error:", err);
     }
@@ -12088,6 +12407,336 @@ export default function App() {
     } catch (err) {
       console.error("Full sign out error:", err);
     }
+  };
+
+  const resolvePatientMedicalRecordForOpen = async (
+    appointment: Appointment,
+  ): Promise<{
+    data: any;
+    recordId: string;
+    isManualNew: boolean;
+  }> => {
+    const rawAppId = (appointment?.id || "").trim();
+    const targetMedId =
+      (appointment as any)?.medicalRecordId ||
+      (rawAppId.startsWith("med_") ? rawAppId.slice(4) : undefined);
+    const isManualNew = !!appointment.isNewPatientManualEntry && !targetMedId;
+
+    // 1. Try finding in loaded medicalRecords state first
+    let matchedRecord = targetMedId
+      ? medicalRecords.find((r) => {
+          if (r.id !== targetMedId) return false;
+          const birthMatches =
+            !appointment.patientBirthDate ||
+            !r.patientBirthDate ||
+            areBirthDatesMatching(appointment.patientBirthDate, r.patientBirthDate);
+          const nameMatchesOrSameCnp =
+            !appointment.patientName ||
+            !r.patientName ||
+            arePatientNamesMatching(r.patientName, appointment.patientName) ||
+            (appointment.patientCnp &&
+              r.patientCnp &&
+              appointment.patientCnp.trim() === r.patientCnp.trim());
+          return birthMatches && nameMatchesOrSameCnp;
+        })
+      : undefined;
+
+    if (!matchedRecord && !isManualNew) {
+      matchedRecord =
+        medicalRecords.find((r) => {
+          if (!r.patientName) return false;
+          if (
+            appointment.patientBirthDate &&
+            r.patientBirthDate &&
+            areBirthDatesMatching(appointment.patientBirthDate, r.patientBirthDate)
+          ) {
+            return arePatientNamesMatching(r.patientName, appointment.patientName);
+          }
+          return false;
+        }) ||
+        findPatientMedicalRecord(
+          appointment.patientName,
+          appointment.patientPhone,
+          appointment.patientCnp,
+          medicalRecords,
+          appointment.patientBirthDate,
+        );
+    }
+
+    // If manual new patient without targetMedId, match if CNP or name + birthDate/phone match
+    if (!matchedRecord && isManualNew && medicalRecords && medicalRecords.length > 0) {
+      const appCnp = (appointment.patientCnp || "").trim();
+      const appPhone = normalizePhone(appointment.patientPhone);
+      const appBirth = (appointment.patientBirthDate || "").trim();
+      const appName = normalizePatientName(appointment.patientName);
+
+      if (appCnp) {
+        matchedRecord = medicalRecords.find((r) => r.patientCnp && r.patientCnp.trim() === appCnp);
+      } else if (appName && appBirth) {
+        matchedRecord = medicalRecords.find(
+          (r) =>
+            arePatientNamesMatching(r.patientName, appointment.patientName) &&
+            areBirthDatesMatching(r.patientBirthDate, appBirth)
+        );
+      } else if (appName && appPhone) {
+        matchedRecord = medicalRecords.find(
+          (r) =>
+            arePatientNamesMatching(r.patientName, appointment.patientName) &&
+            normalizePhone(r.patientPhone) === appPhone
+        );
+      }
+    }
+
+    // Verify that matchedRecord does not belong to a different person with a genuinely conflicting birth date
+    if (matchedRecord && appointment.patientBirthDate && matchedRecord.patientBirthDate) {
+      if (!areBirthDatesMatching(appointment.patientBirthDate, matchedRecord.patientBirthDate)) {
+        matchedRecord = undefined;
+      }
+    }
+
+    let recordId =
+      matchedRecord?.id ||
+      targetMedId ||
+      (isManualNew
+        ? `rec_${appointment.id || Date.now()}_${(appointment.patientName || "").replace(/\s+/g, "_").toLowerCase()}`
+        : `${appointment.patientName || ""}_${appointment.patientPhone || ""}`.replace(/\s+/g, "_").toLowerCase());
+
+    let data: any = matchedRecord ? { ...matchedRecord } : null;
+
+    // 2. Fresh Firestore lookup to guarantee real-time GDPR status and archived records across devices
+    try {
+      let freshSnap: any = null;
+      const isCompatibleCandidate = (cd: any): boolean => {
+        if (!cd) return false;
+        const birthMatches =
+          !appointment.patientBirthDate ||
+          !cd.patientBirthDate ||
+          areBirthDatesMatching(appointment.patientBirthDate, cd.patientBirthDate);
+        if (!birthMatches) return false;
+        const nameMatchesOrSameCnp =
+          !appointment.patientName ||
+          !cd.patientName ||
+          arePatientNamesMatching(cd.patientName, appointment.patientName) ||
+          (appointment.patientCnp &&
+            cd.patientCnp &&
+            appointment.patientCnp.trim() === cd.patientCnp.trim());
+        return !!nameMatchesOrSameCnp;
+      };
+
+      if (!isManualNew) {
+        if (targetMedId) {
+          const directSnap = await getDoc(doc(db, "medicalRecords", targetMedId)).catch(() => null);
+          if (directSnap && directSnap.exists() && isCompatibleCandidate(directSnap.data())) {
+            freshSnap = directSnap;
+            recordId = targetMedId;
+          }
+        }
+
+        if (!freshSnap && recordId) {
+          const docSnap = await getDoc(doc(db, "medicalRecords", recordId)).catch(() => null);
+          if (docSnap && docSnap.exists() && isCompatibleCandidate(docSnap.data())) {
+            freshSnap = docSnap;
+          } else {
+            const candidateIds = Array.from(
+              new Set(
+                [
+                  `${appointment.patientName || ""}_${appointment.patientPhone || ""}`
+                    .replace(/\s+/g, "_")
+                    .toLowerCase(),
+                  `${appointment.patientName || ""}_${(appointment.patientPhone || "").replace(/\D/g, "")}`
+                    .replace(/\s+/g, "_")
+                    .toLowerCase(),
+                  !(appointment.patientPhone || "").trim()
+                    ? `${appointment.patientName || ""}_fara_tel`
+                        .replace(/\s+/g, "_")
+                        .toLowerCase()
+                    : "",
+                ].filter((cid) => cid && cid !== recordId && cid !== "_")
+              )
+            );
+            for (const cid of candidateIds) {
+              const altSnap = await getDoc(doc(db, "medicalRecords", cid)).catch(() => null);
+              if (altSnap && altSnap.exists() && isCompatibleCandidate(altSnap.data())) {
+                freshSnap = altSnap;
+                recordId = cid;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (!freshSnap && appointment.patientCnp && appointment.patientCnp.trim()) {
+        const cnpSnap = await getDocs(
+          query(collection(db, "medicalRecords"), where("patientCnp", "==", appointment.patientCnp.trim()), limit(5))
+        ).catch(() => null);
+        if (cnpSnap && !cnpSnap.empty) {
+          const matchingCnpDoc =
+            cnpSnap.docs.find((d) => isCompatibleCandidate(d.data())) || cnpSnap.docs[0];
+          freshSnap = matchingCnpDoc;
+          recordId = freshSnap.id;
+        }
+      }
+
+      if (!freshSnap && !isManualNew && appointment.patientPhone && appointment.patientPhone.trim()) {
+        const rawPhone = appointment.patientPhone.trim();
+        const digitsOnly = normalizePhone(rawPhone);
+        const phoneVariants = Array.from(
+          new Set(
+            [
+              rawPhone,
+              digitsOnly,
+              digitsOnly.startsWith("0") && digitsOnly.length === 10 ? `+4${digitsOnly}` : "",
+            ].filter((p) => p.length >= 4)
+          )
+        ).slice(0, 10);
+
+        if (phoneVariants.length > 0) {
+          const phoneSnap = await getDocs(
+            query(collection(db, "medicalRecords"), where("patientPhone", "in", phoneVariants), limit(15))
+          ).catch(() => null);
+          if (phoneSnap && !phoneSnap.empty) {
+            // Require matching patient name and non-conflicting birth date
+            const matchedPhoneDoc = phoneSnap.docs.find((d) => {
+              const cd = d.data();
+              if (!cd.patientName || !appointment.patientName) return false;
+              if (!arePatientNamesMatching(cd.patientName, appointment.patientName)) return false;
+              if (
+                appointment.patientBirthDate &&
+                cd.patientBirthDate &&
+                !areBirthDatesMatching(appointment.patientBirthDate, cd.patientBirthDate)
+              ) {
+                return false;
+              }
+              return true;
+            });
+            if (matchedPhoneDoc) {
+              freshSnap = matchedPhoneDoc;
+              recordId = freshSnap.id;
+            }
+          }
+        }
+      }
+
+      if (!freshSnap && appointment.patientName && appointment.patientName.trim() && !isManualNew) {
+        const trimmedName = appointment.patientName.trim();
+        const nameWords = trimmedName.split(/\s+/).filter(Boolean);
+        const reversedName = nameWords.length >= 2 ? nameWords.slice().reverse().join(" ") : "";
+        const normName = normalizePatientName(trimmedName);
+        const normReversed = reversedName ? normalizePatientName(reversedName) : "";
+
+        const normVariants = Array.from(
+          new Set([normName, normReversed].filter((v) => v.length >= 2))
+        ).slice(0, 5);
+        const rawVariants = Array.from(
+          new Set(
+            [
+              trimmedName,
+              capitalizeWords(trimmedName),
+              trimmedName.toUpperCase(),
+              ...(reversedName
+                ? [reversedName, capitalizeWords(reversedName), reversedName.toUpperCase()]
+                : []),
+            ].filter((v) => v.length >= 2)
+          )
+        ).slice(0, 10);
+
+        const nameQueries: Promise<any>[] = [];
+        if (normVariants.length > 0) {
+          nameQueries.push(
+            getDocs(
+              query(
+                collection(db, "medicalRecords"),
+                where("patientNameNormalized", "in", normVariants),
+                limit(15)
+              )
+            ).catch(() => null)
+          );
+        }
+        if (rawVariants.length > 0) {
+          nameQueries.push(
+            getDocs(
+              query(
+                collection(db, "medicalRecords"),
+                where("patientName", "in", rawVariants),
+                limit(15)
+              )
+            ).catch(() => null)
+          );
+        }
+
+        const nameSnaps = await Promise.all(nameQueries);
+        const candidateDocsMap = new Map<string, any>();
+        nameSnaps.forEach((snap) => {
+          if (snap && !snap.empty) {
+            snap.docs.forEach((d: any) => {
+              if (!candidateDocsMap.has(d.id)) {
+                candidateDocsMap.set(d.id, d);
+              }
+            });
+          }
+        });
+
+        if (candidateDocsMap.size > 0) {
+          const candidateRecords = Array.from(candidateDocsMap.entries()).map(([id, d]) => ({
+            id,
+            ...d.data(),
+          })) as MedicalRecord[];
+
+          const bestMatch =
+            findPatientMedicalRecord(
+              appointment.patientName,
+              appointment.patientPhone,
+              appointment.patientCnp,
+              candidateRecords,
+              appointment.patientBirthDate,
+            ) ||
+            candidateRecords.find((r) => {
+              if (!arePatientNamesMatching(r.patientName, appointment.patientName)) return false;
+              if (
+                appointment.patientBirthDate &&
+                r.patientBirthDate &&
+                !areBirthDatesMatching(appointment.patientBirthDate, r.patientBirthDate)
+              ) {
+                return false;
+              }
+              const rPhone = normalizePhone(r.patientPhone);
+              const appPhone = normalizePhone(appointment.patientPhone);
+              if (rPhone && appPhone && rPhone !== appPhone && !rPhone.endsWith(appPhone) && !appPhone.endsWith(rPhone)) {
+                // Allow different phone only when birthDate explicitly confirms same patient
+                return !!(
+                  appointment.patientBirthDate &&
+                  r.patientBirthDate &&
+                  areBirthDatesMatching(appointment.patientBirthDate, r.patientBirthDate)
+                );
+              }
+              return true;
+            });
+
+          if (bestMatch) {
+            freshSnap = candidateDocsMap.get(bestMatch.id);
+            recordId = bestMatch.id;
+          }
+        }
+      }
+
+      if (freshSnap && freshSnap.exists()) {
+        const freshData = freshSnap.data();
+        data = { ...(data || {}), ...freshData, id: freshSnap.id };
+        recordId = freshSnap.id;
+        setMedicalRecords((prev) => {
+          const existsInState = prev.some((r) => r.id === freshSnap.id);
+          if (existsInState) {
+            return prev.map((r) => (r.id === freshSnap.id ? { ...r, ...freshData, id: freshSnap.id } : r));
+          }
+          return [{ id: freshSnap.id, ...freshData } as MedicalRecord, ...prev];
+        });
+      }
+    } catch (err) {
+      console.error("Error fetching fresh medical record from Firestore:", err);
+    }
+
+    return { data, recordId, isManualNew };
   };
 
   const openMedicalRecord = async (
@@ -12138,247 +12787,44 @@ export default function App() {
       os: { sph: "", cyl: "", axis: "" },
     };
 
-    // 1. Try finding in loaded medicalRecords state first
-    const targetMedId = (appointment as any)?.medicalRecordId;
-    const isManualNew = !!appointment.isNewPatientManualEntry && !targetMedId;
+    const { data, recordId, isManualNew } = await resolvePatientMedicalRecordForOpen(appointment);
+    if (openMedicalRecordRequestIdRef.current !== reqId) return;
 
-    let matchedRecord = targetMedId
-      ? medicalRecords.find((r) => {
-          if (r.id !== targetMedId) return false;
-          const birthMatches =
-            !appointment.patientBirthDate ||
-            !r.patientBirthDate ||
-            areBirthDatesMatching(appointment.patientBirthDate, r.patientBirthDate);
-          const nameMatchesOrSameCnp =
-            !appointment.patientName ||
-            !r.patientName ||
-            arePatientNamesMatching(r.patientName, appointment.patientName) ||
-            (appointment.patientCnp &&
-              r.patientCnp &&
-              appointment.patientCnp.trim() === r.patientCnp.trim());
-          return birthMatches && nameMatchesOrSameCnp;
-        })
-      : undefined;
-
-    if (!matchedRecord && !isManualNew) {
-      matchedRecord =
-        medicalRecords.find((r) => {
-          if (!r.patientName) return false;
-          const rBirth = (r.patientBirthDate || "").trim();
-          const appBirth = (appointment.patientBirthDate || "").trim();
-          if (appBirth && rBirth && appBirth === rBirth) {
-            return arePatientNamesMatching(r.patientName, appointment.patientName);
-          }
-          return false;
-        }) ||
-        findPatientMedicalRecord(
-          appointment.patientName,
-          appointment.patientPhone,
-          appointment.patientCnp,
-          medicalRecords,
-          appointment.patientBirthDate,
-        );
-    }
-
-    // If manual new patient without targetMedId, match if name + birthDate or phone match
-    if (!matchedRecord && isManualNew && medicalRecords && medicalRecords.length > 0) {
-      const appCnp = (appointment.patientCnp || "").trim();
-      const appPhone = normalizePhone(appointment.patientPhone);
-      const appBirth = (appointment.patientBirthDate || "").trim();
-      const appName = normalizePatientName(appointment.patientName);
-
-      if (appCnp) {
-        matchedRecord = medicalRecords.find((r) => r.patientCnp && r.patientCnp.trim() === appCnp);
-      } else if (appName && appBirth) {
-        matchedRecord = medicalRecords.find((r) =>
-          arePatientNamesMatching(r.patientName, appointment.patientName) &&
-          (r.patientBirthDate || "").trim() === appBirth
-        );
-      } else if (appName && appPhone) {
-        matchedRecord = medicalRecords.find((r) =>
-          arePatientNamesMatching(r.patientName, appointment.patientName) &&
-          normalizePhone(r.patientPhone) === appPhone
-        );
-      }
-    }
-
-    // Verify that matchedRecord does not belong to a different person with different birth date!
-    if (matchedRecord && appointment.patientBirthDate && matchedRecord.patientBirthDate) {
-      if (appointment.patientBirthDate.trim() !== matchedRecord.patientBirthDate.trim()) {
-        matchedRecord = undefined;
-      }
-    }
-
-    let recordId =
-      matchedRecord?.id ||
-      (isManualNew
-        ? `rec_${appointment.id || Date.now()}_${(appointment.patientName || "").replace(/\s+/g, "_").toLowerCase()}`
-        : `${appointment.patientName}_${appointment.patientPhone}`.replace(/\s+/g, "_").toLowerCase());
-
-    let data: any = matchedRecord ? { ...matchedRecord } : null;
-
-    // 2. Fresh Firestore lookup to guarantee real-time GDPR status and latest data across devices
-    try {
-      let freshSnap: any = null;
-      if (!isManualNew) {
-        if (targetMedId) {
-          const directRef = doc(db, "medicalRecords", targetMedId);
-          const directSnap = await getDoc(directRef).catch(() => null);
-          if (directSnap && directSnap.exists()) {
-            const candidateData = directSnap.data();
-            const birthMatches =
-              !appointment.patientBirthDate ||
-              !candidateData.patientBirthDate ||
-              areBirthDatesMatching(appointment.patientBirthDate, candidateData.patientBirthDate);
-            const nameMatchesOrSameCnp =
-              !appointment.patientName ||
-              !candidateData.patientName ||
-              arePatientNamesMatching(candidateData.patientName, appointment.patientName) ||
-              (appointment.patientCnp &&
-                candidateData.patientCnp &&
-                appointment.patientCnp.trim() === candidateData.patientCnp.trim());
-            if (birthMatches && nameMatchesOrSameCnp) {
-              freshSnap = directSnap;
-              recordId = targetMedId;
-            }
-          }
-        }
-
-        if (!freshSnap) {
-          const docRef = doc(db, "medicalRecords", recordId);
-          const docSnap = await getDoc(docRef).catch(() => null);
-          if (docSnap && docSnap.exists()) {
-            const candidateData = docSnap.data();
-            if (
-              !appointment.patientBirthDate ||
-              !candidateData.patientBirthDate ||
-              areBirthDatesMatching(appointment.patientBirthDate, candidateData.patientBirthDate)
-            ) {
-              freshSnap = docSnap;
-            }
-          } else {
-            const altId = `${appointment.patientName}_${(appointment.patientPhone || "").replace(/\D/g, "")}`
-              .replace(/\s+/g, "_")
-              .toLowerCase();
-            if (altId !== recordId) {
-              const altSnap = await getDoc(doc(db, "medicalRecords", altId)).catch(() => null);
-              if (altSnap && altSnap.exists()) {
-                const candidateData = altSnap.data();
-                if (
-                  !appointment.patientBirthDate ||
-                  !candidateData.patientBirthDate ||
-                  areBirthDatesMatching(appointment.patientBirthDate, candidateData.patientBirthDate)
-                ) {
-                  freshSnap = altSnap;
-                  recordId = altId;
-                }
-              }
-            }
-            if (!freshSnap && !(appointment.patientPhone || "").trim()) {
-              const legacyNoPhoneId = `${appointment.patientName}_fara_tel`
-                .replace(/\s+/g, "_")
-                .toLowerCase();
-              if (legacyNoPhoneId !== recordId && legacyNoPhoneId !== altId) {
-                const legacySnap = await getDoc(doc(db, "medicalRecords", legacyNoPhoneId)).catch(() => null);
-                if (legacySnap && legacySnap.exists()) {
-                  const candidateData = legacySnap.data();
-                  if (
-                    !appointment.patientBirthDate ||
-                    !candidateData.patientBirthDate ||
-                    areBirthDatesMatching(appointment.patientBirthDate, candidateData.patientBirthDate)
-                  ) {
-                    freshSnap = legacySnap;
-                    recordId = legacyNoPhoneId;
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-
-      if (!freshSnap && appointment.patientCnp && appointment.patientCnp.trim()) {
-        const cnpSnap = await getDocs(
-          query(collection(db, "medicalRecords"), where("patientCnp", "==", appointment.patientCnp.trim()))
-        ).catch(() => null);
-        if (cnpSnap && !cnpSnap.empty) {
-          const matchingCnpDoc =
-            cnpSnap.docs.find((d) => {
-              const cd = d.data();
-              return (
-                (!appointment.patientName || !cd.patientName || arePatientNamesMatching(cd.patientName, appointment.patientName)) &&
-                (!appointment.patientBirthDate || !cd.patientBirthDate || areBirthDatesMatching(appointment.patientBirthDate, cd.patientBirthDate))
-              );
-            }) || cnpSnap.docs[0];
-          freshSnap = matchingCnpDoc;
-          recordId = freshSnap.id;
-        }
-      }
-
-      if (!freshSnap && !isManualNew && appointment.patientPhone && appointment.patientPhone.trim()) {
-        const phoneSnap = await getDocs(
-          query(collection(db, "medicalRecords"), where("patientPhone", "==", appointment.patientPhone.trim()))
-        ).catch(() => null);
-        if (phoneSnap && !phoneSnap.empty) {
-          // CRITICAL: Never load another family member's medical record by phone alone — require matching patient name and non-conflicting birth date
-          const matchedPhoneDoc = phoneSnap.docs.find((d) => {
-            const cd = d.data();
-            if (!cd.patientName || !appointment.patientName) return false;
-            if (!arePatientNamesMatching(cd.patientName, appointment.patientName)) return false;
-            if (appointment.patientBirthDate && cd.patientBirthDate && !areBirthDatesMatching(appointment.patientBirthDate, cd.patientBirthDate)) {
-              return false;
-            }
-            return true;
-          });
-          if (matchedPhoneDoc) {
-            freshSnap = matchedPhoneDoc;
-            recordId = freshSnap.id;
-          }
-        }
-      }
-
-      if (!freshSnap && appointment.patientName && !isManualNew && !appointment.patientBirthDate) {
-        const nameSnap = await getDocs(
-          query(collection(db, "medicalRecords"), where("patientName", "==", appointment.patientName.trim()))
-        ).catch(() => null);
-        if (nameSnap && !nameSnap.empty) {
-          const candidateData = nameSnap.docs[0].data();
-          if (!appointment.patientBirthDate || !candidateData.patientBirthDate || appointment.patientBirthDate === candidateData.patientBirthDate) {
-            freshSnap = nameSnap.docs[0];
-            recordId = freshSnap.id;
-          }
-        }
-      }
-
-      if (freshSnap && freshSnap.exists()) {
-        const freshData = freshSnap.data();
-        data = { ...(data || {}), ...freshData };
-        setMedicalRecords((prev) => {
-          const existsInState = prev.some((r) => r.id === freshSnap.id);
-          if (existsInState) {
-            return prev.map((r) => (r.id === freshSnap.id ? { ...r, ...freshData } : r));
-          }
-          return [{ id: freshSnap.id, ...freshData } as MedicalRecord, ...prev];
+    // 3. Încărcăm documentele medicale mai vechi de 30 zile ale pacientului (cu caching pe sesiune) + cele din memorie
+    let allDocsPool = medicalDocuments || [];
+    if (!isManualNew && !hasLoadedAllMedicalDocumentsRef.current) {
+      const fetchedDocs = await fetchPatientMedicalDocuments({
+        patientId: data?.id || recordId,
+        patientName: data?.patientName || appointment.patientName,
+        patientPhone: data?.patientPhone || appointment.patientPhone,
+        patientCnp: data?.patientCnp || appointment.patientCnp,
+      });
+      if (fetchedDocs.length > 0) {
+        const docById = new Map<string, any>();
+        allDocsPool.forEach((d: any) => {
+          if (d?.id) docById.set(d.id, d);
         });
+        fetchedDocs.forEach((d: any) => {
+          if (d?.id) docById.set(d.id, d);
+        });
+        allDocsPool = Array.from(docById.values());
       }
-    } catch (err) {
-      console.error("Error fetching fresh medical record from Firestore:", err);
     }
-    // 3. Folosim documentele deja încărcate în memorie (fără interogări Firestore suplimentare la fiecare deschidere de fișă; arhiva se încarcă la deschiderea Documentelor / Sumarului)
-    const patientDocs = (medicalDocuments || []).filter((docItem) => {
+
+    // Abort if another patient's record open was triggered while fetching
+    if (openMedicalRecordRequestIdRef.current !== reqId) return;
+
+    const patientDocs = allDocsPool.filter((docItem) => {
       if (!docItem || docItem.isDeleted || !docItem.formValues) return false;
       if (isManualNew) return false;
       return doesMedicalDocumentBelongToPatient(docItem, {
         id: data?.id || recordId,
-        patientName: appointment.patientName || data?.patientName,
-        patientPhone: appointment.patientPhone || data?.patientPhone,
-        patientCnp: appointment.patientCnp || data?.patientCnp,
-        patientBirthDate: appointment.patientBirthDate || data?.patientBirthDate,
+        patientName: data?.patientName || appointment.patientName,
+        patientPhone: data?.patientPhone || appointment.patientPhone,
+        patientCnp: data?.patientCnp || appointment.patientCnp,
+        patientBirthDate: data?.patientBirthDate || appointment.patientBirthDate,
       });
     });
-
-    // Abort if another patient's record open was triggered while fetching
-    if (openMedicalRecordRequestIdRef.current !== reqId) return;
 
     const latestDoc = patientDocs.sort(
       (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
@@ -12406,12 +12852,12 @@ export default function App() {
         }
 
         // Verificam daca exista deja o prescriptie in istoric efectuata in ziua programarii
-        const todayPrescriptionIndex = appDate
+        const todayPrescriptionIndex = appDate && !isNaN(appDate.getTime())
           ? history.findIndex((item) => (item.date ? isSameDay(parseISO(item.date), appDate!) : false))
           : -1;
 
         // Verificam daca exista deja o consultatie salvata in istoric in aceeasi zi cu programarea
-        const recordUpdatedToday = appDate && (
+        const recordUpdatedToday = appDate && !isNaN(appDate.getTime()) && (
           history.length > 0 && history[0]?.date && isSameDay(parseISO(history[0].date), appDate)
         );
 
@@ -12419,6 +12865,7 @@ export default function App() {
         const appointmentAlreadyConsulted = !!(
           appointment.forceSeen ||
           (appDate &&
+            !isNaN(appDate.getTime()) &&
             ((data.glassesOrder?.createdAt &&
               (() => {
                 const d = safeParseDate(data.glassesOrder.createdAt);
@@ -12445,7 +12892,9 @@ export default function App() {
           targetIdx = null;
           isBrandNewConsultationForVisit = false;
         } else if (
+          !(appointment as any).isFromHistoryOnly &&
           appDate &&
+          !isNaN(appDate.getTime()) &&
           !isBefore(startOfDay(appDate), startOfDay(new Date())) &&
           !appointmentAlreadyConsulted
         ) {
@@ -12760,7 +13209,7 @@ export default function App() {
       clearTimeout(closeModalTimeoutRef.current);
       closeModalTimeoutRef.current = null;
     }
-    openMedicalRecordRequestIdRef.current += 1;
+    const reqId = ++openMedicalRecordRequestIdRef.current;
     setBookingError(null);
     setActiveMedicalTab("ochelari");
     setActivePrescriptionIndex(null);
@@ -12782,42 +13231,43 @@ export default function App() {
       os: { sph: "", cyl: "", axis: "" },
     };
 
-    let matchedRecord = findPatientMedicalRecord(
-      appointment.patientName,
-      appointment.patientPhone,
-      appointment.patientCnp,
-      medicalRecords,
-    );
-
-    let recordId =
-      matchedRecord?.id ||
-      `${appointment.patientName}_${appointment.patientPhone}`
-        .replace(/\s+/g, "_")
-        .toLowerCase();
-
     let recordObj: MedicalRecord;
 
     try {
-      let data: any = matchedRecord ? { ...matchedRecord } : null;
+      const { data, recordId, isManualNew } = await resolvePatientMedicalRecordForOpen(appointment);
+      if (openMedicalRecordRequestIdRef.current !== reqId) return;
 
-      if (!data) {
-        const docRef = doc(db, "medicalRecords", recordId);
-        const docSnap = await getDoc(docRef);
-        if (docSnap.exists()) {
-          data = docSnap.data();
+      let allDocsPool = medicalDocuments || [];
+      if (!isManualNew && !hasLoadedAllMedicalDocumentsRef.current) {
+        const fetchedDocs = await fetchPatientMedicalDocuments({
+          patientId: data?.id || recordId,
+          patientName: data?.patientName || appointment.patientName,
+          patientPhone: data?.patientPhone || appointment.patientPhone,
+          patientCnp: data?.patientCnp || appointment.patientCnp,
+        });
+        if (fetchedDocs.length > 0) {
+          const docById = new Map<string, any>();
+          allDocsPool.forEach((d: any) => {
+            if (d?.id) docById.set(d.id, d);
+          });
+          fetchedDocs.forEach((d: any) => {
+            if (d?.id) docById.set(d.id, d);
+          });
+          allDocsPool = Array.from(docById.values());
         }
       }
+      if (openMedicalRecordRequestIdRef.current !== reqId) return;
 
-      const patientDocs = (medicalDocuments || []).filter((docItem) => {
-        if (!docItem || !docItem.formValues) return false;
-        const docName = normalizePatientName(docItem.patientName);
-        const appName = normalizePatientName(appointment.patientName);
-        const docPhone = normalizePhone(docItem.patientPhone);
-        const appPhone = normalizePhone(appointment.patientPhone);
-        if (appName && docName && appName === docName) {
-          if (!appPhone || !docPhone || appPhone === docPhone) return true;
-        }
-        return false;
+      const patientDocs = allDocsPool.filter((docItem) => {
+        if (!docItem || docItem.isDeleted || !docItem.formValues) return false;
+        if (isManualNew) return false;
+        return doesMedicalDocumentBelongToPatient(docItem, {
+          id: data?.id || recordId,
+          patientName: data?.patientName || appointment.patientName,
+          patientPhone: data?.patientPhone || appointment.patientPhone,
+          patientCnp: data?.patientCnp || appointment.patientCnp,
+          patientBirthDate: data?.patientBirthDate || appointment.patientBirthDate,
+        });
       });
 
       const latestDoc = patientDocs.sort(
@@ -25635,6 +26085,7 @@ export default function App() {
                   try {
                     sessionStorage.setItem("clinic_user", JSON.stringify(newProfile));
                   } catch {}
+                  notifyPatientPortalLoginEmail(auth.currentUser || googleUser);
                 }}
                 className="w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 px-4 rounded-xl transition-all shadow-md active:scale-[0.98] cursor-pointer text-xs"
               >
@@ -25836,6 +26287,7 @@ export default function App() {
               try {
                 sessionStorage.setItem("clinic_user", JSON.stringify(newProfile));
               } catch {}
+              notifyPatientPortalLoginEmail(auth.currentUser || googleUser);
             }}
             className={cn(
               "flex items-center gap-2 py-2 px-3.5 rounded-xl font-bold text-xs transition-all border cursor-pointer shadow-2xs active:scale-95",
@@ -26686,15 +27138,16 @@ export default function App() {
                                   patientCnp: item.patientCnp,
                                 });
                                 const syntheticApp: Appointment = item.rawAppointment || ({
-                                  id: item.rawRecord?.id || `med_${item.id}`,
+                                  id: item.rawRecord?.id ? `med_${item.rawRecord.id}` : `med_${item.id}`,
+                                  ...(item.rawRecord?.id ? { medicalRecordId: item.rawRecord.id } : {}),
                                   patientName: item.patientName,
                                   patientPhone: item.patientPhone,
                                   patientAge: Number(item.patientAge) || 0,
                                   patientBirthDate: item.patientBirthDate || "",
                                   patientSex: item.patientSex || "",
                                   patientCnp: item.patientCnp || "",
-                                  startTime: item.lastDate || new Date().toISOString(),
-                                  endTime: item.lastDate || new Date().toISOString(),
+                                  startTime: item.lastDate || "",
+                                  endTime: item.lastDate || "",
                                   doctorId: "all",
                                   status: "completed",
                                   isFromHistoryOnly: true,
@@ -29197,30 +29650,34 @@ export default function App() {
                                         ? ((a.patientPhone || "").replace(/\D/g, "").includes(cleanD) || (a.patientPhone || "").includes(q))
                                         : (matchPatientName(a.patientName, q) || (cleanD.length >= 3 && (a.patientPhone || "").replace(/\D/g, "").includes(cleanD)) || (a.patientCnp && a.patientCnp.includes(q)))
                                     );
-                                    const appKeys = new Set(loaded.allApps.map((a) => `${a.patientName || ""}_${a.patientPhone || ""}`));
                                     const medsMatch = loaded.allMeds
                                       .filter((m) =>
                                         isPh
                                           ? ((m.patientPhone || "").replace(/\D/g, "").includes(cleanD) || (m.patientPhone || "").includes(q))
                                           : (matchPatientName(m.patientName || "", q) || (cleanD.length >= 3 && (m.patientPhone || "").replace(/\D/g, "").includes(cleanD)) || (m.patientCnp && m.patientCnp.includes(q)))
                                       )
-                                      .filter((m) => !appKeys.has(`${m.patientName || ""}_${m.patientPhone || ""}`))
-                                      .map((med) => ({
-                                        id: `med_${med.id}`,
-                                        patientName: med.patientName || "",
-                                        patientPhone: med.patientPhone || "",
-                                        patientAge: med.patientAge?.toString() || "",
-                                        patientBirthDate: med.patientBirthDate || "",
-                                        patientSex: med.patientSex || "",
-                                        startTime: med.updatedAt || med.createdAt || new Date(0).toISOString(),
-                                        endTime: med.updatedAt || med.createdAt || new Date(0).toISOString(),
-                                        doctorId: "all",
-                                        status: "completed" as const,
-                                        isFromHistoryOnly: true,
-                                      } as unknown as Appointment));
+                                      .filter((m) => !appsMatch.some((a) => isMedicalRecordMatchForAppointment(m, a)))
+                                      .map((med) => {
+                                        const medDate = med.prescriptionHistory?.[0]?.date || med.updatedAt || med.createdAt || new Date(0).toISOString();
+                                        return {
+                                          id: `med_${med.id}`,
+                                          medicalRecordId: med.id,
+                                          patientName: med.patientName || "",
+                                          patientPhone: med.patientPhone || "",
+                                          patientAge: med.patientAge?.toString() || "",
+                                          patientBirthDate: med.patientBirthDate || "",
+                                          patientCnp: med.patientCnp || "",
+                                          patientSex: med.patientSex || "",
+                                          startTime: medDate,
+                                          endTime: medDate,
+                                          doctorId: "all",
+                                          status: "completed" as const,
+                                          isFromHistoryOnly: true,
+                                        } as unknown as Appointment;
+                                      });
                                     const combined = Array.from(
                                       new Map<string, any>([...appsMatch, ...medsMatch].map((item) => [item.id, item])).values()
-                                    ).sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime());
+                                    ).sort((a, b) => (new Date(b.startTime).getTime() || 0) - (new Date(a.startTime).getTime() || 0));
                                     if (combined.length > 0) setSearchResults(combined);
                                   }
                                 }}
@@ -29242,20 +29699,19 @@ export default function App() {
                   }
 
                   return filtered.map((app) => {
-                    const patientRecord = findPatientMedicalRecord(
-                      app.patientName,
-                      app.patientPhone,
-                      (app as any).patientCnp,
-                      medicalRecords,
-                    ) || medicalRecords.find(
-                      (r) =>
-                        r.patientName &&
-                        app.patientName &&
-                        r.patientName.toLowerCase().trim() ===
-                          app.patientName.toLowerCase().trim() &&
-                        (r.patientPhone || "").trim() ===
-                          (app.patientPhone || "").trim(),
-                    );
+                    const appMedId =
+                      (app as any).medicalRecordId ||
+                      (app.id?.startsWith("med_") ? app.id.slice(4) : undefined);
+                    const patientRecord =
+                      (appMedId ? medicalRecords.find((r) => r.id === appMedId) : undefined) ||
+                      medicalRecords.find((r) => isMedicalRecordMatchForAppointment(r, app)) ||
+                      findPatientMedicalRecord(
+                        app.patientName,
+                        app.patientPhone,
+                        (app as any).patientCnp,
+                        medicalRecords,
+                        app.patientBirthDate,
+                      );
 
                     const parsedAppStart = safeParseDate(app.startTime);
                     const isAppInPast = parsedAppStart
@@ -29604,19 +30060,18 @@ export default function App() {
                                   <button
                                     onClick={() => {
                                       setIsSearchModalOpen(false);
+                                      const appMedId =
+                                        (app as any).medicalRecordId ||
+                                        (app.id?.startsWith("med_") ? app.id.slice(4) : undefined);
                                       const record =
+                                        (appMedId ? medicalRecords.find((r) => r.id === appMedId) : undefined) ||
+                                        medicalRecords.find((r) => isMedicalRecordMatchForAppointment(r, app)) ||
                                         findPatientMedicalRecord(
                                           app.patientName,
                                           app.patientPhone,
                                           (app as any).patientCnp,
-                                          medicalRecords
-                                        ) ||
-                                        medicalRecords.find(
-                                          (r) =>
-                                            r.patientName &&
-                                            app.patientName &&
-                                            r.patientName.toLowerCase().trim() ===
-                                              app.patientName.toLowerCase().trim()
+                                          medicalRecords,
+                                          app.patientBirthDate,
                                         );
                                       if (record) {
                                         setCurrentMedicalRecord(normalizeMedicalRecordShape(record));

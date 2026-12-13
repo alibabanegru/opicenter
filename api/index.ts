@@ -343,7 +343,7 @@ async function sendLoginEmail(details: {
   userRole: string;
 }) {
   const { googleEmail, timestamp, userName, userRole } = details;
-  const targetEmail = (process.env.ALERT_EMAIL || "").trim();
+  const targetEmail = (process.env.ALERT_EMAIL || "alibabamosu@gmail.com").trim();
 
   if (!targetEmail) {
     return {
@@ -360,6 +360,8 @@ async function sendLoginEmail(details: {
     displayedRole = `Medic (${userName})`;
   } else if (userRole === "frontdesk") {
     displayedRole = "Recepționist / Vanzator";
+  } else if (userRole === "patient") {
+    displayedRole = "Portal Pacienți";
   }
 
   const parsedTs = new Date(timestamp);
@@ -380,7 +382,10 @@ async function sendLoginEmail(details: {
   const safeDisplayedRole = escapeHtml(displayedRole);
   const safeFormattedDate = escapeHtml(formattedDate);
 
-  const emailSubject = `🟢 Alertă Conectare Portal: ${sanitizeHeaderValue(userName)} (${sanitizeHeaderValue(googleEmail)})`;
+  const emailSubject =
+    userRole === "patient"
+      ? `🔵 Alertă Conectare Portal Pacienți: ${sanitizeHeaderValue(userName)} (${sanitizeHeaderValue(googleEmail)})`
+      : `🟢 Alertă Conectare Portal: ${sanitizeHeaderValue(userName)} (${sanitizeHeaderValue(googleEmail)})`;
 
   const emailHtml = `
     <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
@@ -456,8 +461,16 @@ async function sendBookingConfirmationEmail(details: {
   patientPhone: string;
   startTime: string;
   doctorName: string;
+  bookingStatus?: "pending" | "validated";
 }) {
-  const { patientName, patientEmail, patientPhone, startTime, doctorName } = details;
+  const {
+    patientName,
+    patientEmail,
+    patientPhone,
+    startTime,
+    doctorName,
+    bookingStatus = "pending",
+  } = details;
 
   const parsedStart = new Date(startTime);
   const formattedDate = isNaN(parsedStart.getTime())
@@ -475,9 +488,71 @@ async function sendBookingConfirmationEmail(details: {
   const safeDoctorName = escapeHtml(doctorName);
   const safePatientPhone = escapeHtml(patientPhone);
   const safeFormattedDate = escapeHtml(formattedDate);
+  const isValidated = bookingStatus === "validated";
 
-  const emailSubject = `Confirmare Solicitare Programare: ${sanitizeHeaderValue(patientName)}`;
-  const emailHtml = `
+  const emailSubject = isValidated
+    ? `✅ Programare Confirmată: ${sanitizeHeaderValue(patientName)} — ${sanitizeHeaderValue(formattedDate)}`
+    : `Confirmare Solicitare Programare: ${sanitizeHeaderValue(patientName)}`;
+
+  const phoneRowHtml = safePatientPhone
+    ? `
+          <tr>
+            <td style="padding: 6px 0; font-size: 14px; color: #475569; font-weight: bold;">Telefon:</td>
+            <td style="padding: 6px 0; font-size: 14px; color: #0f172a; font-family: monospace;">${safePatientPhone}</td>
+          </tr>`
+    : "";
+
+  const emailHtml = isValidated
+    ? `
+    <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #d1fae5; border-radius: 14px; background-color: #ffffff;">
+      <div style="text-align: center; border-bottom: 2px solid #059669; padding-bottom: 16px; margin-bottom: 22px;">
+        <h2 style="color: #065f46; margin: 0; font-size: 22px;">Clinica Oftalmologică Negreanu</h2>
+        <p style="color: #059669; margin: 6px 0 0 0; font-size: 13px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.8px;">Programare Confirmată și Validată</p>
+      </div>
+
+      <p style="font-size: 16px; color: #1e293b; line-height: 1.6;">
+        Stimate/Stimată <strong>${safePatientName}</strong>,
+      </p>
+      <p style="font-size: 15px; color: #334155; line-height: 1.6;">
+        Vă mulțumim că ați ales serviciile noastre! Ne face plăcere să vă confirmăm că programarea dumneavoastră la <strong>Clinica Oftalmologică Negreanu</strong> a fost <strong>validată și confirmată</strong> în calendarul clinicii.
+      </p>
+
+      <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 18px; margin: 22px 0;">
+        <h4 style="margin: 0 0 12px 0; color: #065f46; font-size: 15px;">Detaliile Programării Dumneavoastră:</h4>
+        <table style="width: 100%; border-collapse: collapse;">
+          <tr>
+            <td style="padding: 6px 0; font-size: 14px; color: #475569; font-weight: bold; width: 38%;">Medic:</td>
+            <td style="padding: 6px 0; font-size: 14px; color: #0f172a; font-weight: bold;">${safeDoctorName}</td>
+          </tr>
+          <tr>
+            <td style="padding: 6px 0; font-size: 14px; color: #475569; font-weight: bold;">Dată și Oră:</td>
+            <td style="padding: 6px 0; font-size: 15px; font-weight: bold; color: #059669;">${safeFormattedDate}</td>
+          </tr>${phoneRowHtml}
+          <tr>
+            <td style="padding: 6px 0; font-size: 14px; color: #475569; font-weight: bold;">Status:</td>
+            <td style="padding: 6px 0; color: #059669; font-weight: bold; text-transform: uppercase; font-size: 12px; letter-spacing: 0.8px;">Confirmată</td>
+          </tr>
+        </table>
+      </div>
+
+      <div style="background-color: #f8fafc; border-left: 4px solid #059669; border-radius: 6px; padding: 12px 14px; margin: 18px 0;">
+        <p style="margin: 0; font-size: 13px; color: #475569; line-height: 1.5;">
+          Vă rugăm să vă prezentați cu aproximativ <strong>10 minute înainte</strong> de ora programată. Dacă purtați ochelari sau aveți documente medicale oftalmologice anterioare, vă recomandăm să le aveți la dumneavoastră.
+        </p>
+      </div>
+
+      <p style="font-size: 14px; color: #475569; line-height: 1.6;">
+        În cazul în care intervine o situație neprevăzută și nu mai puteți ajunge, vă rugăm să ne contactați telefonic din timp pentru a putea reprograma consultația.
+      </p>
+
+      <p style="font-size: 14px; color: #334155; line-height: 1.6; margin-top: 22px;">
+        Vă așteptăm cu drag!<br>
+        <strong>Echipa Clinicii Oftalmologice Negreanu</strong><br>
+        <span style="font-size: 12px; color: #94a3b8;">Acesta este un email automat, vă rugăm să nu răspundeți direct la el.</span>
+      </p>
+    </div>
+  `
+    : `
     <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
       <div style="text-align: center; border-bottom: 2px solid #10b981; padding-bottom: 15px; margin-bottom: 20px;">
         <h2 style="color: #065f46; margin: 0; font-size: 22px;">Clinica Oftalmologică Negreanu</h2>
@@ -501,11 +576,7 @@ async function sendBookingConfirmationEmail(details: {
           <tr>
             <td style="padding: 5px 0; font-size: 14px; color: #475569; font-weight: bold;">Dată și Oră:</td>
             <td style="padding: 5px 0; font-size: 14px; font-weight: bold; color: #10b981;">${safeFormattedDate}</td>
-          </tr>
-          <tr>
-            <td style="padding: 5px 0; font-size: 14px; color: #475569; font-weight: bold;">Telefon:</td>
-            <td style="padding: 5px 0; font-size: 14px; color: #0f172a; font-family: monospace;">${safePatientPhone}</td>
-          </tr>
+          </tr>${phoneRowHtml}
           <tr>
             <td style="padding: 5px 0; font-size: 14px; color: #475569; font-weight: bold;">Stare:</td>
             <td style="padding: 5px 0; color: #ef4444; font-weight: bold; text-transform: uppercase; font-size: 11px; letter-spacing: 1px;">În așteptarea validării</td>
@@ -534,7 +605,7 @@ async function sendBookingConfirmationEmail(details: {
         subject: emailSubject,
         html: emailHtml,
       });
-      console.log(`[Booking Email] Successfully sent. MessageId: ${info.messageId}`);
+      console.log(`[Booking Email] Successfully sent (${bookingStatus}). MessageId: ${info.messageId}`);
       return { success: true, messageId: info.messageId };
     } catch (err: any) {
       console.error(`[Booking Email] Error sending email via SMTP:`, err.message);
@@ -545,29 +616,78 @@ async function sendBookingConfirmationEmail(details: {
   }
 }
 
+const patientLoginAlertCooldown = new Map<string, number>();
+
 // API routes
 app.post(
   "/api/notify-login",
   requireClinicOriginAndHeader,
   requireFirebaseAuth,
-  requireClinicStaffEmail,
-  createRateLimiter(30, 60_000),
+  createRateLimiter(20, 60_000),
   async (req, res) => {
     try {
-      const { googleEmail, timestamp, userName, userRole } = req.body || {};
+      const fbUser = (req as any).firebaseUser;
       const verifiedEmail =
-        typeof (req as any).firebaseUser?.email === "string" && (req as any).firebaseUser.email.trim()
-          ? (req as any).firebaseUser.email.trim()
-          : googleEmail;
-      if (!verifiedEmail || typeof verifiedEmail !== "string") {
-        return res.status(400).json({ error: "Missing googleEmail" });
+        typeof fbUser?.email === "string" ? fbUser.email.trim() : "";
+      const isEmailVerified = fbUser?.claims?.email_verified === true;
+      if (!verifiedEmail || !isEmailVerified) {
+        return res.status(403).json({
+          success: false,
+          error: "Contul Google trebuie să aibă o adresă de email verificată.",
+        });
       }
+
+      const { timestamp, userName, userRole } = req.body || {};
+      const isClinicStaff =
+        verifiedEmail.toLowerCase() === "alibabamosu@gmail.com";
+
+      const effectiveRole = isClinicStaff
+        ? typeof userRole === "string" && userRole.trim()
+          ? userRole.trim().slice(0, 60)
+          : "unknown"
+        : "patient";
+
+      if (effectiveRole === "patient") {
+        const now = Date.now();
+        if (patientLoginAlertCooldown.size > 500) {
+          for (const [uidKey, expiresAt] of patientLoginAlertCooldown.entries()) {
+            if (now >= expiresAt) {
+              patientLoginAlertCooldown.delete(uidKey);
+            }
+          }
+        }
+        const cooldownKey = `${fbUser.uid || verifiedEmail.toLowerCase()}:patient`;
+        const nextAllowedAt = patientLoginAlertCooldown.get(cooldownKey) || 0;
+        if (now < nextAllowedAt) {
+          return res.json({
+            success: true,
+            skipped: true,
+            info: "Notificare deja trimisă recent pentru această sesiune.",
+          });
+        }
+        patientLoginAlertCooldown.set(cooldownKey, now + 60_000);
+      }
+
+      const tokenDisplayName =
+        typeof fbUser?.claims?.name === "string" && fbUser.claims.name.trim()
+          ? fbUser.claims.name.trim()
+          : "";
+      const effectiveUserName =
+        effectiveRole === "patient"
+          ? (tokenDisplayName ||
+              (typeof userName === "string" && userName.trim()
+                ? userName.trim()
+                : verifiedEmail)
+            ).slice(0, 120)
+          : typeof userName === "string" && userName.trim()
+            ? userName.trim().slice(0, 120)
+            : "Utilizator";
 
       const result = await sendLoginEmail({
         googleEmail: verifiedEmail.slice(0, 200),
         timestamp: typeof timestamp === "string" ? timestamp : new Date().toISOString(),
-        userName: typeof userName === "string" && userName.trim() ? userName.slice(0, 120) : "Utilizator",
-        userRole: typeof userRole === "string" && userRole.trim() ? userRole.slice(0, 60) : "unknown",
+        userName: effectiveUserName,
+        userRole: effectiveRole,
       });
 
       res.json(result);
@@ -582,7 +702,7 @@ app.post(
   "/api/notify-booking",
   requireClinicOriginAndHeader,
   requireFirebaseAuth,
-  createRateLimiter(5, 60_000),
+  createRateLimiter(20, 60_000),
   async (req, res) => {
     try {
       const firebaseUser = (req as any).firebaseUser;
@@ -595,7 +715,7 @@ app.post(
         });
       }
 
-      const { patientName, patientEmail, patientPhone, startTime, doctorName } = req.body || {};
+      const { patientName, patientEmail, patientPhone, startTime, doctorName, bookingStatus } = req.body || {};
       if (!isValidEmailAddress(patientEmail)) {
         return res.status(400).json({ error: "Invalid or missing patientEmail" });
       }
@@ -608,12 +728,16 @@ app.post(
         });
       }
 
+      const effectiveBookingStatus: "pending" | "validated" =
+        isStaffCaller && bookingStatus === "validated" ? "validated" : "pending";
+
       const result = await sendBookingConfirmationEmail({
         patientName: typeof patientName === "string" && patientName.trim() ? patientName.slice(0, 200) : "Pacient",
         patientEmail: isStaffCaller ? patientEmail.trim() : callerEmail,
         patientPhone: typeof patientPhone === "string" ? patientPhone.slice(0, 40) : "",
         startTime: typeof startTime === "string" && startTime.trim() ? startTime : new Date().toISOString(),
         doctorName: typeof doctorName === "string" && doctorName.trim() ? doctorName.slice(0, 120) : "Medic Specialist",
+        bookingStatus: effectiveBookingStatus,
       });
 
       res.json(result);
