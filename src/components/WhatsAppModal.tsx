@@ -8,6 +8,7 @@ import {
   normalizeRomanianDiacritics,
   buildWhatsAppUrl,
   openWhatsAppUrl,
+  copyTextToClipboard,
 } from "../utils/whatsappUtils";
 
 export interface WhatsAppModalProps {
@@ -67,12 +68,10 @@ export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
     const textToCopy = stripDiacriticsOption
       ? stripDiacritics(messageText)
       : normalizeRomanianDiacritics(messageText);
-    try {
-      await navigator.clipboard.writeText(textToCopy);
+    const copied = await copyTextToClipboard(textToCopy);
+    if (copied) {
       setCopiedText(true);
       setTimeout(() => setCopiedText(false), 2000);
-    } catch (e) {
-      console.warn("Could not copy message text to clipboard:", e);
     }
   };
 
@@ -85,11 +84,14 @@ export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
 
     const opened = openWhatsAppUrl(url);
     if (!opened) {
-      // Popup blocked fallback: copy message automatically to clipboard
-      navigator.clipboard?.writeText(sanitizedMessage);
-      alert(
-        "Fereastra pop-up WhatsApp a fost blocată de browser. Mesajul a fost copiat în clipboard! Puteți deschide manual WhatsApp și lipi mesajul (Ctrl+V)."
-      );
+      // Popup blocked fallback: copy message safely to clipboard
+      void copyTextToClipboard(sanitizedMessage).then((copied) => {
+        alert(
+          copied
+            ? "Fereastra pop-up WhatsApp a fost blocată de browser. Mesajul a fost copiat în clipboard! Puteți deschide manual WhatsApp și lipi mesajul (Ctrl+V)."
+            : "Fereastra pop-up WhatsApp a fost blocată de browser. Permiteți pop-up-urile pentru acest site sau copiați mesajul manual."
+        );
+      });
     }
 
     onClose();

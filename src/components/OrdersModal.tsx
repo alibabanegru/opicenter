@@ -21,6 +21,7 @@ import {
   X,
   Printer,
   Smartphone,
+  Receipt,
 } from "lucide-react";
 import { ro } from "date-fns/locale";
 import {
@@ -57,6 +58,7 @@ import {
   buildWhatsAppUrl,
   openWhatsAppUrl,
   buildGlassesReadyMessage,
+  copyTextToClipboard,
 } from "../utils/whatsappUtils";
 import { SmsSendModal } from "./SmsSendModal";
 import { checkSmsGateStatus, type SmsGateDevice } from "../services/smsService";
@@ -107,6 +109,7 @@ export interface OrdersModalProps {
   setBulkDeleteMode?: React.Dispatch<React.SetStateAction<"selected" | "all" | null>>;
   onPrintOrderDirect?: (order: any, patient: any) => void;
   onPrintWorkshopTicket?: (order: any, patient: any) => void;
+  onOpenInvoiceForOrder?: (order: any, patient: any) => void;
   hasLoadedFullMedicalRecords?: boolean;
   onLoadFullMedicalRecords?: () => Promise<any>;
   syncOrderFrameStock?: (order: any) => Promise<any>;
@@ -138,6 +141,7 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
   setIsPermanentDelete,
   onPrintOrderDirect,
   onPrintWorkshopTicket,
+  onOpenInvoiceForOrder,
   availableUsers = [],
   handleExportData: propHandleExportData,
   handleImportData: propHandleImportData,
@@ -313,9 +317,11 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
     const { url } = buildWhatsAppUrl(cleanPhone, message, { removeDiacritics: stripDiacriticsPref });
     const opened = openWhatsAppUrl(url);
     if (!opened) {
-      navigator.clipboard?.writeText(message);
+      const copied = await copyTextToClipboard(message);
       alert(
-        "Fereastra pop-up WhatsApp a fost blocată de browser. Mesajul a fost copiat în clipboard! Puteți deschide manual WhatsApp și lipi mesajul."
+        copied
+          ? "Fereastra pop-up WhatsApp a fost blocată de browser. Mesajul a fost copiat în clipboard! Puteți deschide manual WhatsApp și lipi mesajul."
+          : "Fereastra pop-up WhatsApp a fost blocată de browser. Permiteți pop-up-urile pentru acest site pentru a deschide WhatsApp automat."
       );
     }
 
@@ -2700,6 +2706,20 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
                                               <span className="hidden xl:inline">Atelier</span>
                                             </button>
                                           )}
+                                          {onOpenInvoiceForOrder && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                onOpenInvoiceForOrder(order, patient);
+                                              }}
+                                              className="px-2.5 py-1.5 bg-teal-600 hover:bg-teal-700 active:scale-95 text-white text-[10px] font-black uppercase tracking-wider rounded-lg transition-all shadow-xs flex items-center gap-1 cursor-pointer shrink-0"
+                                              title="Emite factură ochelari (OPTICENTER STYLE S.R.L.)"
+                                            >
+                                              <Receipt className="w-3 h-3 text-white" />
+                                              <span className="hidden sm:inline">Factură</span>
+                                            </button>
+                                          )}
                                           {(profile?.role === "admin" ||
                                             profile?.role === "frontdesk" ||
                                             profile?.role === "seller") && (
@@ -3521,6 +3541,28 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
                                 >
                                   <Printer className="w-3.5 h-3.5" />
                                   <span>Bon Atelier</span>
+                                </button>
+                              )}
+                              {onOpenInvoiceForOrder && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const fullPatient = medicalRecords.find((r) => r.id === order.patientId);
+                                    onOpenInvoiceForOrder(
+                                      order,
+                                      fullPatient || {
+                                        id: order.patientId,
+                                        patientName: order.patientName,
+                                        patientPhone: order.patientPhone,
+                                      },
+                                    );
+                                  }}
+                                  className="px-2.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-black uppercase tracking-wider rounded-lg transition-all flex items-center gap-1 cursor-pointer"
+                                  title="Emite factură ochelari (OPTICENTER STYLE S.R.L.)"
+                                >
+                                  <Receipt className="w-3.5 h-3.5" />
+                                  <span>Factură</span>
                                 </button>
                               )}
                               {(profile?.role === "admin" ||

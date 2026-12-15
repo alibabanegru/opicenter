@@ -33,6 +33,7 @@ import {
   X,
   Cloud,
   RefreshCw,
+  Receipt,
 } from "lucide-react";
 import IopChartModal from "./IopChartModal";
 import { format, isSameDay, parseISO } from "date-fns";
@@ -713,6 +714,7 @@ export interface MedicalRecordModalProps {
     patientCnp?: string;
   }) => void;
   patientDocumentsCount?: number;
+  onOpenConsultationInvoice?: (record: MedicalRecord, doctorName?: string) => void;
 }
 
 export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => {
@@ -829,6 +831,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
     nonGrataMatch = null,
     onOpenNonGrataModal,
     patientDocumentsCount = 0,
+    onOpenConsultationInvoice,
   } = props;
 
   const [isSavingAndPrinting, setIsSavingAndPrinting] = useState(false);
@@ -2537,6 +2540,25 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                         )}
                       </button>
                     )}
+
+                    {profile?.role !== "tv" &&
+                      profile?.uid !== "tv" &&
+                      onOpenConsultationInvoice && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenConsultationInvoice(
+                              currentMedicalRecord,
+                              examiningDoctorName || undefined,
+                            )
+                          }
+                          className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-black uppercase tracking-widest rounded-xl transition-all shadow-lg shadow-blue-900/20 whitespace-nowrap cursor-pointer"
+                          title="Emite factură consultație oftalmologică (OPTINOE OFTALMO NEGREANU S.R.L.)"
+                        >
+                          <Receipt className="w-3 h-3" />
+                          <span>Factură</span>
+                        </button>
+                      )}
 
                     {profile?.role !== "tv" && profile?.uid !== "tv" && onOpenNonGrataModal && (
                       <button

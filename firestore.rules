@@ -185,6 +185,54 @@ service cloud.firestore {
              (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 60));
     }
 
+    function isValidInvoice(data) {
+      return data is map &&
+             data.keys().size() <= 35 &&
+             data.moduleType in ['optical', 'medical'] &&
+             isNonEmptyString(data.series, 20) &&
+             data.number is number && data.number >= 1 &&
+             isNonEmptyString(data.invoiceNumberFormatted, 40) &&
+             isNonEmptyString(data.issueDate, 20) &&
+             (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 20)) &&
+             (!('clientType' in data) || data.clientType in ['pf', 'pj']) &&
+             isNonEmptyString(data.clientName, 200) &&
+             (!('clientCuiOrCnp' in data) || (data.clientCuiOrCnp is string && data.clientCuiOrCnp.size() <= 40)) &&
+             (!('clientRegCom' in data) || (data.clientRegCom is string && data.clientRegCom.size() <= 60)) &&
+             (!('clientAddress' in data) || (data.clientAddress is string && data.clientAddress.size() <= 300)) &&
+             (!('clientPhone' in data) || isValidPhone(data.clientPhone)) &&
+             (!('clientEmail' in data) || (data.clientEmail is string && data.clientEmail.size() <= 150)) &&
+             (!('supplier' in data) || data.supplier is map) &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
+             (!('vatBreakdown' in data) || (data.vatBreakdown is list && data.vatBreakdown.size() <= 20)) &&
+             (!('pricesIncludeVat' in data) || data.pricesIncludeVat is bool) &&
+             (!('subtotalNet' in data) || data.subtotalNet is number) &&
+             (!('totalVat' in data) || data.totalVat is number) &&
+             data.grandTotal is number &&
+             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 40)) &&
+             data.status in ['emisa', 'incasata', 'anulata'] &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
+             (!('linkedOrderNumber' in data) || (data.linkedOrderNumber is string && data.linkedOrderNumber.size() <= 60)) &&
+             (!('linkedPatientId' in data) || (data.linkedPatientId is string && data.linkedPatientId.size() <= 120)) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 120)) &&
+             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 60)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 60));
+    }
+
+    function isValidInvoiceProduct(data) {
+      return data is map &&
+             data.keys().size() <= 15 &&
+             data.moduleType in ['optical', 'medical', 'both'] &&
+             isNonEmptyString(data.name, 200) &&
+             isNonEmptyString(data.unit, 20) &&
+             data.defaultPrice is number && data.defaultPrice >= 0 &&
+             data.vatRate is number && data.vatRate >= 0 && data.vatRate <= 100 &&
+             (!('priceIncludesVat' in data) || data.priceIncludesVat is bool) &&
+             (!('category' in data) || (data.category is string && data.category.size() <= 80)) &&
+             (!('usageCount' in data) || (data.usageCount is number && data.usageCount >= 0)) &&
+             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 60)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 60));
+    }
+
     // Appointments Collection (Patients can read ONLY their own bookings & create pending requests; Clinic Staff manage all)
     match /appointments/{appointmentId} {
       allow read: if isClinicStaff() || (isVerifiedSignedIn() && resource.data.bookedByUid == request.auth.uid);
@@ -342,6 +390,20 @@ service cloud.firestore {
       allow read: if isClinicStaff();
       allow create, update: if isClinicStaff() && isValidDocId(entryId) && isValidNonGrataPatient(request.resource.data);
       allow delete: if isClinicStaff() && isValidDocId(entryId);
+    }
+
+    // Invoices Collection (Clinic Staff ONLY: Optical & Medical Consultation billing)
+    match /invoices/{invoiceId} {
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidDocId(invoiceId) && isValidInvoice(request.resource.data);
+      allow delete: if isClinicStaff() && isValidDocId(invoiceId);
+    }
+
+    // Memorized Invoice Products & Services Collection (Clinic Staff ONLY)
+    match /invoice_products/{productId} {
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidDocId(productId) && isValidInvoiceProduct(request.resource.data);
+      allow delete: if isClinicStaff() && isValidDocId(productId);
     }
   }
 }

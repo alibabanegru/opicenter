@@ -314,6 +314,59 @@
         "logoUrl": { "type": "string" },
         "secondaryLogoUrl": { "type": "string" }
       }
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Issued fiscal invoice for either Optical (OPTICENTER STYLE S.R.L.) or Medical Consultations (OPTINOE OFTALMO NEGREANU S.R.L.)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "moduleType": { "type": "string", "enum": ["optical", "medical"] },
+        "series": { "type": "string", "maxLength": 20 },
+        "number": { "type": "number" },
+        "invoiceNumberFormatted": { "type": "string", "maxLength": 40 },
+        "issueDate": { "type": "string", "maxLength": 20 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "clientType": { "type": "string", "enum": ["pf", "pj"] },
+        "clientName": { "type": "string", "maxLength": 200 },
+        "clientCuiOrCnp": { "type": "string", "maxLength": 40 },
+        "clientRegCom": { "type": "string", "maxLength": 60 },
+        "clientAddress": { "type": "string", "maxLength": 300 },
+        "clientPhone": { "type": "string", "maxLength": 40 },
+        "clientEmail": { "type": "string", "maxLength": 150 },
+        "pricesIncludeVat": { "type": "boolean" },
+        "subtotalNet": { "type": "number" },
+        "totalVat": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "paymentMethod": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["emisa", "incasata", "anulata"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "linkedOrderNumber": { "type": "string", "maxLength": 60 },
+        "linkedPatientId": { "type": "string", "maxLength": 120 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["moduleType", "series", "number", "invoiceNumberFormatted", "issueDate", "clientName", "grandTotal", "status", "createdAt"]
+    },
+    "InvoiceProduct": {
+      "title": "InvoiceProduct",
+      "description": "Memorized product or consultation service template with its own VAT rate for future invoicing",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "moduleType": { "type": "string", "enum": ["optical", "medical", "both"] },
+        "name": { "type": "string", "maxLength": 200 },
+        "unit": { "type": "string", "maxLength": 20 },
+        "defaultPrice": { "type": "number" },
+        "vatRate": { "type": "number" },
+        "priceIncludesVat": { "type": "boolean" },
+        "category": { "type": "string", "maxLength": 80 },
+        "usageCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["moduleType", "name", "unit", "defaultPrice", "vatRate", "createdAt"]
     }
   },
   "firestore": {
@@ -380,6 +433,14 @@
     "/clinic_config/{configId}": {
       "schema": "ClinicConfig",
       "description": "Internal document counters, migration state, and branding fallback"
+    },
+    "/invoices/{invoiceId}": {
+      "schema": "Invoice",
+      "description": "Issued optical and medical consultation invoices accessible to clinic staff only"
+    },
+    "/invoice_products/{productId}": {
+      "schema": "InvoiceProduct",
+      "description": "Memorized reusable products and services with custom VAT rates accessible to clinic staff only"
     }
   }
 }

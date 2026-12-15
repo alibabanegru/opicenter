@@ -19,7 +19,7 @@ import { format, parseISO, addMonths, differenceInDays } from "date-fns";
 import { doc, updateDoc } from "firebase/firestore";
 import { db } from "../firebase";
 import { MedicalRecord, Appointment, cn, safeFormatDate } from "../appConstants";
-import { cleanWhatsAppPhone, buildWhatsAppUrl, openWhatsAppUrl } from "../utils/whatsappUtils";
+import { cleanWhatsAppPhone, buildWhatsAppUrl, openWhatsAppUrl, copyTextToClipboard } from "../utils/whatsappUtils";
 
 export type RecallType = "all" | "periodic" | "contact_lenses" | "glaucoma";
 export type OverdueFilter = "all" | "recent" | "gt_3m" | "gt_6m" | "gt_1y" | "gt_2y";
@@ -598,9 +598,11 @@ export const PatientRecallPanel: React.FC<PatientRecallPanelProps> = ({
 
     const opened = openWhatsAppUrl(url);
     if (!opened) {
-      navigator.clipboard?.writeText(message);
+      const copied = await copyTextToClipboard(message);
       showNotification(
-        "Fereastra pop-up WhatsApp a fost blocată de browser. Mesajul a fost copiat în clipboard! Deschideți WhatsApp și lipiți mesajul (Ctrl+V).",
+        copied
+          ? "Fereastra pop-up WhatsApp a fost blocată de browser. Mesajul a fost copiat în clipboard! Deschideți WhatsApp și lipiți mesajul (Ctrl+V)."
+          : "Fereastra pop-up WhatsApp a fost blocată de browser. Permiteți pop-up-urile pentru acest site pentru a deschide WhatsApp.",
         "info",
         7000
       );

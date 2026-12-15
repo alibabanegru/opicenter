@@ -92,6 +92,7 @@ import {
   Volume2,
   VolumeX,
   GitMerge,
+  Receipt,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import jsPDF from "jspdf";
@@ -178,7 +179,14 @@ const WeatherModal = React.lazy(() => import("./components/WeatherModal").then(m
 const OrdersModal = React.lazy(() => import("./components/OrdersModal").then(m => ({ default: m.OrdersModal })));
 const MergePatientsModal = React.lazy(() => import("./components/MergePatientsModal"));
 const UnfinishedConsultsModal = React.lazy(() => import("./components/UnfinishedConsultsModal"));
+const InvoiceModal = React.lazy(() => import("./components/InvoiceModal").then(m => ({ default: m.InvoiceModal })));
+const AnafIntegrationPanel = React.lazy(() => import("./components/AnafIntegrationPanel").then(m => ({ default: m.AnafIntegrationPanel })));
 
+import {
+  buildPrefillFromGlassesOrder,
+  buildPrefillFromConsultation,
+  type InvoicePrefillContext,
+} from "./services/invoiceService";
 import { generateGlassesOrderPdf, generateWorkshopTicketPdf } from "./services/glassesOrderPdfService";
 import {
   generateAdeverintaMedicalaPdf,
@@ -274,6 +282,7 @@ import {
   openWhatsAppUrl,
   normalizeRomanianDiacritics,
   stripDiacritics,
+  copyTextToClipboard,
 } from "./utils/whatsappUtils";
 
 const DEGRESIV_LENS_DESCRIPTION =
@@ -3914,7 +3923,7 @@ export default function App() {
   const [noShowMonthFilter, setNoShowMonthFilter] = useState<string>("all");
   const [noShowSearchQuery, setNoShowSearchQuery] = useState<string>("");
   const [markingNoShowId, setMarkingNoShowId] = useState<string | null>(null);
-  const [configActiveTab, setConfigActiveTab] = useState<"settings" | "frames" | "audit" | "noshow" | "elderly" | "recall" | "backup">("settings");
+  const [configActiveTab, setConfigActiveTab] = useState<"settings" | "frames" | "audit" | "noshow" | "elderly" | "recall" | "backup" | "anaf">("settings");
   // Online / Offline state & auto-sync indicator
   const [isAppOnline, setIsAppOnline] = useState<boolean>(() => typeof navigator !== "undefined" ? navigator.onLine : true);
   const [showReconnectedBanner, setShowReconnectedBanner] = useState<boolean>(false);
@@ -5257,6 +5266,12 @@ export default function App() {
   ]);
 
   const [isBirthdayModalOpen, setIsBirthdayModalOpen] = useState(false);
+  const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
+  const [invoicePrefill, setInvoicePrefill] = useState<InvoicePrefillContext | null>(null);
+  const openInvoiceModal = useCallback((prefill: InvoicePrefillContext | null = null) => {
+    setInvoicePrefill(prefill);
+    setIsInvoiceModalOpen(true);
+  }, []);
   const [sentBirthdayPatients, setSentBirthdayPatients] = useState<string[]>(() => {
     try {
       const todayKey = `clinic_sent_birthdays_${format(new Date(), "yyyy-MM-dd")}`;
@@ -5447,8 +5462,13 @@ export default function App() {
     }
     const opened = openWhatsAppUrl(url);
     if (!opened) {
-      navigator.clipboard?.writeText(sanitizedMessage);
-      alert("Fereastra pop-up WhatsApp a fost blocată de browser. Mesajul a fost copiat în clipboard!");
+      void copyTextToClipboard(sanitizedMessage).then((copied) => {
+        alert(
+          copied
+            ? "Fereastra pop-up WhatsApp a fost blocată de browser. Mesajul a fost copiat în clipboard!"
+            : "Fereastra pop-up WhatsApp a fost blocată de browser. Permiteți pop-up-urile pentru acest site."
+        );
+      });
     }
   }, []);
 
@@ -27014,9 +27034,9 @@ export default function App() {
           </div>
         )}
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between h-16 items-center">
-            <div className="flex items-center gap-4 lg:gap-6 min-w-0">
-              <div className="flex items-center gap-3 shrink-0">
+          <div className="flex justify-between h-16 items-center gap-2 lg:gap-3">
+            <div className="flex items-center gap-2.5 lg:gap-4 min-w-0 flex-1">
+              <div className="flex items-center gap-2.5 shrink-0">
                 {clinicConfig.logoUrl ? (
                   <img
                     src={clinicConfig.logoUrl}
@@ -27031,7 +27051,7 @@ export default function App() {
                 )}
                 <span
                   className={cn(
-                    "text-xl font-bold tracking-tight hidden xl:block",
+                    "text-lg font-bold tracking-tight hidden 2xl:block whitespace-nowrap",
                     darkMode ? "text-slate-100" : "text-slate-900",
                   )}
                 >
@@ -27040,9 +27060,9 @@ export default function App() {
               </div>
 
               {profile?.role !== "tv" && (
-                <div className="flex items-center gap-2 hidden md:flex">
+                <div className="hidden md:flex items-center gap-1.5 lg:gap-2 min-w-0 flex-1">
                   {/* Omnibox / Spotlight Universal Search */}
-                  <div ref={omniboxRef} className="relative">
+                  <div ref={omniboxRef} className="relative flex-1 min-w-[140px] max-w-[240px] lg:max-w-[280px] xl:max-w-[320px]">
                     <div className="relative flex items-center">
                       <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-blue-500 pointer-events-none" />
                       <input
@@ -27063,7 +27083,7 @@ export default function App() {
                         }}
                         placeholder="Căutare pacient (Nume, Tel, CNP)..."
                         className={cn(
-                          "pl-8.5 pr-14 py-1.5 border rounded-lg text-xs outline-none transition-all duration-300 w-56 lg:w-72 xl:w-80 focus:w-88 shadow-sm font-semibold",
+                          "pl-8.5 pr-12 py-1.5 border rounded-lg text-xs outline-none transition-all duration-200 w-full shadow-sm font-semibold",
                           darkMode
                             ? "bg-slate-800 border-slate-700 text-slate-100 placeholder-slate-400 focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
                             : "bg-white border-slate-200 text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:ring-1 focus:ring-blue-500",
@@ -27731,8 +27751,8 @@ export default function App() {
                       )}
                       title="Prescripție ochelari"
                     >
-                      <Glasses className="w-3.5 h-3.5" />
-                      <span className="text-[10px] tracking-tight">
+                      <Glasses className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden xl:inline text-[10px] tracking-tight whitespace-nowrap">
                         Prescripție ochelari
                       </span>
                       {hasOverdueOrders && (
@@ -27765,7 +27785,7 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
               <div className="hidden lg:block h-6 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />
               {profile?.role !== "tv" && (
                 <button
@@ -27774,7 +27794,7 @@ export default function App() {
                     setIsExportModalOpen(true);
                   }}
                   className={cn(
-                    "p-2 rounded-lg border cursor-pointer",
+                    "p-2 rounded-lg border cursor-pointer shrink-0",
                     (profile?.role === "admin" ||
                       profile?.role === "frontdesk" ||
                       profile?.role === "seller") &&
@@ -27792,7 +27812,7 @@ export default function App() {
               <button
                 onClick={() => setDarkMode(!darkMode)}
                 className={cn(
-                  "p-2 rounded-lg border cursor-pointer",
+                  "p-2 rounded-lg border cursor-pointer shrink-0",
                   darkMode
                     ? "bg-slate-800 border-slate-700 text-amber-400 hover:bg-slate-700"
                     : "bg-amber-50 border-amber-200 text-amber-600 hover:bg-amber-100",
@@ -27806,12 +27826,12 @@ export default function App() {
                 )}
               </button>
 
-              <div className="text-right hidden sm:block">
+              <div className="text-right hidden sm:block max-w-[140px] xl:max-w-[180px]">
                 <div className="flex items-center justify-end gap-2">
-                  <div className={cn("w-2 h-2 rounded-full", profile.color)} />
+                  <div className={cn("w-2 h-2 rounded-full shrink-0", profile.color)} />
                   <p
                     className={cn(
-                      "text-sm font-bold",
+                      "text-sm font-bold truncate",
                       darkMode ? "text-slate-100" : "text-slate-900",
                     )}
                   >
@@ -27821,7 +27841,7 @@ export default function App() {
                 {profile.displayName !== getRoleLabel(profile.role) && (
                   <p
                     className={cn(
-                      "text-[10px] font-bold uppercase tracking-wider",
+                      "text-[10px] font-bold uppercase tracking-wider truncate",
                       darkMode ? "text-slate-400" : "text-slate-600",
                     )}
                   >
@@ -28213,6 +28233,26 @@ export default function App() {
                       {!(hasLoadedMedicalRecordsArchive || hasLoadedAllHistory) ? "+" : ""}
                     </span>
                   )}
+                </button>
+              )}
+
+              {(profile?.role === "admin" ||
+                profile?.role === "frontdesk" ||
+                profile?.role === "seller" ||
+                profile?.role?.startsWith("doctor")) && (
+                <button
+                  type="button"
+                  onClick={() => openInvoiceModal(null)}
+                  className={cn(
+                    "flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border transition-all shrink-0 cursor-pointer",
+                    darkMode
+                      ? "bg-teal-950/35 border-teal-800/60 hover:bg-teal-950/60 text-teal-300"
+                      : "bg-teal-50 border-teal-200 hover:bg-teal-100 text-teal-800",
+                  )}
+                  title="Facturare Ochelari (OPTICENTER STYLE S.R.L.) & Consultații Oftalmologice (OPTINOE OFTALMO NEGREANU S.R.L.)"
+                >
+                  <Receipt className="w-3.5 h-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                  <span className="text-[11px] font-black">Facturare</span>
                 </button>
               )}
 
@@ -31306,6 +31346,9 @@ export default function App() {
         setBulkDeleteMode={setBulkDeleteMode}
         onPrintOrderDirect={(order, patient) => printGlassesOrder(order, patient)}
         onPrintWorkshopTicket={(order, patient) => printWorkshopTicket(order, patient)}
+        onOpenInvoiceForOrder={(order, patient) =>
+          openInvoiceModal(buildPrefillFromGlassesOrder(order, patient))
+        }
         hasLoadedFullMedicalRecords={hasLoadedMedicalRecordsArchive || hasLoadedAllHistory}
         onLoadFullMedicalRecords={() => ensureMedicalRecordsArchiveLoaded(false)}
         syncOrderFrameStock={syncOrderFrameStock}
@@ -32139,6 +32182,9 @@ export default function App() {
         }
         onOpenNonGrataModal={openNonGrataModal}
         patientDocumentsCount={currentPatientDocumentsCount}
+        onOpenConsultationInvoice={(record, doctorName) =>
+          openInvoiceModal(buildPrefillFromConsultation(record, doctorName))
+        }
       />
 
         <WeatherModal
@@ -32328,6 +32374,9 @@ export default function App() {
         validateOrderAxisHelper={validateOrderAxisHelper}
         saveAndPrintGlassesOrder={saveAndPrintGlassesOrder}
         printWorkshopTicket={() => printWorkshopTicket()}
+        onOpenInvoiceForOrder={(order, patient) =>
+          openInvoiceModal(buildPrefillFromGlassesOrder(order, patient))
+        }
         isDistanceFrameConfigOpen={isDistanceFrameConfigOpen}
         setIsDistanceFrameConfigOpen={setIsDistanceFrameConfigOpen}
         isNearFrameConfigOpen={isNearFrameConfigOpen}
@@ -32785,6 +32834,20 @@ export default function App() {
                     >
                       <HardDrive className="w-3.5 h-3.5 shrink-0" />
                       <span>Securitate & Backup</span>
+                    </button>
+                    )}
+                    {profile?.role === "admin" && (
+                    <button
+                      onClick={() => setConfigActiveTab("anaf")}
+                      className={cn(
+                        "flex-1 px-2 py-2 text-[10px] xl:text-[11px] font-black border-b-2 transition-all cursor-pointer flex items-center justify-center gap-1 uppercase tracking-tight text-center",
+                        configActiveTab === "anaf"
+                          ? "border-blue-500 text-blue-600 dark:text-blue-400"
+                          : "border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                      )}
+                    >
+                      <Landmark className="w-3.5 h-3.5 shrink-0" />
+                      <span>Integrare ANAF / e-Factura</span>
                     </button>
                     )}
                   </>
@@ -38191,6 +38254,15 @@ export default function App() {
                 onLoadFullMedicalRecords={() => ensureMedicalRecordsArchiveLoaded(false)}
               />
             </Suspense>
+          ) : configActiveTab === "anaf" && profile?.role === "admin" ? (
+            /* TAB: INTEGRARE ANAF / e-FACTURA (Exclusiv Administratori) */
+            <Suspense fallback={null}>
+              <AnafIntegrationPanel
+                darkMode={darkMode}
+                profile={profile}
+                onClose={() => setIsConfigModalOpen(false)}
+              />
+            </Suspense>
           ) : (
             /* TAB: SECURITATE & BACKUP DATE (Protejat cu Parolă Admin) */
             <div className="space-y-6">
@@ -39337,6 +39409,21 @@ export default function App() {
         isLoadingFullMedicalRecords={isLoadingAllHistory}
         onLoadFullMedicalRecords={() => ensureMedicalRecordsArchiveLoaded(false)}
       />
+
+      {/* Dual Invoicing Modal (Optical & Ophthalmology) */}
+      <Suspense fallback={null}>
+        <InvoiceModal
+          isOpen={isInvoiceModalOpen}
+          onClose={() => setIsInvoiceModalOpen(false)}
+          darkMode={darkMode}
+          profile={profile}
+          clinicConfig={clinicConfig}
+          medicalRecords={medicalRecords}
+          initialPrefill={invoicePrefill}
+          triggerPdfPrint={triggerPdfPrint}
+          logActivity={logActivity}
+        />
+      </Suspense>
 
       {/* Document Configurator Modal */}
       <DocumentConfiguratorModal

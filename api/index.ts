@@ -4,6 +4,7 @@ import path from "path";
 import crypto from "crypto";
 import nodemailer from "nodemailer";
 import dotenv from "dotenv";
+import { checkInvoiceFirestoreHealth } from "./_lib/invoiceFirebase";
 
 dotenv.config();
 
@@ -289,6 +290,7 @@ const KNOWN_API_ENDPOINTS = [
   "/send-sms",
   "/sms-status",
   "/staff-login-guard",
+  "/invoice/health",
 ];
 
 app.use((req, _res, next) => {
@@ -1303,5 +1305,99 @@ app.post(
   },
 );
 
+// ==========================================
+// Secondary Firebase (optical-facturare) Health Check
+// Protected by existing Firebase Auth + Clinic Administrator verification
+// ==========================================
+function rejectCrossOriginIfPresent(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction,
+) {
+  const originHeader = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+  if (!originHeader) {
+    return next();
+  }
+  try {
+    const originHost = new URL(originHeader).host;
+    const rawHost = String(req.headers.host || "").split(",")[0].trim();
+    const forwardedHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
+    const trustedForwardedHost =
+      forwardedHost &&
+      forwardedHost !== "localhost" &&
+      !forwardedHost.startsWith("localhost:") &&
+      !forwardedHost.startsWith("127.0.0.1")
+        ? forwardedHost
+        : "";
+    const appUrlHost =
+      process.env.APP_URL && process.env.APP_URL !== "MY_APP_URL"
+        ? new URL(process.env.APP_URL).host
+        : "";
+    const allowedHosts = new Set(
+      appUrlHost
+        ? [appUrlHost, rawHost].filter(Boolean)
+        : [rawHost, trustedForwardedHost].filter(Boolean),
+    );
+    if (allowedHosts.size > 0 && !allowedHosts.has(originHost)) {
+      return res.status(403).json({
+        success: false,
+        error: "Origine neautorizată.",
+      });
+    }
+    return next();
+  } catch {
+    return res.status(403).json({
+      success: false,
+      error: "Origine invalidă.",
+    });
+  }
+}
+
+function requireClinicAdmin(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction,
+) {
+  const user = (req as any).firebaseUser;
+  const email = typeof user?.email === "string" ? user.email.toLowerCase().trim() : "";
+  const isEmailVerified = user?.claims?.email_verified === true;
+  const hasAdminClaim =
+    user?.claims?.admin === true ||
+    user?.claims?.role === "admin";
+  const isPrimaryAdminEmail = email === "alibabamosu@gmail.com";
+
+  if (!isEmailVerified || (!isPrimaryAdminEmail && !hasAdminClaim)) {
+    return res.status(403).json({
+      success: false,
+      error: "Acces interzis: verificarea conexiunii este permisă exclusiv administratorilor autorizați.",
+    });
+  }
+  return next();
+}
+
+app.get(
+  "/api/invoice/health",
+  rejectCrossOriginIfPresent,
+  requireFirebaseAuth,
+  requireClinicAdmin,
+  createRateLimiter(30, 60_000),
+  async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const health = await checkInvoiceFirestoreHealth();
+    const httpStatus = health.ok
+      ? 200
+      : health.status === "unconfigured"
+        ? 503
+        : 500;
+
+    return res.status(httpStatus).json({
+      success: health.ok,
+      ...health,
+      timestamp: new Date().toISOString(),
+    });
+  },
+);
+
 export default app;
+
 

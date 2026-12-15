@@ -22,6 +22,7 @@ import {
   CalendarClock,
   MessageSquare,
   Printer,
+  Receipt,
 } from "lucide-react";
 import { format } from "date-fns";
 import { ro } from "date-fns/locale";
@@ -55,6 +56,7 @@ import {
   buildWhatsAppUrl,
   openWhatsAppUrl,
   buildGlassesReadyMessage,
+  copyTextToClipboard,
 } from "../utils/whatsappUtils";
 import { SmsSendModal } from "./SmsSendModal";
 import { hasLegacyGlassesOrders } from "../utils/legacyOrdersFlag";
@@ -83,6 +85,7 @@ export interface GlassesOrderModalProps {
   validateOrderAxisHelper: (order: any) => boolean;
   saveAndPrintGlassesOrder: () => void;
   printWorkshopTicket?: () => void;
+  onOpenInvoiceForOrder?: (order: any, patient: any) => void;
   isDistanceFrameConfigOpen: boolean;
   setIsDistanceFrameConfigOpen: (open: boolean) => void;
   isNearFrameConfigOpen: boolean;
@@ -128,6 +131,7 @@ export const GlassesOrderModal: React.FC<GlassesOrderModalProps> = ({
   validateOrderAxisHelper,
   saveAndPrintGlassesOrder,
   printWorkshopTicket,
+  onOpenInvoiceForOrder,
   isDistanceFrameConfigOpen,
   setIsDistanceFrameConfigOpen,
   isNearFrameConfigOpen,
@@ -163,8 +167,12 @@ export const GlassesOrderModal: React.FC<GlassesOrderModalProps> = ({
     const { url } = buildWhatsAppUrl(cleanPhone, message, { removeDiacritics: stripDiacriticsPref });
     const opened = openWhatsAppUrl(url);
     if (!opened) {
-      navigator.clipboard?.writeText(message);
-      alert("Fereastra pop-up WhatsApp a fost blocată de browser. Mesajul a fost copiat în clipboard!");
+      const copied = await copyTextToClipboard(message);
+      alert(
+        copied
+          ? "Fereastra pop-up WhatsApp a fost blocată de browser. Mesajul a fost copiat în clipboard!"
+          : "Fereastra pop-up WhatsApp a fost blocată de browser. Permiteți pop-up-urile pentru acest site."
+      );
     }
 
     const nowIso = new Date().toISOString();
@@ -3385,6 +3393,22 @@ export const GlassesOrderModal: React.FC<GlassesOrderModalProps> = ({
                         Trimite SMS
                       </button>
                     </div>
+                    {onOpenInvoiceForOrder && currentMedicalRecord?.glassesOrder && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenInvoiceForOrder(
+                            currentMedicalRecord.glassesOrder,
+                            currentMedicalRecord,
+                          )
+                        }
+                        className="w-full py-3 rounded-2xl bg-teal-600 hover:bg-teal-700 active:scale-[0.99] text-white font-black uppercase tracking-widest text-xs transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+                        title="Emite factură pentru această comandă de ochelari pe OPTICENTER STYLE S.R.L."
+                      >
+                        <Receipt className="w-4 h-4" />
+                        <span>Emite Factură Ochelari (OPTICENTER STYLE S.R.L.)</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

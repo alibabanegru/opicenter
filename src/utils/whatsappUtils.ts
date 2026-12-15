@@ -181,14 +181,54 @@ export const buildGlassesReadyMessage = (params?: {
 };
 
 /**
+ * Safely copies text to the clipboard without throwing unhandled NotAllowedError
+ * in iframes or restricted permission contexts, falling back to execCommand("copy").
+ */
+export const copyTextToClipboard = async (text: string): Promise<boolean> => {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to legacy textarea copy fallback when Clipboard API permission is denied
+  }
+
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.top = "-9999px";
+    textarea.style.left = "-9999px";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+    const copied = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return Boolean(copied);
+  } catch {
+    return false;
+  }
+};
+
+/**
  * Safely opens a WhatsApp URL in a new tab, handling browser popup blocker detection.
  */
 export const openWhatsAppUrl = (url: string): boolean => {
   try {
-    const newWindow = window.open(url, "_blank", "noopener,noreferrer");
+    const newWindow = window.open(url, "_blank");
     if (!newWindow || newWindow.closed || typeof newWindow.closed === "undefined") {
-      // Popup might have been blocked
+      // Popup was blocked
       return false;
+    }
+    try {
+      newWindow.opener = null;
+    } catch {
+      // Ignore cross-origin opener restriction
     }
     return true;
   } catch (e) {
