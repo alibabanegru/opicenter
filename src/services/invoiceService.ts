@@ -39,7 +39,7 @@ export const INVOICE_SUPPLIERS: Record<InvoiceModuleType, SupplierCompanyInfo> =
     bank: "BRD CEAIR",
     phone: "0723814024",
     email: "negreanuovidiu@gmail.com",
-    defaultSeries: "OCS",
+    defaultSeries: "OPT",
     defaultVatRate: 19,
     isVatPayer: true,
   },
@@ -56,7 +56,7 @@ export const INVOICE_SUPPLIERS: Record<InvoiceModuleType, SupplierCompanyInfo> =
     bank: "BANCA ROMANA PENTRU DEZVOLTARE",
     swift: "BRDEROBU",
     phone: "0722633203",
-    defaultSeries: "OON",
+    defaultSeries: "OFT",
     defaultVatRate: 0,
     isVatPayer: false,
   },
@@ -111,6 +111,33 @@ export interface InvoiceRecord {
   notes: string;
   linkedOrderNumber?: string;
   linkedPatientId?: string;
+  spvStatus?:
+    | "not_sent"
+    | "queued"
+    | "uploaded"
+    | "processing"
+    | "sent"
+    | "accepted"
+    | "ok"
+    | "nok"
+    | "rejected"
+    | "error";
+  anafStatus?:
+    | "not_sent"
+    | "queued"
+    | "uploaded"
+    | "processing"
+    | "sent"
+    | "accepted"
+    | "ok"
+    | "nok"
+    | "rejected"
+    | "error";
+  spvUploadIndex?: string | null;
+  spvDownloadId?: string | null;
+  spvSentAt?: string | null;
+  spvXml?: string | null;
+  spvErrorMessage?: string | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -757,6 +784,28 @@ export const generateInvoicePdf = (
       margin,
       footerY + 3,
     );
+    footerY += 7;
+  }
+
+  const effectiveSpvStatus = invoice.spvStatus || invoice.anafStatus;
+  const isSpvSubmitted =
+    Boolean(invoice.spvUploadIndex) ||
+    effectiveSpvStatus === "sent" ||
+    effectiveSpvStatus === "uploaded" ||
+    effectiveSpvStatus === "accepted" ||
+    effectiveSpvStatus === "ok";
+  if (isSpvSubmitted) {
+    const spvParts = ["e-Factura ANAF SPV: Trimisa"];
+    if (invoice.spvUploadIndex) {
+      spvParts.push(`Index incarcare: ${invoice.spvUploadIndex}`);
+    }
+    if (invoice.spvSentAt) {
+      spvParts.push(`Data: ${invoice.spvSentAt.slice(0, 16).replace("T", " ")}`);
+    }
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.8);
+    doc.setTextColor(5, 122, 85);
+    doc.text(cleanStr(spvParts.join("  |  ")), margin, footerY + 3);
     footerY += 7;
   }
 

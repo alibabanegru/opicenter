@@ -159,6 +159,7 @@ import MyopiaChart from "./components/MyopiaChart";
 const MyopiaTrajectorySimulator = React.lazy(() => import("./components/MyopiaTrajectorySimulator"));
 import { WacomSignaturePad } from "./components/WacomSignaturePad";
 import { PatientPortal } from "./components/PatientPortal";
+import { ContabilPortal } from "./components/ContabilPortal";
 
 // Lazy-loaded heavy modal components (Point 1.A) for optimal bundle splitting and instant initial page load
 const DocumentConfiguratorModal = React.lazy(() => import("./components/DocumentConfiguratorModal"));
@@ -215,6 +216,8 @@ import {
   checkEmailPermissionForAccount,
   AUTHORIZED_CLINIC_STAFF_EMAIL,
   isAuthorizedClinicStaffEmail,
+  AUTHORIZED_ACCOUNTANT_EMAIL,
+  isAuthorizedAccountantEmail,
   matchPatientName,
   Role,
   UserProfile,
@@ -1416,7 +1419,7 @@ export default function App() {
     !!role && (role.startsWith("doctor") || DOCTOR_ROLES.includes(role as Role));
 
   const isPrivilegedSessionOnlyRole = (role?: string | null) =>
-    isDoctorProfileRole(role) || role === "admin";
+    isDoctorProfileRole(role) || role === "admin" || role === "contabil";
 
   const persistProfileToBrowserStorage = (profileObj: UserProfile) => {
     const serialized = JSON.stringify(profileObj);
@@ -2024,7 +2027,11 @@ export default function App() {
           if (
             (initialProfile.role === "patient" &&
               initialProfile.uid !== "patient_" + (user.email || "")) ||
+            (initialProfile.role === "contabil" &&
+              !isAuthorizedAccountantEmail(user.email) &&
+              !isAuthorizedClinicStaffEmail(user.email)) ||
             (initialProfile.role !== "patient" &&
+              initialProfile.role !== "contabil" &&
               !isAuthorizedClinicStaffEmail(user.email))
           ) {
             initialProfile = null;
@@ -8332,6 +8339,7 @@ export default function App() {
     const doctors: typeof availableUsers = [];
     const receptionists: typeof availableUsers = [];
     const tvs: typeof availableUsers = [];
+    const accountants: typeof availableUsers = [];
     const others: typeof availableUsers = [];
 
     availableUsers.forEach((u) => {
@@ -8357,6 +8365,8 @@ export default function App() {
         receptionists.push(u);
       } else if (r === "tv") {
         tvs.push(u);
+      } else if (r === "contabil" || uid === "contabil") {
+        accountants.push(u);
       } else {
         others.push(u);
       }
@@ -8370,6 +8380,15 @@ export default function App() {
       } as any);
     }
 
+    if (accountants.length === 0) {
+      accountants.push({
+        id: "contabil",
+        name: "contabil",
+        role: "contabil" as Role,
+        hasPassword: true,
+      } as any);
+    }
+
     const finalReception = [...receptionists, ...others];
 
     return {
@@ -8377,6 +8396,7 @@ export default function App() {
       doctors,
       reception: finalReception,
       tvs,
+      accountants,
     };
   }, [availableUsers]);
 
@@ -11670,6 +11690,13 @@ export default function App() {
             name: USERS_DATA.admin?.name || "Administrator",
             role: "admin" as Role,
           };
+        } else if (selectedLoginUser === "contabil") {
+          user =
+            loginUserCategorized.accountants.find((a) => a.id === "contabil") || {
+              id: "contabil",
+              name: "contabil",
+              role: "contabil" as Role,
+            };
         }
       }
       if (!user) {
@@ -11690,6 +11717,122 @@ export default function App() {
         return;
       }
       setLoginPermissionError(null);
+
+      // Flux dedicat și izolat pentru utilizatorul contabil (acces exclusiv Portal Facturare)
+      if (user.role === "contabil" || user.id === "contabil") {
+        const contabilToken = await auth.currentUser?.getIdToken(true).catch(() => "");
+        if (!contabilToken) {
+          setLoginPermissionError(
+            "Sesiunea Google a expirat. Reconectați-vă cu adresa autorizată.",
+          );
+          return;
+        }
+
+        try {
+          const authRes = await fetch("/api/contabil/login", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Clinic-App": "1",
+              Authorization: `Bearer ${contabilToken}`,
+            },
+            body: JSON.stringify({ password: (password || "").trim() }),
+          });
+          const authData = await authRes.json().catch(() => null);
+
+          if (authRes.status === 429) {
+            const retrySec =
+              typeof authData?.retryAfterSeconds === "number" && authData.retryAfterSeconds > 0
+                ? authData.retryAfterSeconds
+                : 120;
+            setLoginLockData({
+              failedAttempts: 5,
+              blockedUntil: Date.now() + retrySec * 1000,
+            });
+            setLoginPermissionError(
+              authData?.error ||
+                "Prea multe încercări eșuate. Acces blocat temporar.",
+            );
+            setLoginError(false);
+            return;
+          }
+
+          if (authRes.status === 403) {
+            setLoginPermissionError(
+              authData?.error ||
+                `Acces refuzat: utilizatorul contabil necesită adresa ${AUTHORIZED_ACCOUNTANT_EMAIL}.`,
+            );
+            setLoginError(false);
+            return;
+          }
+
+          if (!authRes.ok || !authData?.authorized) {
+            setLoginError(true);
+            if (authData?.error) {
+              setLoginPermissionError(authData.error);
+            }
+            return;
+          }
+        } catch {
+          setLoginPermissionError(
+            "Serviciul de verificare contabil nu a putut fi contactat. Reîncercați.",
+          );
+          return;
+        }
+
+        const contabilEmail =
+          googleUser?.email || auth.currentUser?.email || AUTHORIZED_ACCOUNTANT_EMAIL;
+        const contabilProfile: UserProfile = {
+          uid: "contabil",
+          displayName: "contabil",
+          role: "contabil",
+          color: ROLE_COLORS.contabil,
+          email: contabilEmail,
+        };
+
+        try {
+          const loginTimestamp = new Date().toISOString();
+          addDoc(collection(db, "connection_logs"), {
+            userId: "contabil",
+            userName: "contabil",
+            userRole: "contabil",
+            googleEmail: contabilEmail,
+            timestamp: loginTimestamp,
+          }).catch(() => {});
+
+          fetch("/api/notify-login", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Clinic-App": "1",
+              Authorization: `Bearer ${contabilToken}`,
+            },
+            body: JSON.stringify({
+              googleEmail: contabilEmail,
+              timestamp: loginTimestamp,
+              userName: "contabil",
+              userRole: "contabil",
+            }),
+          }).catch(() => {});
+        } catch {}
+
+        setShowScreenSaver(false);
+        setIsAutoClosedForInactivity(false);
+        try {
+          localStorage.setItem("clinic_last_interaction_ts", Date.now().toString());
+        } catch {}
+        setDarkMode(false);
+        localStorage.setItem("clinic_dark_mode_preference", "false");
+        document.documentElement.classList.remove("dark");
+        setLoading(false);
+        setProfile(contabilProfile);
+        persistProfileToBrowserStorage(contabilProfile);
+        setPassword("");
+        setSelectedLoginUser(null);
+        setLoginError(false);
+        setLoginPermissionError(null);
+        return;
+      }
 
       // Verificare server-side a stării de blocare brute-force (rate limit / lockout pe server)
       const staffIdToken = await auth.currentUser?.getIdToken().catch(() => "");
@@ -26185,7 +26328,10 @@ export default function App() {
   }
 
   if (!profile) {
-    if (!isAuthorizedClinicStaffEmail(googleUser?.email)) {
+    if (
+      !isAuthorizedClinicStaffEmail(googleUser?.email) &&
+      !isAuthorizedAccountantEmail(googleUser?.email)
+    ) {
       return (
         <div
           className={cn(
@@ -26279,7 +26425,7 @@ export default function App() {
       );
     }
 
-    const { admins, doctors, reception, tvs } = loginUserCategorized;
+    const { admins, doctors, reception, tvs, accountants } = loginUserCategorized;
 
     const renderCompactUserItem = (userData: typeof availableUsers[0]) => {
       const isSelected = selectedLoginUser === userData.id;
@@ -26689,7 +26835,7 @@ export default function App() {
                   Reîncearcă încărcarea
                 </button>
               </div>
-            ) : !usersLoadedFromDb ? (
+            ) : !usersLoadedFromDb && !isAuthorizedAccountantEmail(googleUser?.email) ? (
               <div className="py-2 text-center text-[11px] font-semibold text-slate-400">
                 Se încarcă utilizatorii de recepție...
               </div>
@@ -26706,6 +26852,21 @@ export default function App() {
                 </div>
                 <div className="space-y-1.5">
                   {tvs.map(renderCompactUserItem)}
+                </div>
+              </div>
+            )}
+
+            {/* Contabilitate / Portal Facturare (sub utilizatorul TV) */}
+            {accountants.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center gap-1.5 px-1 pb-1">
+                  <Receipt className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                    Contabilitate — Portal Facturare
+                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  {accountants.map(renderCompactUserItem)}
                 </div>
               </div>
             )}
@@ -26768,6 +26929,20 @@ export default function App() {
         setDarkMode={setDarkMode}
         clinicConfig={clinicConfig}
         symptomOptions={symptomOptionsState}
+      />
+    );
+  }
+
+  if (profile?.role === "contabil") {
+    return (
+      <ContabilPortal
+        db={db}
+        profile={profile}
+        darkMode={darkMode}
+        setDarkMode={setDarkMode}
+        clinicConfig={clinicConfig}
+        triggerPdfPrint={triggerPdfPrint}
+        onSignOut={fullLogout}
       />
     );
   }

@@ -160,6 +160,7 @@ export const capitalizeWords = (str: string) => {
 
 
 export const AUTHORIZED_CLINIC_STAFF_EMAIL = "alibabamosu@gmail.com";
+export const AUTHORIZED_ACCOUNTANT_EMAIL = "p.mary57@yahoo.com";
 
 export const isAuthorizedClinicStaffEmail = (
   googleEmail: string | null | undefined,
@@ -168,8 +169,15 @@ export const isAuthorizedClinicStaffEmail = (
   return googleEmail.toLowerCase().trim() === AUTHORIZED_CLINIC_STAFF_EMAIL;
 };
 
+export const isAuthorizedAccountantEmail = (
+  googleEmail: string | null | undefined,
+): boolean => {
+  if (!googleEmail) return false;
+  return googleEmail.toLowerCase().trim() === AUTHORIZED_ACCOUNTANT_EMAIL;
+};
+
 export const checkEmailPermissionForAccount = (
-  _user: any,
+  user: any,
   googleEmail: string | null | undefined,
 ): { allowed: boolean; message?: string } => {
   if (!googleEmail) {
@@ -179,7 +187,31 @@ export const checkEmailPermissionForAccount = (
     };
   }
 
+  const isContabilAccount =
+    user?.role === "contabil" ||
+    user?.id === "contabil" ||
+    (typeof user?.name === "string" && user.name.trim().toLowerCase() === "contabil");
+
+  if (isContabilAccount) {
+    if (
+      !isAuthorizedAccountantEmail(googleEmail) &&
+      !isAuthorizedClinicStaffEmail(googleEmail)
+    ) {
+      return {
+        allowed: false,
+        message: `Acces refuzat: utilizatorul contabil se poate conecta exclusiv cu adresele ${AUTHORIZED_ACCOUNTANT_EMAIL} sau ${AUTHORIZED_CLINIC_STAFF_EMAIL}.`,
+      };
+    }
+    return { allowed: true };
+  }
+
   if (!isAuthorizedClinicStaffEmail(googleEmail)) {
+    if (isAuthorizedAccountantEmail(googleEmail)) {
+      return {
+        allowed: false,
+        message: `Acces refuzat: adresa ${AUTHORIZED_ACCOUNTANT_EMAIL} are acces exclusiv la utilizatorul contabil (Portal Facturare).`,
+      };
+    }
     return {
       allowed: false,
       message: `Acces refuzat: doar contul ${AUTHORIZED_CLINIC_STAFF_EMAIL} are acces la secțiunea Personal Clinic (adresa ${googleEmail} are acces doar în Portalul Pacienți).`,
@@ -266,7 +298,8 @@ export type Role =
   | "frontdesk"
   | "seller"
   | "patient"
-  | "tv";
+  | "tv"
+  | "contabil";
 
 export interface UserProfile {
   uid: string;
@@ -789,6 +822,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   seller: "Vânzător",
   patient: "Pacient",
   tv: "TV",
+  contabil: "Contabil",
 };
 
 export const SYMPTOM_OPTIONS = [
@@ -883,6 +917,7 @@ export const ROLE_COLORS: Record<Role, string> = {
   seller: "bg-cyan-500",
   patient: "bg-blue-600",
   tv: "bg-indigo-500",
+  contabil: "bg-teal-600",
 };
 
 export const capitalizeFirstLetter = (text: string): string => {
@@ -1767,6 +1802,7 @@ export const USERS_DATA: Record<string, { name: string; role: Role; pass?: strin
   ilie: { name: "Dr. Ilie Larisa", role: "doctor3" },
   receptie: { name: "Personal Recepție", role: "frontdesk" },
   tv: { name: "TV", role: "tv" },
+  contabil: { name: "contabil", role: "contabil" },
 };
 
 export const getDoctorDisplayName = (docRole: string) => {
@@ -1848,6 +1884,7 @@ export const ROLE_TEXT_COLORS: Record<Role, string> = {
   seller: "text-cyan-500",
   patient: "text-blue-600",
   tv: "text-indigo-500",
+  contabil: "text-teal-600",
 };
 
 export const ROLE_PULSE_CLASSES: Record<
@@ -1903,6 +1940,11 @@ export const ROLE_PULSE_CLASSES: Record<
     ring: "ring-indigo-500",
     bg: "bg-indigo-500/5 dark:bg-indigo-500/10",
     text: "text-indigo-600 dark:text-indigo-400",
+  },
+  contabil: {
+    ring: "ring-teal-600",
+    bg: "bg-teal-600/5 dark:bg-teal-600/10",
+    text: "text-teal-600 dark:text-teal-400",
   },
 };
 

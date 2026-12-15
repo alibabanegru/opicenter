@@ -290,6 +290,13 @@ const KNOWN_API_ENDPOINTS = [
   "/sms-status",
   "/staff-login-guard",
   "/invoice/health",
+  "/invoice/write-test",
+  "/invoice/companies-config",
+  "/anaf/auth",
+  "/anaf/callback",
+  "/anaf/status",
+  "/contabil/login",
+  "/contabil/spv-data",
 ];
 
 app.use((req, _res, next) => {
@@ -364,6 +371,8 @@ async function sendLoginEmail(details: {
     displayedRole = "Recepționist / Vanzator";
   } else if (userRole === "patient") {
     displayedRole = "Portal Pacienți";
+  } else if (userRole === "contabil") {
+    displayedRole = "Contabil (Portal Facturare)";
   }
 
   const parsedTs = new Date(timestamp);
@@ -704,12 +713,16 @@ app.post(
       const { timestamp, userName, userRole } = req.body || {};
       const isClinicStaff =
         verifiedEmail.toLowerCase() === "alibabamosu@gmail.com";
+      const isAccountant =
+        verifiedEmail.toLowerCase() === "p.mary57@yahoo.com";
 
       const effectiveRole = isClinicStaff
         ? typeof userRole === "string" && userRole.trim()
           ? userRole.trim().slice(0, 60)
           : "unknown"
-        : "patient";
+        : isAccountant && userRole === "contabil"
+          ? "contabil"
+          : "patient";
 
       if (effectiveRole === "patient") {
         const now = Date.now();
@@ -1687,6 +1700,2860 @@ app.get(
       ...health,
       timestamp: new Date().toISOString(),
     });
+  },
+);
+
+// ==========================================
+// Secondary Firebase (optical-facturare) Invoicing Infrastructure
+// Exclusively bound to invoiceDb (zero impact on existing Firebase app).
+// Note: No automatic seeding, no auto-assignment of number 1, and no invoice
+// issuance allowed before explicit administrator numbering configuration.
+// ==========================================
+
+export const INVOICE_COLLECTIONS = {
+  invoices: "invoices",
+  invoiceCounters: "invoice_counters",
+  invoiceProducts: "invoice_products",
+  clinicConfig: "clinic_config",
+  anafSubmissions: "anaf_submissions",
+  invoiceAuditLogs: "invoice_audit_logs",
+  systemHealthChecks: "system_health_checks",
+  anafOAuthStates: "anaf_oauth_states",
+  anafOAuthTokens: "anaf_oauth_tokens",
+} as const;
+
+export type InvoiceCollectionName =
+  (typeof INVOICE_COLLECTIONS)[keyof typeof INVOICE_COLLECTIONS];
+
+export type InvoiceCompanyKey = "optinoe" | "opticenter";
+export type DefaultInvoiceSeriesCode = "OFT" | "OPT";
+export type InvoiceSeriesCode = string;
+export type InvoiceSourceModule = "medical" | "optical" | "manual";
+
+export interface InvoiceCompanyDefaults {
+  companyKey: InvoiceCompanyKey;
+  companyName: string;
+  shortName: string;
+  cui: string;
+  cuiNormalized: string;
+  regCom: string;
+  defaultSeries: DefaultInvoiceSeriesCode;
+  defaultPaddingLength: number;
+  vatPayer: boolean;
+  defaultVatRate: number;
+  vatExemptionNote: string;
+  address: string;
+  city: string;
+  county: string;
+  iban: string;
+  bank: string;
+  swift: string;
+  email: string;
+  phone: string;
+  description: string;
+}
+
+export const INVOICE_COMPANIES_DEFAULTS: Record<InvoiceCompanyKey, InvoiceCompanyDefaults> = {
+  optinoe: {
+    companyKey: "optinoe",
+    companyName: "OPTINOE OFTALMO NEGREANU S.R.L.",
+    shortName: "Optinoe Oftalmo Negreanu",
+    cui: "39902033",
+    cuiNormalized: "39902033",
+    regCom: "J03/1880/2018",
+    defaultSeries: "OFT",
+    defaultPaddingLength: 4,
+    vatPayer: false,
+    defaultVatRate: 0,
+    vatExemptionNote:
+      "Societate neplătitoare de TVA / Operațiuni scutite de TVA conform Codului Fiscal.",
+    address:
+      "CAL. BUCUREŞTI, CARTIER CALEA BUCUREŞTI, CABINET 1, BL.30, SC.A, ET.1, AP.5",
+    city: "Pitești",
+    county: "Argeș",
+    iban: "RO69BRDE030SV93658770300",
+    bank: "BANCA ROMANA PENTRU DEZVOLTARE",
+    swift: "BRDEROBU",
+    email: "",
+    phone: "0722633203",
+    description:
+      "Serie dedicată noului sistem de facturare (OFT) pentru funcționare în paralel cu Oblio, separată pe CUI 39902033.",
+  },
+  opticenter: {
+    companyKey: "opticenter",
+    companyName: "OPTICENTER STYLE S.R.L.",
+    shortName: "Opticenter Style",
+    cui: "RO47605610",
+    cuiNormalized: "47605610",
+    regCom: "J03/354/2023",
+    defaultSeries: "OPT",
+    defaultPaddingLength: 4,
+    vatPayer: true,
+    defaultVatRate: 19,
+    vatExemptionNote: "",
+    address: "BLD. ION C. BRĂTIANU, NR.54, CARTIER CENTRAL, BL.PR, SC.A, ET.4, AP.22",
+    city: "Pitești",
+    county: "Argeș",
+    iban: "RO95BRDE030SV36635830300",
+    bank: "BRD CEAIR",
+    swift: "",
+    email: "negreanuovidiu@gmail.com",
+    phone: "0723814024",
+    description:
+      "Serie dedicată noului sistem de facturare (OPT) pentru funcționare în paralel cu Oblio, separată pe CUI RO47605610.",
+  },
+};
+
+export interface InvoiceLineItemRecord {
+  productId?: string | null;
+  code?: string | null;
+  name: string;
+  unit: string;
+  quantity: number;
+  unitPriceWithoutVat: number;
+  vatRate: number;
+  vatAmount: number;
+  totalWithoutVat: number;
+  totalWithVat: number;
+}
+
+export interface InvoiceDocument {
+  id: string;
+  companyKey: InvoiceCompanyKey;
+  companyCui: string;
+  companyCuiNormalized: string;
+  series: InvoiceSeriesCode;
+  sourceModule?: InvoiceSourceModule;
+  number: number;
+  formattedNumber: string;
+  idempotencyKeyHash: string;
+  status: "draft" | "issued" | "storno" | "cancelled";
+  issueDate: string;
+  dueDate?: string | null;
+  currency: "RON" | "EUR";
+  supplier: {
+    name: string;
+    cui: string;
+    cuiNormalized: string;
+    regCom?: string;
+    address: string;
+    city?: string;
+    county?: string;
+    iban?: string;
+    bank?: string;
+    swift?: string;
+    vatPayer?: boolean;
+  };
+  customer: {
+    name: string;
+    type: "PF" | "PJ";
+    cuiOrCnp?: string;
+    regCom?: string;
+    address?: string;
+    email?: string;
+    phone?: string;
+  };
+  items: InvoiceLineItemRecord[];
+  subtotalWithoutVat: number;
+  totalVat: number;
+  totalWithVat: number;
+  sourceRecordId?: string | null;
+  sourceRecordType?: "medical_record" | "glasses_order" | "manual" | null;
+  anafStatus: "not_sent" | "queued" | "sent" | "accepted" | "rejected" | "error";
+  createdAt: string;
+  createdBy: string;
+  updatedAt: string;
+}
+
+export interface InvoiceCounterDocument {
+  counterKey: string; // `${companyCuiNormalized}_${series}`
+  companyKey: InvoiceCompanyKey;
+  companyCui: string;
+  companyCuiNormalized: string;
+  supplierName: string;
+  series: InvoiceSeriesCode;
+  isConfigured: boolean;
+  initialNumber: number | null;
+  lastIssuedNumber: number | null;
+  nextNumber: number | null;
+  activationDate: string | null; // YYYY-MM-DD
+  paddingLength: number;
+  configuredAt: string | null;
+  configuredBy: string | null;
+  updatedAt: string;
+}
+
+export interface InvoiceIdempotencyRecord {
+  idempotencyKeyHash: string;
+  counterKey: string;
+  companyCuiNormalized: string;
+  series: InvoiceSeriesCode;
+  allocatedNumber: number;
+  formattedNumber: string;
+  invoiceId: string | null;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface InvoiceProductDocument {
+  id: string;
+  companyCuiNormalized?: string | null;
+  seriesScope: InvoiceSeriesCode | "ALL";
+  code: string;
+  name: string;
+  category: string;
+  unit: string;
+  defaultUnitPrice: number;
+  vatRate: number;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface InvoiceClinicFiscalConfigDocument {
+  id: string; // `company_${companyCuiNormalized}`
+  companyKey: InvoiceCompanyKey;
+  companyName: string;
+  cui: string;
+  cuiNormalized: string;
+  regCom: string;
+  series: InvoiceSeriesCode;
+  initialNumber: number | null;
+  seriesActivationDate: string | null; // YYYY-MM-DD
+  paddingLength: number;
+  vatPayer: boolean;
+  defaultVatRate: number;
+  vatExemptionNote?: string;
+  address: string;
+  county: string;
+  city: string;
+  iban: string;
+  bank: string;
+  swift?: string;
+  email?: string;
+  phone?: string;
+  anafConfig: {
+    enabled: boolean;
+    environment: "test" | "production";
+    submissionMode: "manual" | "auto_after_issue";
+    cuiForAnaf: string;
+    realTransmissionEnabled: boolean; // Kept false until ANAF OAuth credentials are active
+  };
+  realIssuingEnabled: boolean; // Kept false until admin explicitly activates live invoicing
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface AnafSubmissionDocument {
+  id: string;
+  invoiceId: string;
+  companyCuiNormalized: string;
+  series: InvoiceSeriesCode;
+  formattedNumber: string;
+  environment: "test" | "production";
+  status: "queued" | "uploaded" | "processing" | "ok" | "nok" | "error";
+  uploadIndex?: string | null;
+  downloadId?: string | null;
+  xmlSha256?: string | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  submittedAt: string;
+  submittedBy: string;
+  updatedAt: string;
+}
+
+export interface InvoiceAuditLogDocument {
+  id: string;
+  action:
+    | "SERIES_CONFIGURED"
+    | "NUMBER_ALLOCATED"
+    | "NUMBER_ALLOCATION_BLOCKED"
+    | "DUPLICATE_REQUEST_PREVENTED"
+    | "INVOICE_CREATED"
+    | "PRODUCT_UPDATED"
+    | "FISCAL_CONFIG_UPDATED"
+    | "ANAF_SUBMISSION_ATTEMPTED"
+    | "HEALTH_WRITE_TEST"
+    | "ANAF_OAUTH_INITIATED"
+    | "ANAF_OAUTH_CONNECTED"
+    | "ANAF_OAUTH_CALLBACK_FAILED";
+  companyCuiNormalized?: string | null;
+  series?: InvoiceSeriesCode | null;
+  entityCollection: InvoiceCollectionName;
+  entityId?: string | null;
+  actorEmail: string;
+  outcome: "success" | "blocked" | "error";
+  details?: Record<string, string | number | boolean | null>;
+  createdAt: string;
+}
+
+export function normalizeCompanyCui(rawCui: unknown): string {
+  if (typeof rawCui !== "string") return "";
+  return rawCui.trim().replace(/^RO/i, "").replace(/\D/g, "");
+}
+
+export function isValidNormalizedCui(cuiNormalized: string): boolean {
+  return /^\d{2,15}$/.test(cuiNormalized);
+}
+
+export function normalizeInvoiceSeries(rawSeries: unknown): string {
+  if (typeof rawSeries !== "string") return "";
+  return rawSeries.trim().toUpperCase();
+}
+
+export function isValidInvoiceSeries(value: unknown): value is InvoiceSeriesCode {
+  if (typeof value !== "string") return false;
+  const cleaned = value.trim().toUpperCase();
+  return /^[A-Z0-9]{2,12}$/.test(cleaned);
+}
+
+export function isValidIsoDateOnly(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false;
+  const parsed = Date.parse(`${trimmed}T00:00:00Z`);
+  return Number.isFinite(parsed);
+}
+
+export function buildCompanyConfigDocId(cuiNormalized: string): string {
+  return `company_${cuiNormalized}`;
+}
+
+export function buildInvoiceCounterDocId(cuiNormalized: string, series: string): string {
+  return `${cuiNormalized}_${normalizeInvoiceSeries(series)}`;
+}
+
+export function resolveCompanyDefaultsByCui(cui: string): InvoiceCompanyDefaults | null {
+  const norm = normalizeCompanyCui(cui);
+  if (!norm) return null;
+  const entries = Object.values(INVOICE_COMPANIES_DEFAULTS);
+  return entries.find((c) => c.cuiNormalized === norm) || null;
+}
+
+export function formatSeriesInvoiceNumber(
+  series: InvoiceSeriesCode,
+  sequenceNumber: number,
+  paddingLength = 4,
+): string {
+  const safeSeries = normalizeInvoiceSeries(series);
+  const safePadding =
+    Number.isInteger(paddingLength) && paddingLength >= 1 && paddingLength <= 10
+      ? paddingLength
+      : 4;
+  return `${safeSeries}${String(sequenceNumber).padStart(safePadding, "0")}`;
+}
+
+export function hashInvoiceIdempotencyKey(rawKey: string): string {
+  return crypto.createHash("sha256").update(rawKey.trim(), "utf8").digest("hex");
+}
+
+export function getInvoiceCollectionRefs(dbInstance: any) {
+  return {
+    invoices: dbInstance.collection(INVOICE_COLLECTIONS.invoices),
+    invoiceCounters: dbInstance.collection(INVOICE_COLLECTIONS.invoiceCounters),
+    invoiceProducts: dbInstance.collection(INVOICE_COLLECTIONS.invoiceProducts),
+    clinicConfig: dbInstance.collection(INVOICE_COLLECTIONS.clinicConfig),
+    anafSubmissions: dbInstance.collection(INVOICE_COLLECTIONS.anafSubmissions),
+    invoiceAuditLogs: dbInstance.collection(INVOICE_COLLECTIONS.invoiceAuditLogs),
+    systemHealthChecks: dbInstance.collection(INVOICE_COLLECTIONS.systemHealthChecks),
+    anafOAuthStates: dbInstance.collection(INVOICE_COLLECTIONS.anafOAuthStates),
+    anafOAuthTokens: dbInstance.collection(INVOICE_COLLECTIONS.anafOAuthTokens),
+  };
+}
+
+export async function writeInvoiceAuditLog(
+  dbInstance: any,
+  entry: Omit<InvoiceAuditLogDocument, "id" | "createdAt">,
+): Promise<void> {
+  const refs = getInvoiceCollectionRefs(dbInstance);
+  const docRef = refs.invoiceAuditLogs.doc();
+  const payload: InvoiceAuditLogDocument = {
+    id: docRef.id,
+    ...entry,
+    createdAt: new Date().toISOString(),
+  };
+  await docRef.set(payload);
+}
+
+export interface ConfigureSeriesStartResult {
+  ok: boolean;
+  companyCuiNormalized?: string;
+  series?: InvoiceSeriesCode;
+  counter?: InvoiceCounterDocument;
+  code?:
+    | InvoiceFirebaseErrorCode
+    | "INVALID_CUI"
+    | "INVALID_SERIES"
+    | "INVALID_INITIAL_NUMBER"
+    | "INVALID_ACTIVATION_DATE"
+    | "SERIES_ALREADY_USED"
+    | "TRANSACTION_FAILED";
+  message?: string;
+}
+
+/**
+ * Configures the initial starting number and activation date for a company's
+ * invoice series, keyed strictly by (companyCuiNormalized + series) — never by
+ * UI module. Never auto-assigns 1 and blocks reconfiguration once any invoice
+ * has already been issued on that (CUI, series) counter.
+ */
+export async function configureInvoiceSeriesStartNumber(params: {
+  companyKey: InvoiceCompanyKey;
+  companyCui: string;
+  supplierName: string;
+  series: InvoiceSeriesCode;
+  initialNumber: number;
+  activationDate?: string | null;
+  configuredBy: string;
+  paddingLength?: number;
+}): Promise<ConfigureSeriesStartResult> {
+  const cuiNormalized = normalizeCompanyCui(params.companyCui);
+  if (!isValidNormalizedCui(cuiNormalized)) {
+    return {
+      ok: false,
+      code: "INVALID_CUI",
+      message: "CUI-ul societății emitente nu este valid.",
+    };
+  }
+
+  const normalizedSeries = normalizeInvoiceSeries(params.series);
+  if (!isValidInvoiceSeries(normalizedSeries)) {
+    return {
+      ok: false,
+      code: "INVALID_SERIES",
+      message:
+        "Seria de facturare trebuie să conțină între 2 și 12 caractere alfanumerice (ex: OFT, OPT).",
+    };
+  }
+
+  if (
+    typeof params.initialNumber !== "number" ||
+    !Number.isInteger(params.initialNumber) ||
+    params.initialNumber < 1 ||
+    params.initialNumber > 999_999_999
+  ) {
+    return {
+      ok: false,
+      code: "INVALID_INITIAL_NUMBER",
+      message: "Numărul inițial trebuie să fie un număr întreg pozitiv (>= 1).",
+    };
+  }
+
+  const cleanActivationDate =
+    typeof params.activationDate === "string" && params.activationDate.trim()
+      ? params.activationDate.trim()
+      : null;
+  if (cleanActivationDate && !isValidIsoDateOnly(cleanActivationDate)) {
+    return {
+      ok: false,
+      code: "INVALID_ACTIVATION_DATE",
+      message: "Data activării seriei trebuie să fie în formatul AAAA-LL-ZZ.",
+    };
+  }
+
+  const initResult = await getInvoiceFirebase();
+  if (!initResult.ok || !initResult.invoiceDb || initResult.projectId !== EXPECTED_INVOICE_PROJECT_ID) {
+    return {
+      ok: false,
+      code: initResult.code || "INIT_FAILED",
+      message:
+        initResult.message ||
+        "Conexiunea la baza de date optical-facturare nu este disponibilă.",
+    };
+  }
+
+  const dbInstance = initResult.invoiceDb;
+  const refs = getInvoiceCollectionRefs(dbInstance);
+  const counterKey = buildInvoiceCounterDocId(cuiNormalized, normalizedSeries);
+  const counterRef = refs.invoiceCounters.doc(counterKey);
+  const auditRef = refs.invoiceAuditLogs.doc();
+  const paddingLength =
+    typeof params.paddingLength === "number" &&
+    Number.isInteger(params.paddingLength) &&
+    params.paddingLength >= 1 &&
+    params.paddingLength <= 10
+      ? params.paddingLength
+      : 4;
+
+  try {
+    const txResult = await dbInstance.runTransaction(async (tx: any) => {
+      const counterSnap = await tx.get(counterRef);
+      if (counterSnap.exists) {
+        const existing = counterSnap.data() as Partial<InvoiceCounterDocument>;
+        if (typeof existing.lastIssuedNumber === "number") {
+          return {
+            ok: false,
+            code: "SERIES_ALREADY_USED" as const,
+            message: `Seria ${normalizedSeries} (CUI ${cuiNormalized}) are deja facturi emise și nu mai poate fi reinițializată.`,
+          };
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedCounter: InvoiceCounterDocument = {
+        counterKey,
+        companyKey: params.companyKey,
+        companyCui: params.companyCui.trim().toUpperCase(),
+        companyCuiNormalized: cuiNormalized,
+        supplierName: params.supplierName.trim(),
+        series: normalizedSeries,
+        isConfigured: true,
+        initialNumber: params.initialNumber,
+        lastIssuedNumber: null,
+        nextNumber: params.initialNumber,
+        activationDate: cleanActivationDate,
+        paddingLength,
+        configuredAt: nowIso,
+        configuredBy: params.configuredBy,
+        updatedAt: nowIso,
+      };
+
+      tx.set(counterRef, updatedCounter, { merge: false });
+      tx.set(auditRef, {
+        id: auditRef.id,
+        action: "SERIES_CONFIGURED",
+        companyCuiNormalized: cuiNormalized,
+        series: normalizedSeries,
+        entityCollection: INVOICE_COLLECTIONS.invoiceCounters,
+        entityId: counterKey,
+        actorEmail: params.configuredBy,
+        outcome: "success",
+        details: {
+          companyCuiNormalized: cuiNormalized,
+          series: normalizedSeries,
+          initialNumber: params.initialNumber,
+          activationDate: cleanActivationDate,
+          paddingLength,
+        },
+        createdAt: nowIso,
+      } satisfies InvoiceAuditLogDocument);
+
+      return {
+        ok: true,
+        companyCuiNormalized: cuiNormalized,
+        series: normalizedSeries,
+        counter: updatedCounter,
+      };
+    });
+
+    return txResult;
+  } catch {
+    console.error("[InvoiceFirebase] Tranzacția de configurare a seriei a eșuat.");
+    return {
+      ok: false,
+      code: "TRANSACTION_FAILED",
+      message: "Configurarea numărului inițial a eșuat din cauza unei erori Firestore.",
+    };
+  }
+}
+
+export interface AtomicNumberAllocationResult {
+  ok: boolean;
+  duplicate?: boolean;
+  companyCuiNormalized?: string;
+  series?: InvoiceSeriesCode;
+  number?: number;
+  formattedNumber?: string;
+  invoiceId?: string | null;
+  idempotencyKeyHash?: string;
+  code?:
+    | InvoiceFirebaseErrorCode
+    | "INVALID_CUI"
+    | "INVALID_SERIES"
+    | "COMPANY_NOT_CONFIGURED"
+    | "MISSING_IDEMPOTENCY_KEY"
+    | "NUMBERING_NOT_CONFIGURED"
+    | "SERIES_NOT_YET_ACTIVE"
+    | "REAL_ISSUING_DISABLED"
+    | "TRANSACTION_FAILED";
+  message?: string;
+}
+
+/**
+ * Atomic invoice number allocator backed by a Firestore transaction on invoiceDb.
+ * Keyed strictly by issuer CUI (`companyCuiNormalized`) + company series (`OFT` / `OPT`),
+ * independent of whether the invoice originates from Consultații or Comenzi Ochelari.
+ * Guarantees:
+ *  1) Concurrent requests for the same (CUI, series) can never receive the same number.
+ *  2) Duplicate API calls sharing the same idempotencyKey return the original number.
+ *  3) Never auto-assigns number 1 — blocks until admin configures starting number.
+ *  4) Respects `seriesActivationDate` and `realIssuingEnabled` gate.
+ */
+export async function allocateNextInvoiceNumberAtomic(params: {
+  companyCui: string;
+  series?: InvoiceSeriesCode;
+  idempotencyKey: string;
+  actorEmail: string;
+  sourceModule?: InvoiceSourceModule;
+  issueDate?: string;
+  invoiceId?: string;
+}): Promise<AtomicNumberAllocationResult> {
+  const cuiNormalized = normalizeCompanyCui(params.companyCui);
+  if (!isValidNormalizedCui(cuiNormalized)) {
+    return {
+      ok: false,
+      code: "INVALID_CUI",
+      message: "CUI-ul societății emitente nu este valid.",
+    };
+  }
+
+  const trimmedKey =
+    typeof params.idempotencyKey === "string" ? params.idempotencyKey.trim() : "";
+  if (trimmedKey.length < 8 || trimmedKey.length > 256) {
+    return {
+      ok: false,
+      code: "MISSING_IDEMPOTENCY_KEY",
+      message:
+        "Cheia de idempotență este obligatorie (între 8 și 256 caractere) pentru prevenirea emiterii duplicate.",
+    };
+  }
+
+  const initResult = await getInvoiceFirebase();
+  if (!initResult.ok || !initResult.invoiceDb || initResult.projectId !== EXPECTED_INVOICE_PROJECT_ID) {
+    return {
+      ok: false,
+      code: initResult.code || "INIT_FAILED",
+      message:
+        initResult.message ||
+        "Conexiunea la baza de date optical-facturare nu este disponibilă.",
+    };
+  }
+
+  const dbInstance = initResult.invoiceDb;
+  const refs = getInvoiceCollectionRefs(dbInstance);
+  const companyDocRef = refs.clinicConfig.doc(buildCompanyConfigDocId(cuiNormalized));
+
+  // Determine the authoritative series from the issuing company's configuration (never by module)
+  let resolvedSeries = params.series ? normalizeInvoiceSeries(params.series) : "";
+  try {
+    const companySnap = await withFirestoreTimeout<any>(companyDocRef.get());
+    const companyCfg = companySnap?.exists
+      ? (companySnap.data() as Partial<InvoiceClinicFiscalConfigDocument>)
+      : null;
+
+    if (!companyCfg) {
+      return {
+        ok: false,
+        code: "COMPANY_NOT_CONFIGURED",
+        message: `Societatea cu CUI ${cuiNormalized} nu este configurată în noul sistem de facturare.`,
+      };
+    }
+
+    if (companyCfg.realIssuingEnabled !== true) {
+      return {
+        ok: false,
+        code: "REAL_ISSUING_DISABLED",
+        message:
+          "Emiterea facturilor reale în noul sistem este dezactivată până la activarea integrării ANAF OAuth.",
+      };
+    }
+
+    const configuredSeries = normalizeInvoiceSeries(companyCfg.series || "");
+    if (!isValidInvoiceSeries(configuredSeries)) {
+      return {
+        ok: false,
+        code: "INVALID_SERIES",
+        message: `Seria de facturare nu este configurată valid pentru CUI ${cuiNormalized}.`,
+      };
+    }
+
+    if (resolvedSeries && resolvedSeries !== configuredSeries) {
+      return {
+        ok: false,
+        code: "INVALID_SERIES",
+        message: `Seria ${resolvedSeries} nu corespunde seriei configurate (${configuredSeries}) pentru societatea cu CUI ${cuiNormalized}.`,
+      };
+    }
+
+    resolvedSeries = configuredSeries;
+  } catch {
+    return {
+      ok: false,
+      code: "TRANSACTION_FAILED",
+      message: "Nu s-a putut citi configurația fiscală a societății emitente.",
+    };
+  }
+
+  const counterKey = buildInvoiceCounterDocId(cuiNormalized, resolvedSeries);
+  const idempotencyKeyHash = hashInvoiceIdempotencyKey(
+    `${cuiNormalized}:${resolvedSeries}:${trimmedKey}`,
+  );
+  const counterRef = refs.invoiceCounters.doc(counterKey);
+  const idemRef = counterRef.collection("idempotency_keys").doc(idempotencyKeyHash);
+  const auditRef = refs.invoiceAuditLogs.doc();
+  const effectiveIssueDate =
+    params.issueDate && isValidIsoDateOnly(params.issueDate)
+      ? params.issueDate
+      : new Date().toISOString().slice(0, 10);
+
+  try {
+    const txResult = await dbInstance.runTransaction(async (tx: any) => {
+      const [idemSnap, counterSnap] = await Promise.all([
+        tx.get(idemRef),
+        tx.get(counterRef),
+      ]);
+
+      // 1. Idempotency check: repeated API request returns previously allocated number
+      if (idemSnap.exists) {
+        const existingIdem = idemSnap.data() as InvoiceIdempotencyRecord;
+        return {
+          ok: true,
+          duplicate: true,
+          companyCuiNormalized: cuiNormalized,
+          series: resolvedSeries,
+          number: existingIdem.allocatedNumber,
+          formattedNumber: existingIdem.formattedNumber,
+          invoiceId: existingIdem.invoiceId ?? null,
+          idempotencyKeyHash,
+        };
+      }
+
+      // 2. Strict configuration gate: NEVER auto-assign 1 if unconfigured
+      if (!counterSnap.exists) {
+        return {
+          ok: false,
+          code: "NUMBERING_NOT_CONFIGURED" as const,
+          message: `Numerotarea pentru seria ${resolvedSeries} (CUI ${cuiNormalized}) nu este configurată. Configurați numărul inițial înainte de emitere.`,
+        };
+      }
+
+      const counterData = counterSnap.data() as Partial<InvoiceCounterDocument>;
+      const hasValidInitial =
+        counterData.isConfigured === true &&
+        typeof counterData.initialNumber === "number" &&
+        Number.isInteger(counterData.initialNumber) &&
+        counterData.initialNumber >= 1;
+
+      if (!hasValidInitial) {
+        return {
+          ok: false,
+          code: "NUMBERING_NOT_CONFIGURED" as const,
+          message: `Seria ${resolvedSeries} (CUI ${cuiNormalized}) nu are un număr inițial valid configurat de administrator.`,
+        };
+      }
+
+      if (
+        typeof counterData.activationDate === "string" &&
+        isValidIsoDateOnly(counterData.activationDate) &&
+        effectiveIssueDate < counterData.activationDate
+      ) {
+        return {
+          ok: false,
+          code: "SERIES_NOT_YET_ACTIVE" as const,
+          message: `Seria ${resolvedSeries} este programată pentru activare la data ${counterData.activationDate}.`,
+        };
+      }
+
+      const allocatedNumber =
+        typeof counterData.lastIssuedNumber === "number" &&
+        Number.isInteger(counterData.lastIssuedNumber) &&
+        counterData.lastIssuedNumber >= counterData.initialNumber!
+          ? counterData.lastIssuedNumber + 1
+          : counterData.initialNumber!;
+
+      const paddingLength =
+        typeof counterData.paddingLength === "number" &&
+        Number.isInteger(counterData.paddingLength) &&
+        counterData.paddingLength >= 1
+          ? counterData.paddingLength
+          : 4;
+
+      const formattedNumber = formatSeriesInvoiceNumber(
+        resolvedSeries,
+        allocatedNumber,
+        paddingLength,
+      );
+      const nowIso = new Date().toISOString();
+      const targetInvoiceId =
+        typeof params.invoiceId === "string" && params.invoiceId.trim()
+          ? params.invoiceId.trim()
+          : refs.invoices.doc().id;
+
+      tx.update(counterRef, {
+        lastIssuedNumber: allocatedNumber,
+        nextNumber: allocatedNumber + 1,
+        updatedAt: nowIso,
+      });
+
+      const idemRecord: InvoiceIdempotencyRecord = {
+        idempotencyKeyHash,
+        counterKey,
+        companyCuiNormalized: cuiNormalized,
+        series: resolvedSeries,
+        allocatedNumber,
+        formattedNumber,
+        invoiceId: targetInvoiceId,
+        createdAt: nowIso,
+        createdBy: params.actorEmail,
+      };
+      tx.set(idemRef, idemRecord);
+
+      tx.set(auditRef, {
+        id: auditRef.id,
+        action: "NUMBER_ALLOCATED",
+        companyCuiNormalized: cuiNormalized,
+        series: resolvedSeries,
+        entityCollection: INVOICE_COLLECTIONS.invoiceCounters,
+        entityId: formattedNumber,
+        actorEmail: params.actorEmail,
+        outcome: "success",
+        details: {
+          companyCuiNormalized: cuiNormalized,
+          series: resolvedSeries,
+          allocatedNumber,
+          sourceModule: params.sourceModule || null,
+          invoiceId: targetInvoiceId,
+        },
+        createdAt: nowIso,
+      } satisfies InvoiceAuditLogDocument);
+
+      return {
+        ok: true,
+        duplicate: false,
+        companyCuiNormalized: cuiNormalized,
+        series: resolvedSeries,
+        number: allocatedNumber,
+        formattedNumber,
+        invoiceId: targetInvoiceId,
+        idempotencyKeyHash,
+      };
+    });
+
+    return txResult;
+  } catch {
+    console.error("[InvoiceFirebase] Tranzacția de alocare atomică a numărului a eșuat.");
+    return {
+      ok: false,
+      code: "TRANSACTION_FAILED",
+      message: "Alocarea atomică a numărului de factură a eșuat.",
+    };
+  }
+}
+
+export interface FirestoreStepTestResult {
+  ok: boolean;
+  attempted: boolean;
+  durationMs: number;
+  contentVerified?: boolean;
+  confirmedDeleted?: boolean;
+  errorCode?: string;
+  error?: string;
+}
+
+export interface InvoiceFirestoreWriteTestResult {
+  ok: boolean;
+  status: "ok" | "unconfigured" | "project_mismatch" | "error";
+  projectId: string | null;
+  expectedProjectId: string;
+  projectMatched: boolean;
+  collection: string;
+  documentId: string | null;
+  operations: {
+    write: FirestoreStepTestResult;
+    read: FirestoreStepTestResult;
+    delete: FirestoreStepTestResult;
+  };
+  totalDurationMs: number;
+  errorCode?: string;
+  error?: string;
+}
+
+function mapInvoiceFirestoreError(err: any, operationLabel: string): { code: string; message: string } {
+  const rawCode =
+    typeof err?.code === "string" || typeof err?.code === "number"
+      ? String(err.code)
+      : "FIRESTORE_ERROR";
+  if (rawCode === "5" || rawCode === "NOT_FOUND") {
+    return {
+      code: rawCode,
+      message: `Operațiunea de ${operationLabel} a eșuat: baza de date Firestore nu a fost găsită în optical-facturare.`,
+    };
+  }
+  if (rawCode === "7" || rawCode === "PERMISSION_DENIED") {
+    return {
+      code: rawCode,
+      message: `Operațiunea de ${operationLabel} a fost respinsă: permisiuni insuficiente pentru Service Account.`,
+    };
+  }
+  if (rawCode === "16" || rawCode === "UNAUTHENTICATED") {
+    return {
+      code: rawCode,
+      message: `Operațiunea de ${operationLabel} a eșuat: autentificarea Service Account a fost respinsă.`,
+    };
+  }
+  if (rawCode === "4" || rawCode === "DEADLINE_EXCEEDED") {
+    return {
+      code: rawCode,
+      message: `Operațiunea de ${operationLabel} a expirat (timeout).`,
+    };
+  }
+  return {
+    code: rawCode,
+    message: `Operațiunea de ${operationLabel} în Firestore optical-facturare a eșuat.`,
+  };
+}
+
+async function withFirestoreTimeout<T>(promise: Promise<T>, timeoutMs = 10_000): Promise<T> {
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timeoutHandle = setTimeout(() => {
+        const timeoutErr = new Error("FIRESTORE_TIMEOUT");
+        (timeoutErr as any).code = "DEADLINE_EXCEEDED";
+        reject(timeoutErr);
+      }, timeoutMs);
+    });
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timeoutHandle) {
+      clearTimeout(timeoutHandle);
+    }
+  }
+}
+
+export async function runInvoiceFirestoreWriteTest(): Promise<InvoiceFirestoreWriteTestResult> {
+  const overallStart = Date.now();
+  const emptyOps = (): InvoiceFirestoreWriteTestResult["operations"] => ({
+    write: { ok: false, attempted: false, durationMs: 0 },
+    read: { ok: false, attempted: false, durationMs: 0, contentVerified: false },
+    delete: { ok: false, attempted: false, durationMs: 0, confirmedDeleted: false },
+  });
+
+  const initResult = await getInvoiceFirebase();
+  if (!initResult.ok || !initResult.invoiceApp || !initResult.invoiceDb || !initResult.projectId) {
+    const status =
+      initResult.code === "MISSING_ENV"
+        ? "unconfigured"
+        : initResult.code === "PROJECT_MISMATCH"
+          ? "project_mismatch"
+          : "error";
+    return {
+      ok: false,
+      status,
+      projectId: null,
+      expectedProjectId: EXPECTED_INVOICE_PROJECT_ID,
+      projectMatched: false,
+      collection: INVOICE_COLLECTIONS.systemHealthChecks,
+      documentId: null,
+      operations: emptyOps(),
+      totalDurationMs: Date.now() - overallStart,
+      errorCode: initResult.code || "INIT_FAILED",
+      error:
+        initResult.message ||
+        "Conexiunea Firebase Admin pentru modulul de facturare nu este disponibilă.",
+    };
+  }
+
+  const { invoiceApp: appInstance, invoiceDb: dbInstance, projectId } = initResult;
+  const projectMatched =
+    projectId === EXPECTED_INVOICE_PROJECT_ID &&
+    appInstance.options?.projectId === EXPECTED_INVOICE_PROJECT_ID;
+
+  if (!projectMatched) {
+    return {
+      ok: false,
+      status: "project_mismatch",
+      projectId: null,
+      expectedProjectId: EXPECTED_INVOICE_PROJECT_ID,
+      projectMatched: false,
+      collection: INVOICE_COLLECTIONS.systemHealthChecks,
+      documentId: null,
+      operations: emptyOps(),
+      totalDurationMs: Date.now() - overallStart,
+      errorCode: "PROJECT_MISMATCH",
+      error: `Proiectul conectat nu corespunde proiectului așteptat (${EXPECTED_INVOICE_PROJECT_ID}).`,
+    };
+  }
+
+  const refs = getInvoiceCollectionRefs(dbInstance);
+  const documentId = `write_test_${Date.now()}_${crypto.randomBytes(6).toString("hex")}`;
+  const nonce = crypto.randomBytes(8).toString("hex");
+  const createdAt = new Date().toISOString();
+  const docRef = refs.systemHealthChecks.doc(documentId);
+
+  const operations = emptyOps();
+
+  // Step 1: Write temporary document
+  const writeStart = Date.now();
+  operations.write.attempted = true;
+  try {
+    await withFirestoreTimeout(
+      docRef.set({
+        checkType: "firestore_write_verify",
+        projectId: EXPECTED_INVOICE_PROJECT_ID,
+        nonce,
+        createdAt,
+      }),
+    );
+    operations.write.ok = true;
+    operations.write.durationMs = Date.now() - writeStart;
+  } catch (err: any) {
+    const mapped = mapInvoiceFirestoreError(err, "scriere");
+    console.error(`[InvoiceFirebase] Test scriere eșuat (cod: ${mapped.code}).`);
+    operations.write.ok = false;
+    operations.write.durationMs = Date.now() - writeStart;
+    operations.write.errorCode = mapped.code;
+    operations.write.error = mapped.message;
+
+    return {
+      ok: false,
+      status: "error",
+      projectId,
+      expectedProjectId: EXPECTED_INVOICE_PROJECT_ID,
+      projectMatched: true,
+      collection: INVOICE_COLLECTIONS.systemHealthChecks,
+      documentId,
+      operations,
+      totalDurationMs: Date.now() - overallStart,
+      errorCode: mapped.code,
+      error: mapped.message,
+    };
+  }
+
+  // Step 2: Read back & verify content
+  const readStart = Date.now();
+  operations.read.attempted = true;
+  try {
+    const snap = await withFirestoreTimeout<any>(docRef.get());
+    const data = snap?.exists ? snap.data() : null;
+    const contentVerified = Boolean(
+      snap?.exists &&
+        data &&
+        data.checkType === "firestore_write_verify" &&
+        data.projectId === EXPECTED_INVOICE_PROJECT_ID &&
+        data.nonce === nonce &&
+        data.createdAt === createdAt,
+    );
+
+    operations.read.durationMs = Date.now() - readStart;
+    operations.read.contentVerified = contentVerified;
+    operations.read.ok = contentVerified;
+    if (!contentVerified) {
+      operations.read.errorCode = "CONTENT_MISMATCH";
+      operations.read.error = snap?.exists
+        ? "Documentul citit nu corespunde conținutului scris."
+        : "Documentul temporar nu a fost găsit la citire.";
+    }
+  } catch (err: any) {
+    const mapped = mapInvoiceFirestoreError(err, "citire");
+    console.error(`[InvoiceFirebase] Test citire eșuat (cod: ${mapped.code}).`);
+    operations.read.ok = false;
+    operations.read.contentVerified = false;
+    operations.read.durationMs = Date.now() - readStart;
+    operations.read.errorCode = mapped.code;
+    operations.read.error = mapped.message;
+  }
+
+  // Step 3: Always delete temporary document and confirm removal
+  const deleteStart = Date.now();
+  operations.delete.attempted = true;
+  try {
+    await withFirestoreTimeout(docRef.delete());
+    const verifySnap = await withFirestoreTimeout<any>(docRef.get());
+    const confirmedDeleted = !verifySnap?.exists;
+    operations.delete.durationMs = Date.now() - deleteStart;
+    operations.delete.confirmedDeleted = confirmedDeleted;
+    operations.delete.ok = confirmedDeleted;
+    if (!confirmedDeleted) {
+      operations.delete.errorCode = "DELETE_NOT_CONFIRMED";
+      operations.delete.error = "Documentul temporar există încă după comanda de ștergere.";
+    }
+  } catch (err: any) {
+    const mapped = mapInvoiceFirestoreError(err, "ștergere");
+    console.error(`[InvoiceFirebase] Test ștergere eșuat (cod: ${mapped.code}).`);
+    operations.delete.ok = false;
+    operations.delete.confirmedDeleted = false;
+    operations.delete.durationMs = Date.now() - deleteStart;
+    operations.delete.errorCode = mapped.code;
+    operations.delete.error = mapped.message;
+  }
+
+  const allOk = operations.write.ok && operations.read.ok && operations.delete.ok;
+  const firstError =
+    operations.write.error || operations.read.error || operations.delete.error;
+  const firstErrorCode =
+    operations.write.errorCode || operations.read.errorCode || operations.delete.errorCode;
+
+  return {
+    ok: allOk,
+    status: allOk ? "ok" : "error",
+    projectId,
+    expectedProjectId: EXPECTED_INVOICE_PROJECT_ID,
+    projectMatched: true,
+    collection: INVOICE_COLLECTIONS.systemHealthChecks,
+    documentId,
+    operations,
+    totalDurationMs: Date.now() - overallStart,
+    errorCode: allOk ? undefined : firstErrorCode,
+    error: allOk ? undefined : firstError || "Una sau mai multe operațiuni de test au eșuat.",
+  };
+}
+
+app.post(
+  "/api/invoice/write-test",
+  rejectCrossOriginIfPresent,
+  requireFirebaseAuth,
+  requireClinicAdmin,
+  createRateLimiter(15, 60_000),
+  async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const result = await runInvoiceFirestoreWriteTest();
+    const httpStatus = result.ok
+      ? 200
+      : result.status === "unconfigured"
+        ? 503
+        : 500;
+
+    return res.status(httpStatus).json({
+      success: result.ok,
+      ...result,
+      timestamp: new Date().toISOString(),
+    });
+  },
+);
+
+function sanitizeShortText(val: unknown, maxLen: number): string {
+  if (typeof val !== "string") return "";
+  return val.trim().slice(0, maxLen);
+}
+
+function buildCompanyConfigView(
+  defaults: InvoiceCompanyDefaults,
+  savedCfg: Partial<InvoiceClinicFiscalConfigDocument> | null,
+  counterDoc: Partial<InvoiceCounterDocument> | null,
+) {
+  const cui = savedCfg?.cui ? String(savedCfg.cui).trim() : defaults.cui;
+  const cuiNormalized = normalizeCompanyCui(cui) || defaults.cuiNormalized;
+  const series = savedCfg?.series
+    ? normalizeInvoiceSeries(savedCfg.series)
+    : defaults.defaultSeries;
+  const hasIssuedInvoices =
+    typeof counterDoc?.lastIssuedNumber === "number" &&
+    Number.isInteger(counterDoc.lastIssuedNumber);
+  const initialNumber =
+    typeof counterDoc?.initialNumber === "number" &&
+    Number.isInteger(counterDoc.initialNumber)
+      ? counterDoc.initialNumber
+      : typeof savedCfg?.initialNumber === "number" &&
+          Number.isInteger(savedCfg.initialNumber)
+        ? savedCfg.initialNumber
+        : null;
+  const paddingLength =
+    typeof counterDoc?.paddingLength === "number" &&
+    Number.isInteger(counterDoc.paddingLength)
+      ? counterDoc.paddingLength
+      : typeof savedCfg?.paddingLength === "number" &&
+          Number.isInteger(savedCfg.paddingLength)
+        ? savedCfg.paddingLength
+        : defaults.defaultPaddingLength;
+  const seriesActivationDate =
+    typeof counterDoc?.activationDate === "string" && counterDoc.activationDate
+      ? counterDoc.activationDate
+      : typeof savedCfg?.seriesActivationDate === "string" &&
+          savedCfg.seriesActivationDate
+        ? savedCfg.seriesActivationDate
+        : null;
+
+  return {
+    id: savedCfg?.id || buildCompanyConfigDocId(cuiNormalized),
+    companyKey: defaults.companyKey,
+    shortName: defaults.shortName,
+    description: defaults.description,
+    isPersisted: Boolean(savedCfg),
+    companyName: savedCfg?.companyName || defaults.companyName,
+    cui,
+    cuiNormalized,
+    regCom: savedCfg?.regCom ?? defaults.regCom,
+    series,
+    defaultSeries: defaults.defaultSeries,
+    initialNumber,
+    seriesActivationDate,
+    paddingLength,
+    vatPayer:
+      typeof savedCfg?.vatPayer === "boolean" ? savedCfg.vatPayer : defaults.vatPayer,
+    defaultVatRate:
+      typeof savedCfg?.defaultVatRate === "number" &&
+      Number.isFinite(savedCfg.defaultVatRate)
+        ? savedCfg.defaultVatRate
+        : defaults.defaultVatRate,
+    vatExemptionNote: savedCfg?.vatExemptionNote ?? defaults.vatExemptionNote,
+    address: savedCfg?.address ?? defaults.address,
+    city: savedCfg?.city ?? defaults.city,
+    county: savedCfg?.county ?? defaults.county,
+    iban: savedCfg?.iban ?? defaults.iban,
+    bank: savedCfg?.bank ?? defaults.bank,
+    swift: savedCfg?.swift ?? defaults.swift,
+    email: savedCfg?.email ?? defaults.email,
+    phone: savedCfg?.phone ?? defaults.phone,
+    anafConfig: {
+      enabled: Boolean(savedCfg?.anafConfig?.enabled),
+      environment:
+        savedCfg?.anafConfig?.environment === "production" ? "production" : "test",
+      submissionMode:
+        savedCfg?.anafConfig?.submissionMode === "auto_after_issue"
+          ? "auto_after_issue"
+          : "manual",
+      cuiForAnaf: savedCfg?.anafConfig?.cuiForAnaf || cuiNormalized,
+      realTransmissionEnabled: false,
+    },
+    realIssuingEnabled: false,
+    counter: {
+      counterKey: buildInvoiceCounterDocId(cuiNormalized, series),
+      isConfigured: Boolean(counterDoc?.isConfigured && initialNumber !== null),
+      initialNumber,
+      lastIssuedNumber: hasIssuedInvoices ? (counterDoc!.lastIssuedNumber as number) : null,
+      nextNumber:
+        typeof counterDoc?.nextNumber === "number"
+          ? counterDoc.nextNumber
+          : initialNumber,
+      activationDate: seriesActivationDate,
+      canEditSeriesAndStartNumber: !hasIssuedInvoices,
+      configuredAt: counterDoc?.configuredAt || null,
+      configuredBy: counterDoc?.configuredBy || null,
+    },
+    updatedAt: savedCfg?.updatedAt || null,
+    updatedBy: savedCfg?.updatedBy || null,
+  };
+}
+
+app.get(
+  "/api/invoice/companies-config",
+  rejectCrossOriginIfPresent,
+  requireFirebaseAuth,
+  requireClinicAdmin,
+  createRateLimiter(30, 60_000),
+  async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const checkedAt = new Date().toISOString();
+
+    const defaultCompanies = (["optinoe", "opticenter"] as InvoiceCompanyKey[]).map((key) =>
+      buildCompanyConfigView(INVOICE_COMPANIES_DEFAULTS[key], null, null),
+    );
+
+    const initResult = await getInvoiceFirebase();
+    if (
+      !initResult.ok ||
+      !initResult.invoiceDb ||
+      initResult.projectId !== EXPECTED_INVOICE_PROJECT_ID
+    ) {
+      return res.status(200).json({
+        success: false,
+        dbAvailable: false,
+        projectId: null,
+        expectedProjectId: EXPECTED_INVOICE_PROJECT_ID,
+        companies: defaultCompanies,
+        error:
+          initResult.message ||
+          "Baza de date optical-facturare nu este disponibilă momentan.",
+        timestamp: checkedAt,
+      });
+    }
+
+    try {
+      const refs = getInvoiceCollectionRefs(initResult.invoiceDb);
+      const [configSnap, countersSnap] = await Promise.all([
+        withFirestoreTimeout<any>(refs.clinicConfig.limit(50).get()),
+        withFirestoreTimeout<any>(refs.invoiceCounters.limit(100).get()),
+      ]);
+
+      const configsByKey = new Map<string, Partial<InvoiceClinicFiscalConfigDocument>>();
+      const configsByCui = new Map<string, Partial<InvoiceClinicFiscalConfigDocument>>();
+      (configSnap?.docs || []).forEach((docSnap: any) => {
+        const d = docSnap.data() as Partial<InvoiceClinicFiscalConfigDocument>;
+        const entry = { ...d, id: docSnap.id };
+        if (d.companyKey) {
+          configsByKey.set(String(d.companyKey), entry);
+        }
+        const normCui = normalizeCompanyCui(d.cuiNormalized || d.cui || "");
+        if (normCui) {
+          configsByCui.set(normCui, entry);
+        }
+      });
+
+      const countersByKey = new Map<string, Partial<InvoiceCounterDocument>>();
+      (countersSnap?.docs || []).forEach((docSnap: any) => {
+        const d = docSnap.data() as Partial<InvoiceCounterDocument>;
+        countersByKey.set(docSnap.id, d);
+      });
+
+      const companies = (["optinoe", "opticenter"] as InvoiceCompanyKey[]).map((key) => {
+        const def = INVOICE_COMPANIES_DEFAULTS[key];
+        const savedCfg =
+          configsByKey.get(key) || configsByCui.get(def.cuiNormalized) || null;
+        const resolvedCuiNorm =
+          normalizeCompanyCui(savedCfg?.cui || "") || def.cuiNormalized;
+        const resolvedSeries = savedCfg?.series
+          ? normalizeInvoiceSeries(savedCfg.series)
+          : def.defaultSeries;
+        const counterKey = buildInvoiceCounterDocId(resolvedCuiNorm, resolvedSeries);
+        const counterDoc = countersByKey.get(counterKey) || null;
+        return buildCompanyConfigView(def, savedCfg, counterDoc);
+      });
+
+      return res.status(200).json({
+        success: true,
+        dbAvailable: true,
+        projectId: EXPECTED_INVOICE_PROJECT_ID,
+        expectedProjectId: EXPECTED_INVOICE_PROJECT_ID,
+        companies,
+        timestamp: checkedAt,
+      });
+    } catch {
+      console.error("[InvoiceFirebase] Eroare la citirea configurației societăților.");
+      return res.status(500).json({
+        success: false,
+        dbAvailable: false,
+        projectId: EXPECTED_INVOICE_PROJECT_ID,
+        expectedProjectId: EXPECTED_INVOICE_PROJECT_ID,
+        companies: defaultCompanies,
+        error: "Nu s-a putut citi configurația societăților din optical-facturare.",
+        timestamp: checkedAt,
+      });
+    }
+  },
+);
+
+app.post(
+  "/api/invoice/companies-config",
+  rejectCrossOriginIfPresent,
+  requireFirebaseAuth,
+  requireClinicAdmin,
+  createRateLimiter(20, 60_000),
+  async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const actorEmail =
+      typeof (req as any).firebaseUser?.email === "string"
+        ? String((req as any).firebaseUser.email).trim()
+        : "admin";
+
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<
+      string,
+      any
+    >;
+    const rawCompanyKey = body.companyKey;
+    if (rawCompanyKey !== "optinoe" && rawCompanyKey !== "opticenter") {
+      return res.status(400).json({
+        success: false,
+        error: "Societatea selectată nu este validă (permise: optinoe, opticenter).",
+      });
+    }
+    const companyKey: InvoiceCompanyKey = rawCompanyKey;
+    const defaults = INVOICE_COMPANIES_DEFAULTS[companyKey];
+
+    const companyName = sanitizeShortText(body.companyName, 200);
+    if (!companyName) {
+      return res.status(400).json({
+        success: false,
+        error: "Denumirea societății este obligatorie.",
+      });
+    }
+
+    const cui = sanitizeShortText(body.cui, 30).toUpperCase();
+    const cuiNormalized = normalizeCompanyCui(cui);
+    if (!isValidNormalizedCui(cuiNormalized)) {
+      return res.status(400).json({
+        success: false,
+        error: "CUI / CIF invalid. Introduceți un CUI valid (ex: 39902033 sau RO47605610).",
+      });
+    }
+
+    const series = normalizeInvoiceSeries(body.series);
+    if (!isValidInvoiceSeries(series)) {
+      return res.status(400).json({
+        success: false,
+        error:
+          "Seria facturilor trebuie să conțină între 2 și 12 caractere alfanumerice (ex: OFT, OPT).",
+      });
+    }
+
+    let initialNumber: number | null = null;
+    if (
+      body.initialNumber !== null &&
+      body.initialNumber !== undefined &&
+      String(body.initialNumber).trim() !== ""
+    ) {
+      const parsedNum = Number(body.initialNumber);
+      if (
+        !Number.isInteger(parsedNum) ||
+        parsedNum < 1 ||
+        parsedNum > 999_999_999
+      ) {
+        return res.status(400).json({
+          success: false,
+          error:
+            "Numărul inițial trebuie să fie un număr întreg pozitiv (>= 1) sau lăsat neconfigurat.",
+        });
+      }
+      initialNumber = parsedNum;
+    }
+
+    const rawActivationDate = sanitizeShortText(body.seriesActivationDate, 20);
+    let seriesActivationDate: string | null = null;
+    if (rawActivationDate) {
+      if (!isValidIsoDateOnly(rawActivationDate)) {
+        return res.status(400).json({
+          success: false,
+          error: "Data activării seriei trebuie să fie în format valid AAAA-LL-ZZ.",
+        });
+      }
+      seriesActivationDate = rawActivationDate;
+    }
+
+    const rawPadding =
+      body.paddingLength !== undefined && body.paddingLength !== null
+        ? Number(body.paddingLength)
+        : defaults.defaultPaddingLength;
+    const paddingLength =
+      Number.isInteger(rawPadding) && rawPadding >= 1 && rawPadding <= 10
+        ? rawPadding
+        : defaults.defaultPaddingLength;
+
+    const vatPayer = Boolean(body.vatPayer);
+    const rawVatRate = Number(body.defaultVatRate);
+    const defaultVatRate = !vatPayer
+      ? 0
+      : Number.isFinite(rawVatRate) && rawVatRate >= 0 && rawVatRate <= 100
+        ? Math.round(rawVatRate * 100) / 100
+        : defaults.defaultVatRate;
+
+    const regCom = sanitizeShortText(body.regCom, 60);
+    const address = sanitizeShortText(body.address, 300);
+    const city = sanitizeShortText(body.city, 100);
+    const county = sanitizeShortText(body.county, 100);
+    const iban = sanitizeShortText(body.iban, 60).replace(/\s+/g, "").toUpperCase();
+    const bank = sanitizeShortText(body.bank, 140);
+    const swift = sanitizeShortText(body.swift, 30).toUpperCase();
+    const email = sanitizeShortText(body.email, 160);
+    const phone = sanitizeShortText(body.phone, 40);
+    const vatExemptionNote = sanitizeShortText(body.vatExemptionNote, 400);
+
+    if (email && !isValidEmailAddress(email)) {
+      return res.status(400).json({
+        success: false,
+        error: "Adresa de email fiscală nu are un format valid.",
+      });
+    }
+
+    const rawAnaf =
+      body.anafConfig && typeof body.anafConfig === "object" ? body.anafConfig : {};
+    const anafEnvironment: "test" | "production" =
+      rawAnaf.environment === "production" ? "production" : "test";
+    const anafSubmissionMode: "manual" | "auto_after_issue" =
+      rawAnaf.submissionMode === "auto_after_issue" ? "auto_after_issue" : "manual";
+    const anafCuiRaw = sanitizeShortText(rawAnaf.cuiForAnaf, 30);
+    const cuiForAnaf = normalizeCompanyCui(anafCuiRaw) || cuiNormalized;
+
+    const initResult = await getInvoiceFirebase();
+    if (
+      !initResult.ok ||
+      !initResult.invoiceDb ||
+      initResult.projectId !== EXPECTED_INVOICE_PROJECT_ID
+    ) {
+      return res.status(503).json({
+        success: false,
+        error:
+          initResult.message ||
+          "Conexiunea la baza de date optical-facturare nu este disponibilă.",
+      });
+    }
+
+    const dbInstance = initResult.invoiceDb;
+    const refs = getInvoiceCollectionRefs(dbInstance);
+    const configDocId = buildCompanyConfigDocId(cuiNormalized);
+    const configDocRef = refs.clinicConfig.doc(configDocId);
+    const counterKey = buildInvoiceCounterDocId(cuiNormalized, series);
+    const counterRef = refs.invoiceCounters.doc(counterKey);
+    const auditRef = refs.invoiceAuditLogs.doc();
+
+    // Ensure the two companies cannot collide on the same CUI
+    const otherKey: InvoiceCompanyKey =
+      companyKey === "optinoe" ? "opticenter" : "optinoe";
+    if (cuiNormalized === INVOICE_COMPANIES_DEFAULTS[otherKey].cuiNormalized) {
+      return res.status(400).json({
+        success: false,
+        error:
+          "CUI-ul introdus aparține celeilalte societăți. Fiecare societate trebuie să aibă propriul CUI.",
+      });
+    }
+
+    try {
+      const txResult = await dbInstance.runTransaction(async (tx: any) => {
+        const [existingConfigSnap, existingCounterSnap] = await Promise.all([
+          tx.get(configDocRef),
+          tx.get(counterRef),
+        ]);
+
+        const existingCfg = existingConfigSnap?.exists
+          ? (existingConfigSnap.data() as Partial<InvoiceClinicFiscalConfigDocument>)
+          : null;
+        let existingCounter = existingCounterSnap?.exists
+          ? (existingCounterSnap.data() as Partial<InvoiceCounterDocument>)
+          : null;
+
+        // If series changed compared to previously saved config, check if old series already has issued invoices
+        const prevSeries = existingCfg?.series
+          ? normalizeInvoiceSeries(existingCfg.series)
+          : null;
+        if (prevSeries && prevSeries !== series) {
+          const prevCounterRef = refs.invoiceCounters.doc(
+            buildInvoiceCounterDocId(cuiNormalized, prevSeries),
+          );
+          const prevCounterSnap = await tx.get(prevCounterRef);
+          const prevCounterData = prevCounterSnap?.exists
+            ? (prevCounterSnap.data() as Partial<InvoiceCounterDocument>)
+            : null;
+          if (typeof prevCounterData?.lastIssuedNumber === "number") {
+            return {
+              ok: false as const,
+              status: 409,
+              error: `Seria anterioară ${prevSeries} are deja facturi emise (ultimul nr: ${prevCounterData.lastIssuedNumber}) și nu poate fi suprascrisă.`,
+            };
+          }
+        }
+
+        const hasIssuedOnCurrentSeries =
+          typeof existingCounter?.lastIssuedNumber === "number" &&
+          Number.isInteger(existingCounter.lastIssuedNumber);
+
+        if (hasIssuedOnCurrentSeries) {
+          if (
+            initialNumber !== null &&
+            existingCounter?.initialNumber !== initialNumber
+          ) {
+            return {
+              ok: false as const,
+              status: 409,
+              error: `Seria ${series} are deja facturi emise; numărul inițial nu mai poate fi modificat.`,
+            };
+          }
+        }
+
+        const nowIso = new Date().toISOString();
+        const savedConfig: InvoiceClinicFiscalConfigDocument = {
+          id: configDocId,
+          companyKey,
+          companyName,
+          cui,
+          cuiNormalized,
+          regCom,
+          series,
+          initialNumber: hasIssuedOnCurrentSeries
+            ? (existingCounter!.initialNumber as number)
+            : initialNumber,
+          seriesActivationDate,
+          paddingLength,
+          vatPayer,
+          defaultVatRate,
+          vatExemptionNote,
+          address,
+          county,
+          city,
+          iban,
+          bank,
+          swift,
+          email,
+          phone,
+          anafConfig: {
+            enabled: Boolean(rawAnaf.enabled),
+            environment: anafEnvironment,
+            submissionMode: anafSubmissionMode,
+            cuiForAnaf,
+            // Transmission stays strictly disabled until ANAF OAuth credentials are configured
+            realTransmissionEnabled: false,
+          },
+          // Live invoicing stays strictly disabled in this configuration stage
+          realIssuingEnabled: false,
+          updatedAt: nowIso,
+          updatedBy: actorEmail,
+        };
+
+        tx.set(configDocRef, savedConfig, { merge: false });
+
+        let updatedCounter: InvoiceCounterDocument | null = null;
+        if (!hasIssuedOnCurrentSeries) {
+          if (initialNumber !== null) {
+            updatedCounter = {
+              counterKey,
+              companyKey,
+              companyCui: cui,
+              companyCuiNormalized: cuiNormalized,
+              supplierName: companyName,
+              series,
+              isConfigured: true,
+              initialNumber,
+              lastIssuedNumber: null,
+              nextNumber: initialNumber,
+              activationDate: seriesActivationDate,
+              paddingLength,
+              configuredAt: nowIso,
+              configuredBy: actorEmail,
+              updatedAt: nowIso,
+            };
+            tx.set(counterRef, updatedCounter, { merge: false });
+          } else if (existingCounter) {
+            updatedCounter = {
+              counterKey,
+              companyKey,
+              companyCui: cui,
+              companyCuiNormalized: cuiNormalized,
+              supplierName: companyName,
+              series,
+              isConfigured: false,
+              initialNumber: null,
+              lastIssuedNumber: null,
+              nextNumber: null,
+              activationDate: seriesActivationDate,
+              paddingLength,
+              configuredAt: null,
+              configuredBy: null,
+              updatedAt: nowIso,
+            };
+            tx.set(counterRef, updatedCounter, { merge: false });
+          }
+        } else if (existingCounter) {
+          // Only update safe metadata without touching numbering state
+          tx.update(counterRef, {
+            supplierName: companyName,
+            companyCui: cui,
+            updatedAt: nowIso,
+          });
+          updatedCounter = {
+            ...(existingCounter as InvoiceCounterDocument),
+            supplierName: companyName,
+            companyCui: cui,
+            updatedAt: nowIso,
+          };
+        }
+
+        tx.set(auditRef, {
+          id: auditRef.id,
+          action: initialNumber !== null ? "SERIES_CONFIGURED" : "FISCAL_CONFIG_UPDATED",
+          companyCuiNormalized: cuiNormalized,
+          series,
+          entityCollection: INVOICE_COLLECTIONS.clinicConfig,
+          entityId: configDocId,
+          actorEmail,
+          outcome: "success",
+          details: {
+            companyKey,
+            companyCuiNormalized: cuiNormalized,
+            series,
+            initialNumber,
+            seriesActivationDate,
+            vatPayer,
+            defaultVatRate,
+            anafEnabled: Boolean(rawAnaf.enabled),
+            anafEnvironment,
+          },
+          createdAt: nowIso,
+        } satisfies InvoiceAuditLogDocument);
+
+        return {
+          ok: true as const,
+          status: 200,
+          company: buildCompanyConfigView(defaults, savedConfig, updatedCounter),
+          savedAt: nowIso,
+        };
+      });
+
+      if (!txResult.ok) {
+        return res.status(txResult.status).json({
+          success: false,
+          error: txResult.error,
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        projectId: EXPECTED_INVOICE_PROJECT_ID,
+        company: txResult.company,
+        savedAt: txResult.savedAt,
+      });
+    } catch {
+      console.error("[InvoiceFirebase] Salvarea configurației societății a eșuat.");
+      return res.status(500).json({
+        success: false,
+        error: "Nu s-a putut salva configurația fiscală în baza de date optical-facturare.",
+      });
+    }
+  },
+);
+
+// ==========================================
+// ANAF e-Factura OAuth 2.0 Backend Infrastructure
+// Official ANAF OAuth 2.0 endpoints (logincert.anaf.ro/anaf-oauth2/v1/*).
+// Persists single-use OAuth states and AES-256-GCM encrypted tokens exclusively
+// in secondary invoiceDb (optical-facturare). Does not send real invoices or
+// alter existing application authentication.
+// ==========================================
+
+export const ANAF_OAUTH_AUTHORIZE_URL =
+  "https://logincert.anaf.ro/anaf-oauth2/v1/authorize";
+export const ANAF_OAUTH_TOKEN_URL =
+  "https://logincert.anaf.ro/anaf-oauth2/v1/token";
+export const ANAF_PRODUCTION_CALLBACK_URL =
+  "https://opicenter.vercel.app/api/anaf/callback";
+
+const ANAF_STATE_COOKIE_NAME = "anaf_oauth_state_nonce";
+const ANAF_STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const ANAF_TOKEN_DOC_ID = "primary";
+
+export interface AnafOAuthConfigState {
+  configured: boolean;
+  clientId?: string;
+  clientSecret?: string;
+  redirectUri: string;
+  encryptionKey?: string;
+  missingEnvVars: string[];
+  configError?: string;
+}
+
+export interface EncryptedTokenEnvelope {
+  alg: "aes-256-gcm";
+  iv: string;
+  tag: string;
+  ciphertext: string;
+}
+
+export interface AnafOAuthStateRecord {
+  stateHash: string;
+  nonceHash: string;
+  adminUid: string;
+  adminEmail: string;
+  redirectUri: string;
+  createdAt: string;
+  expiresAt: string;
+  used: boolean;
+  usedAt: string | null;
+}
+
+export interface AnafOAuthTokenDocument {
+  id: string;
+  status: "authorized" | "revoked";
+  tokenType: string;
+  redirectUri: string;
+  connectedAt: string;
+  updatedAt: string;
+  connectedByUid: string;
+  connectedByEmail: string;
+  expiresAt: string | null;
+  expiresInSeconds: number | null;
+  hasRefreshToken: boolean;
+  refreshExpiresAt: string | null;
+  encryptedAccessToken: EncryptedTokenEnvelope;
+  encryptedRefreshToken: EncryptedTokenEnvelope | null;
+}
+
+function sha256HexString(input: string): string {
+  return crypto.createHash("sha256").update(input, "utf8").digest("hex");
+}
+
+function parseCookieHeader(headerValue: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!headerValue || typeof headerValue !== "string") return result;
+  const parts = headerValue.split(";");
+  for (const part of parts) {
+    const eqIndex = part.indexOf("=");
+    if (eqIndex <= 0) continue;
+    const key = part.slice(0, eqIndex).trim();
+    const rawVal = part.slice(eqIndex + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(rawVal);
+    } catch {
+      result[key] = rawVal;
+    }
+  }
+  return result;
+}
+
+function buildAnafStateCookieHeader(nonceValue: string, maxAgeSeconds: number): string {
+  return [
+    `${ANAF_STATE_COOKIE_NAME}=${encodeURIComponent(nonceValue)}`,
+    "Path=/api/anaf/callback",
+    `Max-Age=${maxAgeSeconds}`,
+    "HttpOnly",
+    "Secure",
+    "SameSite=None",
+  ].join("; ");
+}
+
+export function getAnafOAuthConfig(): AnafOAuthConfigState {
+  const clientId = (process.env["ANAF_CLIENT_ID"] || "").trim();
+  const clientSecret = (process.env["ANAF_CLIENT_SECRET"] || "").trim();
+  const rawRedirectUri = (process.env["ANAF_REDIRECT_URI"] || "").trim();
+  const encryptionKey = (process.env["ANAF_TOKEN_ENCRYPTION_KEY"] || "").trim();
+
+  const missingEnvVars: string[] = [];
+  if (!clientId) missingEnvVars.push("ANAF_CLIENT_ID");
+  if (!clientSecret) missingEnvVars.push("ANAF_CLIENT_SECRET");
+  if (!rawRedirectUri) missingEnvVars.push("ANAF_REDIRECT_URI");
+  if (!encryptionKey) missingEnvVars.push("ANAF_TOKEN_ENCRYPTION_KEY");
+
+  if (missingEnvVars.length > 0) {
+    return {
+      configured: false,
+      redirectUri: rawRedirectUri || ANAF_PRODUCTION_CALLBACK_URL,
+      missingEnvVars,
+      configError: "ANAF neconfigurat",
+    };
+  }
+
+  let validatedRedirectUri = "";
+  try {
+    const parsedUrl = new URL(rawRedirectUri);
+    if (parsedUrl.protocol !== "https:") {
+      return {
+        configured: false,
+        redirectUri: ANAF_PRODUCTION_CALLBACK_URL,
+        missingEnvVars: [],
+        configError: "ANAF_REDIRECT_URI trebuie să fie o adresă HTTPS validă.",
+      };
+    }
+    validatedRedirectUri = parsedUrl.toString();
+  } catch {
+    return {
+      configured: false,
+      redirectUri: ANAF_PRODUCTION_CALLBACK_URL,
+      missingEnvVars: [],
+      configError: "ANAF_REDIRECT_URI nu are un format URL valid.",
+    };
+  }
+
+  if (encryptionKey.length < 32) {
+    return {
+      configured: false,
+      redirectUri: validatedRedirectUri,
+      missingEnvVars: [],
+      configError: "ANAF_TOKEN_ENCRYPTION_KEY trebuie să conțină cel puțin 32 de caractere.",
+    };
+  }
+
+  return {
+    configured: true,
+    clientId,
+    clientSecret,
+    redirectUri: validatedRedirectUri,
+    encryptionKey,
+    missingEnvVars: [],
+  };
+}
+
+function deriveAnafAes256Key(rawEncryptionKey: string): Buffer {
+  return crypto.createHash("sha256").update(rawEncryptionKey, "utf8").digest();
+}
+
+export function encryptAnafTokenSecret(
+  plaintext: string,
+  rawEncryptionKey: string,
+): EncryptedTokenEnvelope {
+  const key = deriveAnafAes256Key(rawEncryptionKey);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    alg: "aes-256-gcm",
+    iv: iv.toString("base64"),
+    tag: tag.toString("base64"),
+    ciphertext: encrypted.toString("base64"),
+  };
+}
+
+export function decryptAnafTokenSecret(
+  envelope: EncryptedTokenEnvelope,
+  rawEncryptionKey: string,
+): string {
+  const key = deriveAnafAes256Key(rawEncryptionKey);
+  const iv = Buffer.from(envelope.iv, "base64");
+  const tag = Buffer.from(envelope.tag, "base64");
+  const ciphertext = Buffer.from(envelope.ciphertext, "base64");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAuthTag(tag);
+  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  return decrypted.toString("utf8");
+}
+
+function extractJwtExpirationIso(token: string): string | null {
+  try {
+    const segments = token.split(".");
+    if (segments.length !== 3) return null;
+    const payloadJson = Buffer.from(segments[1], "base64url").toString("utf8");
+    const parsed = JSON.parse(payloadJson) as { exp?: unknown };
+    if (typeof parsed.exp === "number" && Number.isFinite(parsed.exp) && parsed.exp > 0) {
+      return new Date(parsed.exp * 1000).toISOString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function renderAnafOAuthCallbackHtml(success: boolean, safeMessage: string): string {
+  const payload = success
+    ? { type: "ANAF_OAUTH_SUCCESS", message: safeMessage }
+    : { type: "ANAF_OAUTH_ERROR", error: safeMessage };
+  const safeJson = JSON.stringify(payload).replace(/</g, "\\u003c");
+  const escapedText = safeMessage
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+  return `<!doctype html>
+<html lang="ro">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Autorizare ANAF e-Factura</title>
+    <style>
+      body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; }
+      .card { max-width: 420px; width: 100%; background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 24px; text-align: center; }
+      .badge { display: inline-block; padding: 4px 12px; border-radius: 9999px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 12px; background: ${success ? "#059669" : "#e11d48"}; color: #fff; }
+      p { font-size: 14px; color: #cbd5e1; line-height: 1.5; margin: 0; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="badge">${success ? "Autorizare reușită" : "Autorizare eșuată"}</div>
+      <p>${escapedText}</p>
+    </div>
+    <script>
+      (function () {
+        var msg = ${safeJson};
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage(msg, window.location.origin);
+            setTimeout(function () { window.close(); }, 350);
+            return;
+          }
+        } catch (e) {}
+        setTimeout(function () { window.location.href = "/"; }, 1800);
+      })();
+    </script>
+  </body>
+</html>`;
+}
+
+// 1. GET /api/anaf/auth — Initiate ANAF OAuth 2.0 authorization (admin only)
+app.get(
+  "/api/anaf/auth",
+  rejectCrossOriginIfPresent,
+  requireFirebaseAuth,
+  requireClinicAdmin,
+  createRateLimiter(20, 60_000),
+  async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+
+    const anafConfig = getAnafOAuthConfig();
+    if (!anafConfig.configured || !anafConfig.clientId) {
+      return res.status(503).json({
+        success: false,
+        configured: false,
+        status: "unconfigured",
+        statusLabel: "ANAF neconfigurat",
+        redirectUri: anafConfig.redirectUri,
+        missingEnvVars: anafConfig.missingEnvVars,
+        error:
+          anafConfig.configError === "ANAF neconfigurat"
+            ? "ANAF neconfigurat: variabilele de mediu OAuth nu sunt încă disponibile pe server."
+            : anafConfig.configError || "ANAF neconfigurat.",
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    const initResult = await getInvoiceFirebase();
+    if (
+      !initResult.ok ||
+      !initResult.invoiceDb ||
+      initResult.projectId !== EXPECTED_INVOICE_PROJECT_ID
+    ) {
+      return res.status(503).json({
+        success: false,
+        configured: true,
+        status: "error",
+        error:
+          "Baza de date de facturare (optical-facturare) nu este disponibilă pentru stocarea securizată a sesiunii OAuth.",
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    const user = (req as any).firebaseUser;
+    const adminUid = typeof user?.uid === "string" ? user.uid.trim() : "";
+    const adminEmail =
+      typeof user?.email === "string" ? user.email.toLowerCase().trim() : "";
+    if (!adminUid || !adminEmail) {
+      return res.status(403).json({
+        success: false,
+        configured: true,
+        status: "error",
+        error: "Identitatea administratorului nu a putut fi verificată.",
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    try {
+      const state = crypto.randomBytes(32).toString("hex");
+      const nonce = crypto.randomBytes(32).toString("hex");
+      const stateHash = sha256HexString(state);
+      const nonceHash = sha256HexString(nonce);
+      const nowMs = Date.now();
+      const createdAt = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + ANAF_STATE_TTL_MS).toISOString();
+
+      const refs = getInvoiceCollectionRefs(initResult.invoiceDb);
+      const stateRecord: AnafOAuthStateRecord = {
+        stateHash,
+        nonceHash,
+        adminUid,
+        adminEmail,
+        redirectUri: anafConfig.redirectUri,
+        createdAt,
+        expiresAt,
+        used: false,
+        usedAt: null,
+      };
+
+      await withFirestoreTimeout(refs.anafOAuthStates.doc(stateHash).set(stateRecord));
+
+      await writeInvoiceAuditLog(initResult.invoiceDb, {
+        action: "ANAF_OAUTH_INITIATED",
+        series: null,
+        entityCollection: INVOICE_COLLECTIONS.anafOAuthStates,
+        entityId: stateHash.slice(0, 16),
+        actorEmail: adminEmail,
+        outcome: "success",
+        details: {
+          redirectUri: anafConfig.redirectUri,
+          expiresAt,
+        },
+      }).catch(() => undefined);
+
+      res.setHeader(
+        "Set-Cookie",
+        buildAnafStateCookieHeader(nonce, Math.floor(ANAF_STATE_TTL_MS / 1000)),
+      );
+
+      const authParams = new URLSearchParams({
+        response_type: "code",
+        client_id: anafConfig.clientId,
+        redirect_uri: anafConfig.redirectUri,
+        token_content_type: "jwt",
+        state,
+      });
+      const authorizationUrl = `${ANAF_OAUTH_AUTHORIZE_URL}?${authParams.toString()}`;
+
+      return res.status(200).json({
+        success: true,
+        configured: true,
+        authorizationUrl,
+        url: authorizationUrl,
+        redirectUri: anafConfig.redirectUri,
+        expiresAt,
+        timestamp: createdAt,
+      });
+    } catch {
+      console.error("[ANAF OAuth] Inițierea fluxului OAuth a eșuat.");
+      return res.status(500).json({
+        success: false,
+        configured: true,
+        status: "error",
+        error: "Nu s-a putut iniția sesiunea de autorizare ANAF OAuth.",
+        timestamp: new Date().toISOString(),
+      });
+    }
+  },
+);
+
+// 2. GET /api/anaf/callback (and trailing slash) — Receive ANAF OAuth authorization code
+app.get(
+  ["/api/anaf/callback", "/api/anaf/callback/"],
+  createRateLimiter(30, 60_000),
+  async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    res.setHeader("X-Frame-Options", "DENY");
+    // Always clear single-use browser-binding nonce cookie on callback
+    res.setHeader("Set-Cookie", buildAnafStateCookieHeader("", 0));
+
+    const anafConfig = getAnafOAuthConfig();
+    if (
+      !anafConfig.configured ||
+      !anafConfig.clientId ||
+      !anafConfig.clientSecret ||
+      !anafConfig.encryptionKey
+    ) {
+      return res
+        .status(400)
+        .type("html")
+        .send(
+          renderAnafOAuthCallbackHtml(
+            false,
+            "ANAF neconfigurat: variabilele de mediu OAuth nu sunt configurate pe server.",
+          ),
+        );
+    }
+
+    const oauthError =
+      typeof req.query["error"] === "string" ? req.query["error"].trim() : "";
+    const code = typeof req.query["code"] === "string" ? req.query["code"].trim() : "";
+    const incomingState =
+      typeof req.query["state"] === "string" ? req.query["state"].trim() : "";
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const cookieNonce = cookies[ANAF_STATE_COOKIE_NAME] || "";
+
+    if (oauthError) {
+      return res
+        .status(400)
+        .type("html")
+        .send(
+          renderAnafOAuthCallbackHtml(
+            false,
+            "Autorizarea ANAF a fost refuzată sau anulată.",
+          ),
+        );
+    }
+
+    if (!code || code.length > 4096 || !incomingState || !/^[a-f0-9]{64}$/i.test(incomingState)) {
+      return res
+        .status(400)
+        .type("html")
+        .send(
+          renderAnafOAuthCallbackHtml(
+            false,
+            "Parametrii de autorizare OAuth lipsesc sau sunt invalizi (code / state).",
+          ),
+        );
+    }
+
+    if (!cookieNonce || !/^[a-f0-9]{64}$/i.test(cookieNonce)) {
+      return res
+        .status(400)
+        .type("html")
+        .send(
+          renderAnafOAuthCallbackHtml(
+            false,
+            "Sesiunea de verificare OAuth lipsește sau a expirat. Reluați conectarea din panoul administratorului.",
+          ),
+        );
+    }
+
+    const initResult = await getInvoiceFirebase();
+    if (
+      !initResult.ok ||
+      !initResult.invoiceDb ||
+      initResult.projectId !== EXPECTED_INVOICE_PROJECT_ID
+    ) {
+      return res
+        .status(500)
+        .type("html")
+        .send(
+          renderAnafOAuthCallbackHtml(
+            false,
+            "Baza de date de facturare nu este disponibilă pentru finalizarea autorizării ANAF.",
+          ),
+        );
+    }
+
+    const dbInstance = initResult.invoiceDb;
+    const refs = getInvoiceCollectionRefs(dbInstance);
+    const stateHash = sha256HexString(incomingState);
+    const actualNonceHash = sha256HexString(cookieNonce);
+    const stateDocRef = refs.anafOAuthStates.doc(stateHash);
+
+    // Atomically validate and consume single-use state bound to initiating admin + browser nonce
+    let consumedState: {
+      ok: boolean;
+      adminUid?: string;
+      adminEmail?: string;
+      redirectUri?: string;
+      reason?: string;
+    };
+
+    try {
+      consumedState = await withFirestoreTimeout(
+        dbInstance.runTransaction(async (tx: any) => {
+          const snap = await tx.get(stateDocRef);
+          if (!snap.exists) {
+            return { ok: false, reason: "Parametrul OAuth state este invalid sau necunoscut." };
+          }
+          const data = snap.data() as Partial<AnafOAuthStateRecord>;
+          if (data.used === true) {
+            return { ok: false, reason: "Parametrul OAuth state a fost deja utilizat." };
+          }
+          const expiresMs = data.expiresAt ? Date.parse(data.expiresAt) : 0;
+          if (!expiresMs || expiresMs <= Date.now()) {
+            tx.update(stateDocRef, { used: true, usedAt: new Date().toISOString() });
+            return { ok: false, reason: "Sesiunea de autorizare OAuth a expirat." };
+          }
+          if (!data.adminUid || !data.adminEmail || !data.nonceHash) {
+            return { ok: false, reason: "Sesiunea de autorizare OAuth este incompletă." };
+          }
+
+          const expectedBuf = Buffer.from(data.nonceHash, "utf8");
+          const actualBuf = Buffer.from(actualNonceHash, "utf8");
+          const nonceMatches =
+            expectedBuf.length === actualBuf.length &&
+            crypto.timingSafeEqual(expectedBuf, actualBuf);
+
+          if (!nonceMatches) {
+            return {
+              ok: false,
+              reason: "Verificarea de securitate OAuth (state/browser) a eșuat.",
+            };
+          }
+
+          tx.update(stateDocRef, {
+            used: true,
+            usedAt: new Date().toISOString(),
+          });
+
+          return {
+            ok: true,
+            adminUid: data.adminUid,
+            adminEmail: data.adminEmail,
+            redirectUri: data.redirectUri || anafConfig.redirectUri,
+          };
+        }),
+      );
+    } catch {
+      console.error("[ANAF OAuth] Validarea tranzacțională a parametrului state a eșuat.");
+      return res
+        .status(500)
+        .type("html")
+        .send(
+          renderAnafOAuthCallbackHtml(
+            false,
+            "Eroare internă la validarea sesiunii OAuth.",
+          ),
+        );
+    }
+
+    if (!consumedState.ok || !consumedState.adminUid || !consumedState.adminEmail) {
+      return res
+        .status(400)
+        .type("html")
+        .send(
+          renderAnafOAuthCallbackHtml(
+            false,
+            consumedState.reason || "Verificarea parametrului OAuth state a eșuat.",
+          ),
+        );
+    }
+
+    // Exchange authorization code for JWT access/refresh tokens at official ANAF token endpoint
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const basicAuth = Buffer.from(
+        `${anafConfig.clientId}:${anafConfig.clientSecret}`,
+        "utf8",
+      ).toString("base64");
+
+      const tokenResponse = await fetch(ANAF_OAUTH_TOKEN_URL, {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: consumedState.redirectUri || anafConfig.redirectUri,
+          token_content_type: "jwt",
+        }),
+      });
+
+      const tokenPayload = (await tokenResponse.json().catch(() => null)) as {
+        access_token?: string;
+        refresh_token?: string;
+        token_type?: string;
+        expires_in?: number | string;
+        refresh_expires_in?: number | string;
+        error?: string;
+      } | null;
+
+      if (!tokenResponse.ok || !tokenPayload || typeof tokenPayload.access_token !== "string" || !tokenPayload.access_token.trim()) {
+        console.error(
+          `[ANAF OAuth] Schimbul de cod pentru token a eșuat (HTTP ${tokenResponse.status}).`,
+        );
+        await writeInvoiceAuditLog(dbInstance, {
+          action: "ANAF_OAUTH_CALLBACK_FAILED",
+          series: null,
+          entityCollection: INVOICE_COLLECTIONS.anafOAuthTokens,
+          entityId: ANAF_TOKEN_DOC_ID,
+          actorEmail: consumedState.adminEmail,
+          outcome: "error",
+          details: { httpStatus: tokenResponse.status },
+        }).catch(() => undefined);
+
+        return res
+          .status(400)
+          .type("html")
+          .send(
+            renderAnafOAuthCallbackHtml(
+              false,
+              "Schimbul codului de autorizare cu serverul ANAF a eșuat. Verificați credențialele și certificatul digital.",
+            ),
+          );
+      }
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const parsedExpiresIn =
+        typeof tokenPayload.expires_in === "number"
+          ? tokenPayload.expires_in
+          : typeof tokenPayload.expires_in === "string" && /^\d+$/.test(tokenPayload.expires_in)
+            ? Number(tokenPayload.expires_in)
+            : null;
+      const expiresAt =
+        parsedExpiresIn && parsedExpiresIn > 0
+          ? new Date(nowMs + parsedExpiresIn * 1000).toISOString()
+          : extractJwtExpirationIso(tokenPayload.access_token);
+
+      const parsedRefreshExpiresIn =
+        typeof tokenPayload.refresh_expires_in === "number"
+          ? tokenPayload.refresh_expires_in
+          : typeof tokenPayload.refresh_expires_in === "string" &&
+              /^\d+$/.test(tokenPayload.refresh_expires_in)
+            ? Number(tokenPayload.refresh_expires_in)
+            : null;
+      const refreshExpiresAt =
+        parsedRefreshExpiresIn && parsedRefreshExpiresIn > 0
+          ? new Date(nowMs + parsedRefreshExpiresIn * 1000).toISOString()
+          : typeof tokenPayload.refresh_token === "string" && tokenPayload.refresh_token.trim()
+            ? extractJwtExpirationIso(tokenPayload.refresh_token)
+            : null;
+
+      const encryptedAccessToken = encryptAnafTokenSecret(
+        tokenPayload.access_token.trim(),
+        anafConfig.encryptionKey,
+      );
+      const encryptedRefreshToken =
+        typeof tokenPayload.refresh_token === "string" && tokenPayload.refresh_token.trim()
+          ? encryptAnafTokenSecret(
+              tokenPayload.refresh_token.trim(),
+              anafConfig.encryptionKey,
+            )
+          : null;
+
+      const tokenDoc: AnafOAuthTokenDocument = {
+        id: ANAF_TOKEN_DOC_ID,
+        status: "authorized",
+        tokenType:
+          typeof tokenPayload.token_type === "string" && tokenPayload.token_type.trim()
+            ? tokenPayload.token_type.trim()
+            : "Bearer",
+        redirectUri: consumedState.redirectUri || anafConfig.redirectUri,
+        connectedAt: nowIso,
+        updatedAt: nowIso,
+        connectedByUid: consumedState.adminUid,
+        connectedByEmail: consumedState.adminEmail,
+        expiresAt,
+        expiresInSeconds: parsedExpiresIn,
+        hasRefreshToken: Boolean(encryptedRefreshToken),
+        refreshExpiresAt,
+        encryptedAccessToken,
+        encryptedRefreshToken,
+      };
+
+      await withFirestoreTimeout(
+        refs.anafOAuthTokens.doc(ANAF_TOKEN_DOC_ID).set(tokenDoc, { merge: false }),
+      );
+
+      await writeInvoiceAuditLog(dbInstance, {
+        action: "ANAF_OAUTH_CONNECTED",
+        series: null,
+        entityCollection: INVOICE_COLLECTIONS.anafOAuthTokens,
+        entityId: ANAF_TOKEN_DOC_ID,
+        actorEmail: consumedState.adminEmail,
+        outcome: "success",
+        details: {
+          hasRefreshToken: tokenDoc.hasRefreshToken,
+          expiresAt: tokenDoc.expiresAt,
+        },
+      }).catch(() => undefined);
+
+      return res
+        .status(200)
+        .type("html")
+        .send(
+          renderAnafOAuthCallbackHtml(
+            true,
+            "Conectarea OAuth 2.0 cu ANAF e-Factura a reușit. Această fereastră se va închide automat.",
+          ),
+        );
+    } catch {
+      console.error("[ANAF OAuth] Eroare de rețea/server la schimbul token-ului ANAF.");
+      return res
+        .status(500)
+        .type("html")
+        .send(
+          renderAnafOAuthCallbackHtml(
+            false,
+            "A apărut o eroare la comunicarea cu serverul ANAF. Reîncercați din panoul administratorului.",
+          ),
+        );
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  },
+);
+
+// 3. GET /api/anaf/status — Verify ANAF OAuth connection & token expiration (admin only)
+app.get(
+  "/api/anaf/status",
+  rejectCrossOriginIfPresent,
+  requireFirebaseAuth,
+  requireClinicAdmin,
+  createRateLimiter(30, 60_000),
+  async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const checkedAt = new Date().toISOString();
+    const anafConfig = getAnafOAuthConfig();
+
+    if (!anafConfig.configured) {
+      return res.status(200).json({
+        success: true,
+        configured: false,
+        connected: false,
+        status: "unconfigured",
+        statusLabel: "ANAF neconfigurat",
+        redirectUri: anafConfig.redirectUri,
+        expectedRedirectUri: ANAF_PRODUCTION_CALLBACK_URL,
+        missingEnvVars: anafConfig.missingEnvVars,
+        configError:
+          anafConfig.configError && anafConfig.configError !== "ANAF neconfigurat"
+            ? anafConfig.configError
+            : undefined,
+        expiresAt: null,
+        refreshExpiresAt: null,
+        hasRefreshToken: false,
+        connectedAt: null,
+        connectedByEmail: null,
+        timestamp: checkedAt,
+      });
+    }
+
+    const initResult = await getInvoiceFirebase();
+    if (
+      !initResult.ok ||
+      !initResult.invoiceDb ||
+      initResult.projectId !== EXPECTED_INVOICE_PROJECT_ID
+    ) {
+      return res.status(200).json({
+        success: false,
+        configured: true,
+        connected: false,
+        status: "db_unavailable",
+        statusLabel: "Baza de date de facturare indisponibilă",
+        redirectUri: anafConfig.redirectUri,
+        expectedRedirectUri: ANAF_PRODUCTION_CALLBACK_URL,
+        missingEnvVars: [],
+        expiresAt: null,
+        refreshExpiresAt: null,
+        hasRefreshToken: false,
+        connectedAt: null,
+        connectedByEmail: null,
+        error:
+          initResult.message ||
+          "Nu s-a putut verifica starea token-ului ANAF în optical-facturare.",
+        timestamp: checkedAt,
+      });
+    }
+
+    try {
+      const refs = getInvoiceCollectionRefs(initResult.invoiceDb);
+      const tokenSnap = await withFirestoreTimeout<any>(
+        refs.anafOAuthTokens.doc(ANAF_TOKEN_DOC_ID).get(),
+      );
+
+      if (!tokenSnap?.exists) {
+        return res.status(200).json({
+          success: true,
+          configured: true,
+          connected: false,
+          status: "not_connected",
+          statusLabel: "Neautorizat ANAF",
+          redirectUri: anafConfig.redirectUri,
+          expectedRedirectUri: ANAF_PRODUCTION_CALLBACK_URL,
+          missingEnvVars: [],
+          expiresAt: null,
+          refreshExpiresAt: null,
+          hasRefreshToken: false,
+          connectedAt: null,
+          connectedByEmail: null,
+          timestamp: checkedAt,
+        });
+      }
+
+      const data = tokenSnap.data() as Partial<AnafOAuthTokenDocument>;
+      const hasEncryptedToken = Boolean(
+        data?.encryptedAccessToken &&
+          typeof data.encryptedAccessToken.ciphertext === "string" &&
+          data.encryptedAccessToken.ciphertext.length > 0,
+      );
+      const expiresMs = data.expiresAt ? Date.parse(data.expiresAt) : NaN;
+      const nowMs = Date.now();
+      const isExpired =
+        !hasEncryptedToken ||
+        data.status !== "authorized" ||
+        (Number.isFinite(expiresMs) && expiresMs <= nowMs);
+      const remainingSeconds =
+        Number.isFinite(expiresMs) && expiresMs > nowMs
+          ? Math.floor((expiresMs - nowMs) / 1000)
+          : 0;
+
+      return res.status(200).json({
+        success: true,
+        configured: true,
+        connected: !isExpired,
+        status: isExpired ? "expired" : "connected",
+        statusLabel: isExpired ? "Token ANAF expirat" : "Conectat la ANAF",
+        redirectUri: data.redirectUri || anafConfig.redirectUri,
+        expectedRedirectUri: ANAF_PRODUCTION_CALLBACK_URL,
+        missingEnvVars: [],
+        tokenType: data.tokenType || "Bearer",
+        expiresAt: data.expiresAt || null,
+        remainingSeconds,
+        refreshExpiresAt: data.refreshExpiresAt || null,
+        hasRefreshToken: Boolean(data.hasRefreshToken),
+        connectedAt: data.connectedAt || null,
+        connectedByEmail: data.connectedByEmail || null,
+        timestamp: checkedAt,
+      });
+    } catch {
+      console.error("[ANAF OAuth] Citirea stării conexiunii ANAF a eșuat.");
+      return res.status(500).json({
+        success: false,
+        configured: true,
+        connected: false,
+        status: "error",
+        statusLabel: "Eroare verificare ANAF",
+        redirectUri: anafConfig.redirectUri,
+        expectedRedirectUri: ANAF_PRODUCTION_CALLBACK_URL,
+        missingEnvVars: [],
+        error: "Nu s-a putut citi starea autorizării ANAF din Firestore.",
+        timestamp: checkedAt,
+      });
+    }
+  },
+);
+
+// ============================================================================
+// Contabil (Accountant) Read-Only Facturare Authentication & SPV Data Access
+// ============================================================================
+// Strictly limited to pre-authenticated email p.mary57@yahoo.com.
+// Password verification uses salted PBKDF2-HMAC-SHA256 + timingSafeEqual.
+// Only accepts lowercase 'c' or uppercase 'C' as the initial character.
+// ============================================================================
+
+const AUTHORIZED_ACCOUNTANT_EMAIL = "p.mary57@yahoo.com";
+const CONTABIL_PASSWORD_HASH =
+  "pbkdf2_sha256$100000$25378ef3b052fccef87482145a2f20ed$486f22672c6e9655ea0b9acd4e53b41d029e05dd0fc670e2fd3acefd230bf60a";
+
+const contabilLoginAttempts = new Map<
+  string,
+  { failures: number; lockedUntil: number; updatedAt: number }
+>();
+
+function verifyContabilPassword(rawPassword: unknown): boolean {
+  if (typeof rawPassword !== "string") return false;
+  const trimmed = rawPassword.trim();
+  if (!trimmed || trimmed.length > 128) return false;
+
+  // Accept strictly lowercase 'c' or uppercase 'C' for the first character only
+  const firstChar = trimmed.charAt(0);
+  const normalized =
+    (firstChar === "C" || firstChar === "c" ? "c" : firstChar) +
+    trimmed.slice(1);
+
+  const parts = CONTABIL_PASSWORD_HASH.split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256") return false;
+  const iterations = parseInt(parts[1], 10);
+  const salt = parts[2];
+  const expectedHex = parts[3];
+  if (!Number.isFinite(iterations) || !salt || !expectedHex) return false;
+
+  try {
+    const derived = crypto.pbkdf2Sync(normalized, salt, iterations, 32, "sha256");
+    const expected = Buffer.from(expectedHex, "hex");
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+app.post(
+  "/api/contabil/login",
+  rejectCrossOriginIfPresent,
+  requireFirebaseAuth,
+  createRateLimiter(20, 60_000),
+  async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+
+    const fbUser = (req as any).firebaseUser;
+    const email =
+      typeof fbUser?.email === "string" ? fbUser.email.toLowerCase().trim() : "";
+    const isEmailVerified = fbUser?.claims?.email_verified === true;
+
+    const isAllowedForContabil =
+      email === AUTHORIZED_ACCOUNTANT_EMAIL || email === "alibabamosu@gmail.com";
+
+    if (!isEmailVerified || !isAllowedForContabil) {
+      return res.status(403).json({
+        success: false,
+        authorized: false,
+        error: `Acces refuzat: utilizatorul contabil se poate conecta exclusiv cu adresele ${AUTHORIZED_ACCOUNTANT_EMAIL} sau alibabamosu@gmail.com.`,
+      });
+    }
+
+    const now = Date.now();
+    if (contabilLoginAttempts.size > 300) {
+      for (const [k, v] of contabilLoginAttempts.entries()) {
+        if (now - v.updatedAt > 15 * 60_000) {
+          contabilLoginAttempts.delete(k);
+        }
+      }
+    }
+
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const attemptKey = `${fbUser.uid || email}|${ip}`;
+    const existing = contabilLoginAttempts.get(attemptKey);
+    if (existing && existing.lockedUntil > now) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((existing.lockedUntil - now) / 1000),
+      );
+      return res.status(429).json({
+        success: false,
+        authorized: false,
+        locked: true,
+        retryAfterSeconds,
+        error: `Prea multe încercări eșuate. Încercați din nou în ${retryAfterSeconds} secunde.`,
+      });
+    }
+
+    const password = (req.body as any)?.password;
+    if (!verifyContabilPassword(password)) {
+      const failures = (existing?.failures || 0) + 1;
+      const maxAttempts = 5;
+      if (failures >= maxAttempts) {
+        const lockoutMs = 2 * 60_000;
+        contabilLoginAttempts.set(attemptKey, {
+          failures: 0,
+          lockedUntil: now + lockoutMs,
+          updatedAt: now,
+        });
+        return res.status(429).json({
+          success: false,
+          authorized: false,
+          locked: true,
+          retryAfterSeconds: Math.ceil(lockoutMs / 1000),
+          error: "Prea multe încercări eșuate. Acces blocat temporar pentru 2 minute.",
+        });
+      }
+
+      contabilLoginAttempts.set(attemptKey, {
+        failures,
+        lockedUntil: 0,
+        updatedAt: now,
+      });
+      const remainingAttempts = maxAttempts - failures;
+      return res.status(401).json({
+        success: false,
+        authorized: false,
+        remainingAttempts,
+        error: `Parolă incorectă! Mai aveți ${remainingAttempts} încercări.`,
+      });
+    }
+
+    contabilLoginAttempts.delete(attemptKey);
+    return res.status(200).json({
+      success: true,
+      authorized: true,
+      role: "contabil",
+      email,
+    });
+  },
+);
+
+app.get(
+  "/api/contabil/spv-data",
+  rejectCrossOriginIfPresent,
+  requireFirebaseAuth,
+  createRateLimiter(30, 60_000),
+  async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const checkedAt = new Date().toISOString();
+
+    const fbUser = (req as any).firebaseUser;
+    const email =
+      typeof fbUser?.email === "string" ? fbUser.email.toLowerCase().trim() : "";
+    const isEmailVerified = fbUser?.claims?.email_verified === true;
+    const isAccountant = email === AUTHORIZED_ACCOUNTANT_EMAIL;
+    const isClinicAdmin =
+      email === "alibabamosu@gmail.com" ||
+      fbUser?.claims?.admin === true ||
+      fbUser?.claims?.role === "admin";
+
+    if (!isEmailVerified || (!isAccountant && !isClinicAdmin)) {
+      return res.status(403).json({
+        success: false,
+        error: "Acces interzis: această resursă este disponibilă exclusiv pentru contabilitate și administrator.",
+      });
+    }
+
+    const initResult = await getInvoiceFirebase();
+    if (
+      !initResult.ok ||
+      !initResult.invoiceDb ||
+      initResult.projectId !== EXPECTED_INVOICE_PROJECT_ID
+    ) {
+      return res.status(200).json({
+        success: true,
+        spvConfigured: false,
+        projectId: null,
+        submissions: [],
+        invoiceDbInvoices: [],
+        checkedAt,
+      });
+    }
+
+    try {
+      const refs = getInvoiceCollectionRefs(initResult.invoiceDb);
+      const [submissionsSnap, invoicesSnap] = await Promise.all([
+        withFirestoreTimeout<any>(refs.anafSubmissions.limit(500).get()),
+        withFirestoreTimeout<any>(refs.invoices.limit(500).get()),
+      ]);
+
+      const submissions = (submissionsSnap?.docs || []).map((docSnap: any) => {
+        const d = docSnap.data() || {};
+        return {
+          id: docSnap.id,
+          invoiceId: typeof d.invoiceId === "string" ? d.invoiceId : null,
+          series: typeof d.series === "string" ? d.series : null,
+          formattedNumber:
+            typeof d.formattedNumber === "string"
+              ? d.formattedNumber
+              : typeof d.invoiceNumberFormatted === "string"
+                ? d.invoiceNumberFormatted
+                : null,
+          status: typeof d.status === "string" ? d.status : "queued",
+          uploadIndex:
+            typeof d.uploadIndex === "string" || typeof d.uploadIndex === "number"
+              ? String(d.uploadIndex)
+              : null,
+          downloadId:
+            typeof d.downloadId === "string" || typeof d.downloadId === "number"
+              ? String(d.downloadId)
+              : null,
+          environment: typeof d.environment === "string" ? d.environment : null,
+          submittedAt:
+            typeof d.submittedAt === "string"
+              ? d.submittedAt
+              : typeof d.createdAt === "string"
+                ? d.createdAt
+                : null,
+          updatedAt: typeof d.updatedAt === "string" ? d.updatedAt : null,
+          errorMessage: typeof d.errorMessage === "string" ? d.errorMessage : null,
+          xmlContent:
+            typeof d.xmlContent === "string"
+              ? d.xmlContent
+              : typeof d.ublXml === "string"
+                ? d.ublXml
+                : null,
+        };
+      });
+
+      const invoiceDbInvoices = (invoicesSnap?.docs || []).map((docSnap: any) => {
+        const d = docSnap.data() || {};
+        return {
+          id: docSnap.id,
+          moduleType: d.moduleType === "medical" ? "medical" : "optical",
+          series: typeof d.series === "string" ? d.series : "",
+          number: typeof d.number === "number" ? d.number : 0,
+          invoiceNumberFormatted:
+            typeof d.formattedNumber === "string"
+              ? d.formattedNumber
+              : typeof d.invoiceNumberFormatted === "string"
+                ? d.invoiceNumberFormatted
+                : docSnap.id,
+          issueDate: typeof d.issueDate === "string" ? d.issueDate : "",
+          dueDate: typeof d.dueDate === "string" ? d.dueDate : "",
+          supplier: d.supplier || null,
+          clientType: d.clientType === "pj" ? "pj" : "pf",
+          clientName: typeof d.clientName === "string" ? d.clientName : "",
+          clientCuiOrCnp:
+            typeof d.clientCuiOrCnp === "string" ? d.clientCuiOrCnp : "",
+          clientRegCom: typeof d.clientRegCom === "string" ? d.clientRegCom : "",
+          clientAddress: typeof d.clientAddress === "string" ? d.clientAddress : "",
+          clientPhone: typeof d.clientPhone === "string" ? d.clientPhone : "",
+          clientEmail: typeof d.clientEmail === "string" ? d.clientEmail : "",
+          items: Array.isArray(d.items) ? d.items : [],
+          pricesIncludeVat: Boolean(d.pricesIncludeVat),
+          subtotalNet: typeof d.subtotalNet === "number" ? d.subtotalNet : 0,
+          totalVat: typeof d.totalVat === "number" ? d.totalVat : 0,
+          grandTotal: typeof d.grandTotal === "number" ? d.grandTotal : 0,
+          vatBreakdown: Array.isArray(d.vatBreakdown) ? d.vatBreakdown : [],
+          paymentMethod:
+            typeof d.paymentMethod === "string" ? d.paymentMethod : "Numerar",
+          status:
+            d.status === "incasata" || d.status === "anulata" ? d.status : "emisa",
+          notes: typeof d.notes === "string" ? d.notes : "",
+          spvStatus: typeof d.spvStatus === "string" ? d.spvStatus : d.anafStatus || null,
+          anafStatus: typeof d.anafStatus === "string" ? d.anafStatus : null,
+          spvUploadIndex:
+            typeof d.spvUploadIndex === "string" || typeof d.uploadIndex === "string"
+              ? String(d.spvUploadIndex || d.uploadIndex)
+              : null,
+          spvDownloadId:
+            typeof d.spvDownloadId === "string" || typeof d.downloadId === "string"
+              ? String(d.spvDownloadId || d.downloadId)
+              : null,
+          spvSentAt:
+            typeof d.spvSentAt === "string"
+              ? d.spvSentAt
+              : typeof d.anafSubmittedAt === "string"
+                ? d.anafSubmittedAt
+                : null,
+          spvXml:
+            typeof d.spvXml === "string"
+              ? d.spvXml
+              : typeof d.xmlContent === "string"
+                ? d.xmlContent
+                : null,
+          spvErrorMessage:
+            typeof d.spvErrorMessage === "string" ? d.spvErrorMessage : null,
+          createdBy: typeof d.createdBy === "string" ? d.createdBy : "",
+          createdAt: typeof d.createdAt === "string" ? d.createdAt : "",
+          updatedAt: typeof d.updatedAt === "string" ? d.updatedAt : "",
+        };
+      });
+
+      return res.status(200).json({
+        success: true,
+        spvConfigured: true,
+        projectId: EXPECTED_INVOICE_PROJECT_ID,
+        submissions,
+        invoiceDbInvoices,
+        checkedAt,
+      });
+    } catch {
+      console.error("[Contabil SPV] Eroare la citirea datelor SPV din optical-facturare.");
+      return res.status(200).json({
+        success: true,
+        spvConfigured: true,
+        projectId: EXPECTED_INVOICE_PROJECT_ID,
+        submissions: [],
+        invoiceDbInvoices: [],
+        warning: "Nu s-au putut încărca datele SPV suplimentare din optical-facturare.",
+        checkedAt,
+      });
+    }
   },
 );
 

@@ -199,12 +199,23 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     return () => clearTimeout(t);
   }, [banner]);
 
-  // Compute next sequential number for a given module from currently loaded invoices
+  // Compute next sequential number per company CUI and active series (e.g. OPT / OFT)
   const computeNextNumber = useCallback(
-    (mod: InvoiceModuleType, list: InvoiceRecord[]) => {
-      const modInvoices = list.filter((inv) => inv.moduleType === mod);
-      if (modInvoices.length === 0) return 1;
-      const maxNum = modInvoices.reduce((acc, inv) => Math.max(acc, Number(inv.number) || 0), 0);
+    (mod: InvoiceModuleType, list: InvoiceRecord[], targetSeries?: string) => {
+      const sup = INVOICE_SUPPLIERS[mod];
+      const activeSeries = (targetSeries || sup.defaultSeries).trim().toUpperCase();
+      const targetCif = sup.cif.replace(/^RO/i, "").replace(/\D/g, "");
+      const matchingInvoices = list.filter((inv) => {
+        const invSeries = (inv.series || "").trim().toUpperCase();
+        if (invSeries !== activeSeries) return false;
+        const invCif = (inv.supplier?.cif || "").replace(/^RO/i, "").replace(/\D/g, "");
+        return invCif ? invCif === targetCif : inv.moduleType === mod;
+      });
+      if (matchingInvoices.length === 0) return 1;
+      const maxNum = matchingInvoices.reduce(
+        (acc, inv) => Math.max(acc, Number(inv.number) || 0),
+        0,
+      );
       return maxNum + 1;
     },
     [],

@@ -22,6 +22,12 @@ service cloud.firestore {
              request.auth.token.email_verified == true;
     }
 
+    function isAccountant() {
+      return request.auth != null &&
+             request.auth.token.email == 'p.mary57@yahoo.com' &&
+             request.auth.token.email_verified == true;
+    }
+
     function isNonEmptyString(val, maxLen) {
       return val is string && val.size() > 0 && val.size() <= maxLen;
     }
@@ -38,7 +44,7 @@ service cloud.firestore {
     }
 
     function isValidRole(role) {
-      return role in ['admin', 'doctor1', 'doctor2', 'doctor3', 'doctor4', 'doctor5', 'frontdesk', 'seller', 'tv'];
+      return role in ['admin', 'doctor1', 'doctor2', 'doctor3', 'doctor4', 'doctor5', 'frontdesk', 'seller', 'tv', 'contabil'];
     }
 
     function isValidAppointment(data) {
@@ -335,7 +341,7 @@ service cloud.firestore {
       allow delete: if isClinicStaff() && userId != 'admin' && (!('role' in resource.data) || resource.data.role != 'admin');
     }
 
-    // Connection Logs Collection (Clinic Staff read/manage; patients can log their own sign-in)
+    // Connection Logs Collection (Clinic Staff read/manage; patients & contabil can log their own sign-in)
     match /connection_logs/{logId} {
       allow read: if isClinicStaff();
       allow create: if isValidDocId(logId) &&
@@ -343,6 +349,9 @@ service cloud.firestore {
                        (isClinicStaff() ||
                         (isVerifiedSignedIn() &&
                          request.resource.data.userRole == 'patient' &&
+                         request.resource.data.googleEmail == request.auth.token.email) ||
+                        (isAccountant() &&
+                         request.resource.data.userRole == 'contabil' &&
                          request.resource.data.googleEmail == request.auth.token.email));
       allow update, delete: if isClinicStaff() && isValidDocId(logId);
     }
@@ -392,9 +401,9 @@ service cloud.firestore {
       allow delete: if isClinicStaff() && isValidDocId(entryId);
     }
 
-    // Invoices Collection (Clinic Staff ONLY: Optical & Medical Consultation billing)
+    // Invoices Collection (Clinic Staff full access; Accountant p.mary57@yahoo.com read-only)
     match /invoices/{invoiceId} {
-      allow read: if isClinicStaff();
+      allow read: if isClinicStaff() || isAccountant();
       allow create, update: if isClinicStaff() && isValidDocId(invoiceId) && isValidInvoice(request.resource.data);
       allow delete: if isClinicStaff() && isValidDocId(invoiceId);
     }
