@@ -4,7 +4,6 @@ import path from "path";
 import crypto from "crypto";
 import nodemailer from "nodemailer";
 import dotenv from "dotenv";
-import { checkInvoiceFirestoreHealth } from "./_lib/invoiceFirebase";
 
 dotenv.config();
 
@@ -1306,9 +1305,302 @@ app.post(
 );
 
 // ==========================================
-// Secondary Firebase (optical-facturare) Health Check
-// Protected by existing Firebase Auth + Clinic Administrator verification
+// Secondary Firebase (optical-facturare) Isolated Connection & Health Check
+// Lazy-loaded exclusively on demand so existing routes (/api/verify-recaptcha, etc.)
+// never incur firebase-admin cold-start overhead or relative ESM import issues on Vercel.
 // ==========================================
+export const INVOICE_APP_NAME = "invoiceApp";
+export const EXPECTED_INVOICE_PROJECT_ID = "optical-facturare";
+
+type InvoiceFirebaseErrorCode =
+  | "MISSING_ENV"
+  | "INVALID_JSON"
+  | "INVALID_SERVICE_ACCOUNT"
+  | "PROJECT_MISMATCH"
+  | "INIT_FAILED"
+  | "FIRESTORE_ERROR";
+
+export interface InvoiceFirebaseInitResult {
+  ok: boolean;
+  invoiceApp?: any;
+  invoiceDb?: any;
+  projectId?: string;
+  code?: InvoiceFirebaseErrorCode;
+  message?: string;
+}
+
+export interface InvoiceHealthCheckResult {
+  ok: boolean;
+  status: "ok" | "unconfigured" | "project_mismatch" | "error";
+  connected: boolean;
+  appName: string;
+  projectId: string | null;
+  expectedProjectId: string;
+  projectMatched: boolean;
+  firestoreReachable: boolean;
+  latencyMs?: number;
+  errorCode?: InvoiceFirebaseErrorCode | string;
+  error?: string;
+}
+
+// Module-level cached instances to prevent repeated initialization in Vercel serverless
+export let invoiceApp: any = null;
+export let invoiceDb: any = null;
+
+function parseInvoiceServiceAccountFromEnv(): {
+  ok: boolean;
+  serviceAccount?: { projectId: string; clientEmail: string; privateKey: string };
+  projectId?: string;
+  code?: InvoiceFirebaseErrorCode;
+  message?: string;
+} {
+  const rawEnv = process.env.FIREBASE_INVOICE_SERVICE_ACCOUNT;
+  if (!rawEnv || typeof rawEnv !== "string" || rawEnv.trim().length === 0) {
+    return {
+      ok: false,
+      code: "MISSING_ENV",
+      message: "Variabila de mediu FIREBASE_INVOICE_SERVICE_ACCOUNT nu este configurată.",
+    };
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(rawEnv) as Record<string, unknown>;
+  } catch {
+    return {
+      ok: false,
+      code: "INVALID_JSON",
+      message: "Variabila de mediu FIREBASE_INVOICE_SERVICE_ACCOUNT nu conține un JSON valid.",
+    };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      code: "INVALID_SERVICE_ACCOUNT",
+      message: "Formatul credențialelor Firebase Service Account este invalid.",
+    };
+  }
+
+  const projectId = typeof parsed.project_id === "string" ? parsed.project_id.trim() : "";
+  const clientEmail = typeof parsed.client_email === "string" ? parsed.client_email.trim() : "";
+  const rawPrivateKey = typeof parsed.private_key === "string" ? parsed.private_key : "";
+
+  if (!projectId || !clientEmail || !rawPrivateKey) {
+    return {
+      ok: false,
+      code: "INVALID_SERVICE_ACCOUNT",
+      message:
+        "Credențialele Service Account nu conțin câmpurile obligatorii (project_id, client_email, private_key).",
+    };
+  }
+
+  if (projectId !== EXPECTED_INVOICE_PROJECT_ID) {
+    return {
+      ok: false,
+      code: "PROJECT_MISMATCH",
+      message: `Proiectul din Service Account nu corespunde proiectului așteptat (${EXPECTED_INVOICE_PROJECT_ID}).`,
+    };
+  }
+
+  const normalizedPrivateKey = rawPrivateKey.replace(/\\n/g, "\n");
+  return {
+    ok: true,
+    projectId,
+    serviceAccount: {
+      projectId,
+      clientEmail,
+      privateKey: normalizedPrivateKey,
+    },
+  };
+}
+
+export async function getInvoiceFirebase(): Promise<InvoiceFirebaseInitResult> {
+  try {
+    const [{ initializeApp, getApps, cert }, { getFirestore }] = await Promise.all([
+      import("firebase-admin/app"),
+      import("firebase-admin/firestore"),
+    ]);
+
+    const existingApp = getApps().find((a) => a.name === INVOICE_APP_NAME) || invoiceApp;
+    if (existingApp) {
+      const boundProjectId =
+        typeof existingApp.options?.projectId === "string"
+          ? existingApp.options.projectId.trim()
+          : "";
+      if (boundProjectId !== EXPECTED_INVOICE_PROJECT_ID) {
+        return {
+          ok: false,
+          code: "PROJECT_MISMATCH",
+          message: `Instanța ${INVOICE_APP_NAME} nu este asociată proiectului ${EXPECTED_INVOICE_PROJECT_ID}.`,
+        };
+      }
+      invoiceApp = existingApp;
+      if (!invoiceDb) {
+        invoiceDb = getFirestore(existingApp);
+      }
+      return {
+        ok: true,
+        invoiceApp: existingApp,
+        invoiceDb,
+        projectId: boundProjectId,
+      };
+    }
+
+    const credsResult = parseInvoiceServiceAccountFromEnv();
+    if (!credsResult.ok || !credsResult.serviceAccount) {
+      return {
+        ok: false,
+        code: credsResult.code || "INIT_FAILED",
+        message:
+          credsResult.message ||
+          "Credențialele Firebase Service Account nu au putut fi validate.",
+      };
+    }
+
+    const appInstance = initializeApp(
+      {
+        credential: cert(credsResult.serviceAccount),
+        projectId: EXPECTED_INVOICE_PROJECT_ID,
+      },
+      INVOICE_APP_NAME,
+    );
+    const dbInstance = getFirestore(appInstance);
+    invoiceApp = appInstance;
+    invoiceDb = dbInstance;
+
+    return {
+      ok: true,
+      invoiceApp: appInstance,
+      invoiceDb: dbInstance,
+      projectId: EXPECTED_INVOICE_PROJECT_ID,
+    };
+  } catch {
+    console.error("[InvoiceFirebase] Inițializarea instanței invoiceApp a eșuat.");
+    return {
+      ok: false,
+      code: "INIT_FAILED",
+      message: "Inițializarea conexiunii Firebase Admin pentru modulul de facturare a eșuat.",
+    };
+  }
+}
+
+export async function checkInvoiceFirestoreHealth(): Promise<InvoiceHealthCheckResult> {
+  const initResult = await getInvoiceFirebase();
+
+  if (!initResult.ok || !initResult.invoiceApp || !initResult.invoiceDb || !initResult.projectId) {
+    const status =
+      initResult.code === "MISSING_ENV"
+        ? "unconfigured"
+        : initResult.code === "PROJECT_MISMATCH"
+          ? "project_mismatch"
+          : "error";
+    return {
+      ok: false,
+      status,
+      connected: false,
+      appName: INVOICE_APP_NAME,
+      projectId: null,
+      expectedProjectId: EXPECTED_INVOICE_PROJECT_ID,
+      projectMatched: false,
+      firestoreReachable: false,
+      errorCode: initResult.code || "INIT_FAILED",
+      error:
+        initResult.message ||
+        "Conexiunea Firebase Admin pentru modulul de facturare nu este disponibilă.",
+    };
+  }
+
+  const { invoiceApp: appInstance, invoiceDb: dbInstance, projectId } = initResult;
+  const projectMatched =
+    projectId === EXPECTED_INVOICE_PROJECT_ID &&
+    appInstance.options?.projectId === EXPECTED_INVOICE_PROJECT_ID;
+
+  if (!projectMatched) {
+    return {
+      ok: false,
+      status: "project_mismatch",
+      connected: false,
+      appName: appInstance.name,
+      projectId: null,
+      expectedProjectId: EXPECTED_INVOICE_PROJECT_ID,
+      projectMatched: false,
+      firestoreReachable: false,
+      errorCode: "PROJECT_MISMATCH",
+      error: `Proiectul conectat nu corespunde proiectului așteptat (${EXPECTED_INVOICE_PROJECT_ID}).`,
+    };
+  }
+
+  const startedAt = Date.now();
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timeoutHandle = setTimeout(() => {
+        const timeoutErr = new Error("FIRESTORE_TIMEOUT");
+        (timeoutErr as any).code = "DEADLINE_EXCEEDED";
+        reject(timeoutErr);
+      }, 10_000);
+    });
+
+    await Promise.race([
+      dbInstance.collection("_healthcheck").limit(1).get(),
+      timeoutPromise,
+    ]);
+
+    return {
+      ok: true,
+      status: "ok",
+      connected: true,
+      appName: appInstance.name,
+      projectId,
+      expectedProjectId: EXPECTED_INVOICE_PROJECT_ID,
+      projectMatched: true,
+      firestoreReachable: true,
+      latencyMs: Date.now() - startedAt,
+    };
+  } catch (err: any) {
+    const rawCode =
+      typeof err?.code === "string" || typeof err?.code === "number"
+        ? String(err.code)
+        : "FIRESTORE_ERROR";
+    console.error(`[InvoiceFirebase] Verificarea Firestore a eșuat (cod: ${rawCode}).`);
+
+    let safeMessage =
+      "Nu s-a putut verifica conexiunea la baza de date Firestore optical-facturare.";
+    if (rawCode === "5" || rawCode === "NOT_FOUND") {
+      safeMessage =
+        "Baza de date Firestore (default) nu a fost găsită în proiectul optical-facturare. Verificați crearea bazei Firestore în Firebase Console.";
+    } else if (rawCode === "7" || rawCode === "PERMISSION_DENIED") {
+      safeMessage =
+        "Permisiuni insuficiente pentru contul de serviciu în Firestore (optical-facturare).";
+    } else if (rawCode === "16" || rawCode === "UNAUTHENTICATED") {
+      safeMessage =
+        "Autentificarea Service Account la proiectul optical-facturare a fost respinsă.";
+    } else if (rawCode === "4" || rawCode === "DEADLINE_EXCEEDED") {
+      safeMessage = "Conexiunea către Firestore optical-facturare a expirat (timeout).";
+    }
+
+    return {
+      ok: false,
+      status: "error",
+      connected: false,
+      appName: appInstance.name,
+      projectId,
+      expectedProjectId: EXPECTED_INVOICE_PROJECT_ID,
+      projectMatched: true,
+      firestoreReachable: false,
+      latencyMs: Date.now() - startedAt,
+      errorCode: rawCode,
+      error: safeMessage,
+    };
+  } finally {
+    if (timeoutHandle) {
+      clearTimeout(timeoutHandle);
+    }
+  }
+}
+
 function rejectCrossOriginIfPresent(
   req: express.Request,
   res: express.Response,
