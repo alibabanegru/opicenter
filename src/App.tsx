@@ -5794,6 +5794,7 @@ export default function App() {
   };
 
   const [usersLoadedFromDb, setUsersLoadedFromDb] = useState<boolean>(false);
+  const [usersLoadError, setUsersLoadError] = useState<string | null>(null);
 
   const [availableUsers, setAvailableUsers] = useState<
     { id: string; name: string; role: Role; hasPassword?: boolean; avatar?: string; email?: string; googleEmail?: string; phone?: string; patientPhone?: string; order?: number; }[]
@@ -5857,10 +5858,57 @@ export default function App() {
     [],
   );
 
+  const formatFirestoreLoginError = useCallback((err: any): string => {
+    const code = String(err?.code || "").toLowerCase();
+    const msg = String(err?.message || "");
+    if (code.includes("resource-exhausted") || msg.toLowerCase().includes("quota")) {
+      return "Limita zilnică Firestore a fost depășită (quota-exceeded). Verificați consola Firebase.";
+    }
+    if (code.includes("permission-denied")) {
+      return "Acces respins de Firestore (permission-denied). Verificați contul Google conectat și regulile Firestore.";
+    }
+    if (msg.toLowerCase().includes("referrer") || msg.toLowerCase().includes("api key")) {
+      return "Cheia API Firebase este blocată pentru acest domeniu (verificați HTTP referrers în Google Cloud Console).";
+    }
+    if (code.includes("unavailable") || code.includes("failed-precondition") || msg.toLowerCase().includes("offline")) {
+      return `Conexiunea la baza de date Firestore nu este disponibilă (${code || "offline"}). Verificați rețeaua sau reîncercați.`;
+    }
+    return `Eroare la citirea utilizatorilor din Firestore (${code || "unknown"}). Reîncercați sau verificați consola browserului (F12).`;
+  }, []);
+
   const refreshUsersFromFirestore = useCallback(async () => {
     if (!auth.currentUser || !isAuthorizedClinicStaffEmail(auth.currentUser.email)) return null;
+    setUsersLoadError(null);
+
+    const fetchUsersOnce = async (forceRefreshToken: boolean) => {
+      if (auth.currentUser) {
+        await auth.currentUser.getIdToken(forceRefreshToken).catch(() => null);
+      }
+      try {
+        return await getDocsFromServer(collection(db, "users"));
+      } catch (serverErr: any) {
+        const serverCode = String(serverErr?.code || "").toLowerCase();
+        // If offline/unavailable, fall back to local Firestore cache
+        if (serverCode === "unavailable" || serverCode === "failed-precondition") {
+          const cachedSnap = await getDocs(collection(db, "users")).catch(() => null);
+          if (cachedSnap && cachedSnap.docs.length > 0) {
+            return cachedSnap;
+          }
+        }
+        throw serverErr;
+      }
+    };
+
     try {
-      const snap = await getDocs(collection(db, "users")).catch(() => null);
+      let snap = null;
+      try {
+        snap = await fetchUsersOnce(false);
+      } catch {
+        // Retry once after force-refreshing the Google Firebase Auth token (handles post-popup race)
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        snap = await fetchUsersOnce(true);
+      }
+
       if (snap) {
         const dbUsers = snap.docs.map((d) => ({
           id: d.id,
@@ -5879,14 +5927,17 @@ export default function App() {
             },
           ]);
         }
+        setUsersLoadError(null);
         setUsersLoadedFromDb(true);
         return cleanUsers;
       }
-    } catch (error) {
+    } catch (error: any) {
+      console.error("Error loading staff users from Firestore:", error);
+      setUsersLoadError(formatFirestoreLoginError(error));
       handleFirestoreError(error, OperationType.GET, "users");
     }
     return null;
-  }, [updateUsersStateAndCache]);
+  }, [updateUsersStateAndCache, formatFirestoreLoginError]);
 
   const currentUserAvatar = useMemo(() => {
     if (!profile) return null;
@@ -11676,36 +11727,66 @@ export default function App() {
       let freshPassHash: string | undefined = undefined;
       let existingUserDocData: any = null;
       let resolvedDocId = user.id;
+      let firestoreReadError: any = null;
 
-      try {
-        const userDocSnap = await getDoc(doc(db, "users", user.id));
+      const extractUserCreds = (uData: any) => {
+        existingUserDocData = uData;
+        if (isPasswordHash(uData?.passHash)) {
+          freshPassHash = uData.passHash;
+        }
+        if (typeof uData?.pass === "string" && uData.pass.trim() !== "") {
+          freshPass = uData.pass.trim();
+        }
+      };
+
+      const loadUserDocForLogin = async (useServer: boolean) => {
+        const reader = useServer ? getDocFromServer : getDoc;
+        const userDocSnap = await reader(doc(db, "users", user.id));
         if (userDocSnap.exists()) {
-          const uData = userDocSnap.data();
-          existingUserDocData = uData;
-          if (isPasswordHash(uData.passHash)) {
-            freshPassHash = uData.passHash;
-          }
-          if (typeof uData.pass === "string" && uData.pass.trim() !== "") {
-            freshPass = uData.pass.trim();
-          }
-        } else if (user.id === "admin" || user.role === "admin") {
-          const adminDocSnap = await getDoc(doc(db, "users", "admin"));
+          extractUserCreds(userDocSnap.data());
+          return true;
+        }
+        if (user.id === "admin" || user.role === "admin") {
+          const adminDocSnap = await reader(doc(db, "users", "admin"));
           if (adminDocSnap.exists()) {
             resolvedDocId = "admin";
-            existingUserDocData = adminDocSnap.data();
-            if (isPasswordHash(existingUserDocData?.passHash)) {
-              freshPassHash = existingUserDocData.passHash;
-            }
-            if (
-              typeof existingUserDocData?.pass === "string" &&
-              existingUserDocData.pass.trim() !== ""
-            ) {
-              freshPass = existingUserDocData.pass.trim();
-            }
+            extractUserCreds(adminDocSnap.data());
+            return true;
+          }
+          // Fallback: locate admin document even if stored under a custom document ID
+          const adminQuerySnap = await (useServer ? getDocsFromServer : getDocs)(
+            query(collection(db, "users"), where("role", "==", "admin"), limit(1)),
+          );
+          if (!adminQuerySnap.empty) {
+            const foundDoc = adminQuerySnap.docs[0];
+            resolvedDocId = foundDoc.id;
+            extractUserCreds(foundDoc.data());
+            return true;
           }
         }
-      } catch (docErr) {
-        console.warn("Could not fetch user document for verification:", docErr);
+        return false;
+      };
+
+      try {
+        const found = await loadUserDocForLogin(false);
+        if (!found) {
+          await auth.currentUser?.getIdToken(true).catch(() => null);
+          await loadUserDocForLogin(true);
+        }
+      } catch (firstErr) {
+        try {
+          await auth.currentUser?.getIdToken(true).catch(() => null);
+          await loadUserDocForLogin(true);
+        } catch (retryErr) {
+          firestoreReadError = retryErr || firstErr;
+          console.warn("Could not fetch user document for verification:", firestoreReadError);
+        }
+      }
+
+      if (firestoreReadError && !freshPassHash && !freshPass) {
+        setLoginPermissionError(formatFirestoreLoginError(firestoreReadError));
+        setLoginError(false);
+        return;
       }
 
       const isAdminAccount =
@@ -26594,6 +26675,19 @@ export default function App() {
                 <div className="space-y-1.5">
                   {reception.map(renderCompactUserItem)}
                 </div>
+              </div>
+            ) : usersLoadError ? (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-center space-y-2">
+                <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 leading-snug">
+                  ⚠️ {usersLoadError}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => refreshUsersFromFirestore()}
+                  className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black uppercase tracking-wider cursor-pointer transition-colors"
+                >
+                  Reîncearcă încărcarea
+                </button>
               </div>
             ) : !usersLoadedFromDb ? (
               <div className="py-2 text-center text-[11px] font-semibold text-slate-400">
