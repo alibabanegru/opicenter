@@ -72,6 +72,8 @@ export interface InvoiceLineItem {
   quantity: number;
   unitPrice: number;
   vatRate: number;
+  discountPercent?: number;
+  discountAmount?: number;
   netAmount: number;
   vatAmount: number;
   totalAmount: number;
@@ -87,6 +89,8 @@ export interface InvoiceVatBreakdown {
 export interface InvoiceRecord {
   id?: string;
   moduleType: InvoiceModuleType;
+  documentType?: "standard" | "storno";
+  isTestSimulation?: boolean;
   series: string;
   number: number;
   invoiceNumberFormatted: string;
@@ -102,6 +106,7 @@ export interface InvoiceRecord {
   clientEmail: string;
   items: InvoiceLineItem[];
   pricesIncludeVat: boolean;
+  globalDiscountAmount?: number;
   subtotalNet: number;
   totalVat: number;
   grandTotal: number;
@@ -109,6 +114,12 @@ export interface InvoiceRecord {
   paymentMethod: InvoicePaymentMethod;
   status: InvoiceStatus;
   notes: string;
+  originalInvoiceRef?: {
+    invoiceId?: string;
+    invoiceNumberFormatted: string;
+    issueDate: string;
+    reason?: string;
+  } | null;
   linkedOrderNumber?: string;
   linkedPatientId?: string;
   spvStatus?:
@@ -136,8 +147,10 @@ export interface InvoiceRecord {
   spvUploadIndex?: string | null;
   spvDownloadId?: string | null;
   spvSentAt?: string | null;
+  spvLastCheckedAt?: string | null;
   spvXml?: string | null;
   spvErrorMessage?: string | null;
+  anafArchiveAvailable?: boolean;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -809,6 +822,20 @@ export const generateInvoicePdf = (
     footerY += 7;
   }
 
+  if (invoice.documentType === "storno" && invoice.originalInvoiceRef?.invoiceNumberFormatted) {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8);
+    doc.setTextColor(180, 83, 9);
+    doc.text(
+      cleanStr(
+        `DOCUMENT STORNARE / CORECTIE - Referinta factura originala: ${invoice.originalInvoiceRef.invoiceNumberFormatted} din ${invoice.originalInvoiceRef.issueDate}${invoice.originalInvoiceRef.reason ? ` (${invoice.originalInvoiceRef.reason})` : ""}`,
+      ),
+      margin,
+      footerY + 3,
+    );
+    footerY += 7;
+  }
+
   // Signatures block at bottom
   const sigY = Math.min(Math.max(footerY + 10, pageHeight - 36), pageHeight - 26);
   doc.setDrawColor(203, 213, 225);
@@ -831,14 +858,58 @@ export const generateInvoicePdf = (
   doc.setTextColor(100, 116, 139);
   doc.text(
     cleanStr(
-      "Factură valabilă fără semnătură și ștampilă conform art. 319 alin. (29) din Legea nr. 227/2015 privind Codul Fiscal.",
+      invoice.isTestSimulation
+        ? "SIMULARE TEST - DOCUMENT FARA VALOARE FISCALA - NU SE TRANSMITE CATRE ANAF SAU OBLIO."
+        : "Factură valabilă fără semnătură și ștampilă conform art. 319 alin. (29) din Legea nr. 227/2015 privind Codul Fiscal.",
     ),
     pageWidth / 2,
     pageHeight - 8,
     { align: "center" },
   );
 
+  // Prominent TEST watermark when generated in Simulation Mode
+  if (invoice.isTestSimulation) {
+    doc.setFillColor(220, 38, 38);
+    doc.rect(margin, 4, contentWidth, 7.5, "F");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9.5);
+    doc.setTextColor(255, 255, 255);
+    doc.text(
+      "TEST - FARA VALOARE FISCALA (SIMULARE INTERNA - NU SE TRANSMITE LA ANAF)",
+      pageWidth / 2,
+      9,
+      { align: "center" },
+    );
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(34);
+    doc.setTextColor(239, 68, 68);
+    try {
+      const GState = (doc as any).GState;
+      if (typeof GState === "function") {
+        doc.saveGraphicsState();
+        doc.setGState(new GState({ opacity: 0.16 }));
+        doc.text("TEST - FARA VALOARE FISCALA", pageWidth / 2, pageHeight / 2 + 12, {
+          align: "center",
+          angle: 35,
+        });
+        doc.restoreGraphicsState();
+      } else {
+        doc.text("TEST - FARA VALOARE FISCALA", pageWidth / 2, pageHeight / 2 + 12, {
+          align: "center",
+          angle: 35,
+        });
+      }
+    } catch {
+      doc.text("TEST - FARA VALOARE FISCALA", pageWidth / 2, pageHeight / 2 + 12, {
+        align: "center",
+        angle: 35,
+      });
+    }
+  }
+
   const safeClient = cleanStr(invoice.clientName || "Client").replace(/[^a-zA-Z0-9_-]+/g, "_");
-  const filename = `Factura_${invoice.invoiceNumberFormatted}_${safeClient}.pdf`;
+  const prefix = invoice.isTestSimulation ? "TEST_SIMULARE_" : "Factura_";
+  const filename = `${prefix}${invoice.invoiceNumberFormatted}_${safeClient}.pdf`;
   triggerPdfPrint(doc, filename, options?.shouldDownload ?? false);
 };

@@ -21,6 +21,8 @@ import {
 import { auth } from "../firebase";
 import { cn, type UserProfile } from "../appConstants";
 import { InvoiceCompaniesConfigPanel } from "./InvoiceCompaniesConfigPanel";
+import { InvoiceSimulationPanel } from "./InvoiceSimulationPanel";
+import { InvoiceMonitoringPanel } from "./InvoiceMonitoringPanel";
 
 interface InvoiceHealthResponse {
   success: boolean;
@@ -1084,6 +1086,12 @@ export const AnafIntegrationPanel: React.FC<AnafIntegrationPanelProps> = ({
 
       {/* Company Fiscal & Series Configuration Panel (OFT / OPT - Paralel Oblio) */}
       <InvoiceCompaniesConfigPanel darkMode={darkMode} isAdmin={isAdmin} />
+
+      {/* Admin-Only Simulation Mode Panel (TEST – FĂRĂ VALOARE FISCALĂ) */}
+      <InvoiceSimulationPanel darkMode={darkMode} isAdmin={isAdmin} />
+
+      {/* Invoice & ANAF Status Monitoring Panel */}
+      <InvoiceMonitoringPanel darkMode={darkMode} />
 
       {/* Second Panel: Autentificare OAuth 2.0 ANAF e-Factura */}
       {(() => {

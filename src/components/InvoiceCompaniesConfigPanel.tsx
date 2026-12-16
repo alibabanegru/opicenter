@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Save,
   Shield,
+  Users,
   Wallet,
   XCircle,
 } from "lucide-react";
@@ -63,6 +64,7 @@ interface CompanyFiscalConfig {
     cuiForAnaf: string;
     realTransmissionEnabled: boolean;
   };
+  allowedRoles?: string[];
   realIssuingEnabled: boolean;
   counter: CompanyConfigCounter;
   updatedAt: string | null;
@@ -92,7 +94,19 @@ interface CompanyFormState {
   anafEnvironment: "test" | "production";
   anafSubmissionMode: "manual" | "auto_after_issue";
   anafCui: string;
+  allowedRoles: string[];
 }
+
+const COMPANY_ROLE_OPTIONS: Array<{ id: string; label: string }> = [
+  { id: "admin", label: "Administrator (obligatoriu)" },
+  { id: "frontdesk", label: "Recepție" },
+  { id: "seller", label: "Vânzător Optică" },
+  { id: "doctor1", label: "Medic 1" },
+  { id: "doctor2", label: "Medic 2" },
+  { id: "doctor3", label: "Medic 3" },
+  { id: "doctor4", label: "Medic 4" },
+  { id: "doctor5", label: "Medic 5" },
+];
 
 const toFormState = (cfg: CompanyFiscalConfig): CompanyFormState => ({
   companyName: cfg.companyName || "",
@@ -121,6 +135,12 @@ const toFormState = (cfg: CompanyFiscalConfig): CompanyFormState => ({
       ? "auto_after_issue"
       : "manual",
   anafCui: cfg.anafConfig?.cuiForAnaf || cfg.cuiNormalized || "",
+  allowedRoles:
+    Array.isArray(cfg.allowedRoles) && cfg.allowedRoles.length > 0
+      ? Array.from(new Set(["admin", ...cfg.allowedRoles]))
+      : cfg.companyKey === "optinoe"
+        ? ["admin", "frontdesk", "doctor1", "doctor2", "doctor3", "doctor4", "doctor5"]
+        : ["admin", "frontdesk", "seller"],
 });
 
 const formatPreviewNumber = (
@@ -286,6 +306,7 @@ export const InvoiceCompaniesConfigPanel: React.FC<
             submissionMode: activeForm.anafSubmissionMode,
             cuiForAnaf: activeForm.anafCui,
           },
+          allowedRoles: Array.from(new Set(["admin", ...activeForm.allowedRoles])),
         }),
       });
 
@@ -932,6 +953,68 @@ export const InvoiceCompaniesConfigPanel: React.FC<
                   className={cn(inputClass, "font-mono")}
                 />
               </div>
+            </div>
+          </div>
+
+          {/* 6. Drepturi utilizatori pentru societatea selectată */}
+          <div
+            className={cn(
+              "p-5 rounded-2xl border space-y-3",
+              darkMode
+                ? "bg-slate-950/50 border-slate-800"
+                : "bg-white border-slate-200",
+            )}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                <Users className="w-4 h-4 text-purple-500" />
+                <span>6. Drepturi utilizatori per societate (emitere &amp; acces)</span>
+              </div>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                {activeForm.allowedRoles.length} roluri autorizate
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Selectați rolurile autorizate să opereze documente fiscale pe{" "}
+              <strong>{activeForm.companyName || activeConfig.shortName}</strong> (CUI{" "}
+              <span className="font-mono">{activeForm.cui}</span>). Contabilul are exclusiv acces de citire.
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {COMPANY_ROLE_OPTIONS.map((roleOpt) => {
+                const isAlwaysOn = roleOpt.id === "admin";
+                const checked = isAlwaysOn || activeForm.allowedRoles.includes(roleOpt.id);
+                return (
+                  <label
+                    key={roleOpt.id}
+                    className={cn(
+                      "flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold transition-all",
+                      checked
+                        ? darkMode
+                          ? "bg-purple-950/35 border-purple-700 text-purple-200"
+                          : "bg-purple-50 border-purple-300 text-purple-900"
+                        : darkMode
+                          ? "bg-slate-900 border-slate-800 text-slate-400"
+                          : "bg-slate-50 border-slate-200 text-slate-600",
+                      isAlwaysOn ? "opacity-85 cursor-not-allowed" : "cursor-pointer",
+                    )}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={isAlwaysOn}
+                      onChange={() => {
+                        if (isAlwaysOn) return;
+                        const next = checked
+                          ? activeForm.allowedRoles.filter((r) => r !== roleOpt.id)
+                          : [...activeForm.allowedRoles, roleOpt.id];
+                        updateField("allowedRoles", Array.from(new Set(["admin", ...next])));
+                      }}
+                      className="rounded accent-purple-600"
+                    />
+                    <span className="truncate">{roleOpt.label}</span>
+                  </label>
+                );
+              })}
             </div>
           </div>
 

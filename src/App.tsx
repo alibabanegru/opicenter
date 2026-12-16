@@ -1777,6 +1777,7 @@ export default function App() {
   const deleteConnectionLog = async (logId: string) => {
     try {
       await deleteDoc(doc(db, "connection_logs", logId));
+      setConnectionLogs((prev) => prev.filter((l) => l.id !== logId));
     } catch (err) {
       console.error("Error deleting connection log:", err);
     }
@@ -1906,10 +1907,37 @@ export default function App() {
       if (count % batchSize !== 0) {
         await batch.commit();
       }
+      setConnectionLogs([]);
     } catch (err) {
       console.error("Error clearing connection logs:", err);
     }
   };
+
+  const logConnectionThrottled = useCallback(
+    (payload: {
+      userId: string;
+      userName: string;
+      userRole: string;
+      googleEmail: string;
+      timestamp: string;
+    }) => {
+      try {
+        const key = `clinic_last_conn_log_${payload.userId}_${(payload.googleEmail || "").toLowerCase()}`;
+        const lastTs = Number(localStorage.getItem(key) || 0);
+        const now = Date.now();
+        if (lastTs > 0 && now - lastTs < 30 * 60 * 1000) {
+          return;
+        }
+        localStorage.setItem(key, String(now));
+      } catch {
+        // ignore storage errors and continue logging
+      }
+      addDoc(collection(db, "connection_logs"), payload).catch((logErr) =>
+        console.error("Eroare salvare raport conectare:", logErr),
+      );
+    },
+    [],
+  );
 
 
   const handleSetLoginTab = (tab: "staff" | "patient") => {
@@ -2072,7 +2100,7 @@ export default function App() {
           } catch {}
 
           try {
-            addDoc(collection(db, "connection_logs"), {
+            logConnectionThrottled({
               userId: "patient_" + email,
               userName: user.displayName || email,
               userRole: "patient",
@@ -3784,8 +3812,8 @@ export default function App() {
     ) {
       return;
     }
-    const thirtyDaysAgoDate = subDays(startOfDay(new Date()), 30);
-    if (isBefore(selectedDate, thirtyDaysAgoDate)) {
+    const sevenDaysAgoDate = subDays(startOfDay(new Date()), 7);
+    if (isBefore(selectedDate, sevenDaysAgoDate)) {
       const monthKey = `${selectedDate.getFullYear()}_${selectedDate.getMonth()}`;
       if (loadedArchiveMonthsRef.current.has(monthKey)) return;
       loadedArchiveMonthsRef.current.add(monthKey);
@@ -4358,12 +4386,30 @@ export default function App() {
     try {
       if (editingFrameId) {
         await updateDoc(doc(db, "frame_stock", editingFrameId), payload);
+        setFrameStockList((prev) => {
+          const next = prev.map((f) =>
+            f.id === editingFrameId ? ({ ...f, ...payload } as FrameStockItem) : f,
+          );
+          try {
+            localStorage.setItem("clinic_frame_stock_cache_v1", JSON.stringify(next));
+            localStorage.setItem("clinic_frame_stock_last_sync", String(Date.now()));
+          } catch {}
+          return next;
+        });
         await logActivity(
           "Modificare Stoc Ramă",
           `Actualizat cod ramă "${cleanCode}" (${cleanBrand}) - Stoc: ${payload.quantity} buc.`
         );
       } else {
-        await addDoc(collection(db, "frame_stock"), payload);
+        const addedRef = await addDoc(collection(db, "frame_stock"), payload);
+        setFrameStockList((prev) => {
+          const next = [{ id: addedRef.id, ...payload } as FrameStockItem, ...prev];
+          try {
+            localStorage.setItem("clinic_frame_stock_cache_v1", JSON.stringify(next));
+            localStorage.setItem("clinic_frame_stock_last_sync", String(Date.now()));
+          } catch {}
+          return next;
+        });
         await logActivity(
           "Adăugare Ramă în Stoc",
           `Adăugat cod ramă nou "${cleanCode}" (${cleanBrand}) - Stoc inițial: ${payload.quantity} buc.`
@@ -4391,9 +4437,14 @@ export default function App() {
           updatedAt: new Date().toISOString(),
         });
       });
-      setFrameStockList((prev) =>
-        prev.map((f) => (f.id === frameId ? { ...f, quantity: finalQty } : f))
-      );
+      setFrameStockList((prev) => {
+        const next = prev.map((f) => (f.id === frameId ? { ...f, quantity: finalQty } : f));
+        try {
+          localStorage.setItem("clinic_frame_stock_cache_v1", JSON.stringify(next));
+          localStorage.setItem("clinic_frame_stock_last_sync", String(Date.now()));
+        } catch {}
+        return next;
+      });
     } catch (err) {
       console.error("Eroare tranzacție modificare stoc:", err);
       handleFirestoreError(err, OperationType.WRITE, "frame_stock");
@@ -4409,6 +4460,14 @@ export default function App() {
     if (!confirmed) return;
     try {
       await deleteDoc(doc(db, "frame_stock", frameId));
+      setFrameStockList((prev) => {
+        const next = prev.filter((f) => f.id !== frameId);
+        try {
+          localStorage.setItem("clinic_frame_stock_cache_v1", JSON.stringify(next));
+          localStorage.setItem("clinic_frame_stock_last_sync", String(Date.now()));
+        } catch {}
+        return next;
+      });
       await logActivity(
         "Ștergere Ramă din Stoc",
         `Ștearsă rama cu codul "${frameCode}" din inventarul de stoc.`
@@ -9804,19 +9863,64 @@ export default function App() {
   }, [googleUser?.uid, googleUser?.email, profile?.uid, profile?.role, usersLoadedFromDb, refreshUsersFromFirestore]);
 
   const frameStockLoadedOnceRef = useRef<boolean>(false);
+  const nonGrataCacheRef = useRef<{ ts: number; data: NonGrataPatient[] } | null>(null);
 
   const ensureFrameStockLoaded = useCallback(async (force = false) => {
-    if (frameStockLoadedOnceRef.current && !force) return;
     const activeEmail = googleUser?.email || auth.currentUser?.email;
     if (!isAuthorizedClinicStaffEmail(activeEmail)) return;
     try {
+      const now = Date.now();
+      if (!force) {
+        const lastSync = Number(localStorage.getItem("clinic_frame_stock_last_sync") || 0);
+        const cachedRaw = localStorage.getItem("clinic_frame_stock_cache_v1");
+        if (cachedRaw && lastSync > 0 && now - lastSync < 30 * 60 * 1000) {
+          try {
+            const parsed = JSON.parse(cachedRaw);
+            if (Array.isArray(parsed)) {
+              frameStockLoadedOnceRef.current = true;
+              setFrameStockList(parsed);
+              return;
+            }
+          } catch {
+            // corrupted cache: fall through to fresh Firestore read
+          }
+        }
+        if (frameStockLoadedOnceRef.current) return;
+      }
       const snap = await getDocs(collection(db, "frame_stock"));
+      const fresh = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as FrameStockItem);
       frameStockLoadedOnceRef.current = true;
-      setFrameStockList(
-        snap.docs.map((d) => ({ id: d.id, ...d.data() }) as FrameStockItem),
-      );
+      setFrameStockList(fresh);
+      try {
+        localStorage.setItem("clinic_frame_stock_cache_v1", JSON.stringify(fresh));
+        localStorage.setItem("clinic_frame_stock_last_sync", String(Date.now()));
+      } catch {}
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, "frame_stock");
+    }
+  }, [googleUser?.email]);
+
+  const ensureNonGrataLoaded = useCallback(async (force = false) => {
+    const activeEmail = googleUser?.email || auth.currentUser?.email;
+    if (!isAuthorizedClinicStaffEmail(activeEmail)) return;
+    const now = Date.now();
+    if (
+      !force &&
+      nonGrataCacheRef.current &&
+      now - nonGrataCacheRef.current.ts < 30 * 60 * 1000
+    ) {
+      setNonGrataPatients(nonGrataCacheRef.current.data);
+      return;
+    }
+    try {
+      const snap = await getDocs(collection(db, "non_grata_patients"));
+      const fresh = snap.docs.map(
+        (docSnap) => ({ id: docSnap.id, ...docSnap.data() }) as NonGrataPatient,
+      );
+      nonGrataCacheRef.current = { ts: Date.now(), data: fresh };
+      setNonGrataPatients(fresh);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, "non_grata_patients");
     }
   }, [googleUser?.email]);
 
@@ -9928,11 +10032,11 @@ export default function App() {
         setAppointments([]);
       }
     } else {
-      // Clinic Staff / TV: load appointments (TV starting today, staff last 30 days + future)
+      // Clinic Staff / TV: load appointments (TV starting today, staff last 7 days + future; older months load on-demand)
       const todayStartISO = startOfDay(new Date()).toISOString();
-      const thirtyDaysAgoISO = subDays(startOfDay(new Date()), 30).toISOString();
+      const sevenDaysAgoISO = subDays(startOfDay(new Date()), 7).toISOString();
       const appointmentsStartISO =
-        profile?.role === "tv" ? todayStartISO : thirtyDaysAgoISO;
+        profile?.role === "tv" ? todayStartISO : sevenDaysAgoISO;
       unsubAppointments = onSnapshot(
         query(
           collection(db, "appointments"),
@@ -10099,11 +10203,11 @@ export default function App() {
       setMedicalRecords([]);
       setMedicalDocuments([]);
     } else {
-      // 4. Medical Records (Smart / Lazy Loading - ultimele 50 de fișe recente)
+      // 4. Medical Records (Smart / Lazy Loading - ultimele 15 fișe recente; restul se încarcă la căutare/deschidere)
       const medicalRecordsQuery = query(
         collection(db, "medicalRecords"),
         orderBy("updatedAt", "desc"),
-        limit(50)
+        limit(15)
       );
       unsubMedicalRecords = onSnapshot(
         medicalRecordsQuery,
@@ -10140,12 +10244,12 @@ export default function App() {
         }
       );
 
-      // 5. Medical Documents (Smart / Lazy Loading - ultimele 30 de zile în loc de întreaga arhivă istorică)
-      const thirtyDaysAgoDocsISO = subDays(startOfDay(new Date()), 30).toISOString();
+      // 5. Medical Documents (Smart / Lazy Loading - doar documentele de azi live; istoricul se încarcă per pacient la cerere)
+      const todayDocsStartISO = startOfDay(new Date()).toISOString();
       unsubMedicalDocuments = onSnapshot(
         query(
           collection(db, "medicalDocuments"),
-          where("date", ">=", thirtyDaysAgoDocsISO),
+          where("date", ">=", todayDocsStartISO),
         ),
         (snapshot) => {
           setMedicalDocuments((prev) => {
@@ -10177,50 +10281,16 @@ export default function App() {
         .catch(() => {});
     }
 
-    // 6. Frame Stock (skip listener on TV, Patient Portal, and Doctor screens — doctors lazy-load if needed)
-    const shouldSubscribeFrameStock =
-      !!profile?.role &&
-      profile.role !== "tv" &&
-      profile.role !== "patient" &&
-      !isDoctorProfileRole(profile.role);
-    const unsubFrameStock = shouldSubscribeFrameStock
-      ? onSnapshot(
-          collection(db, "frame_stock"),
-          (snapshot) => {
-            frameStockLoadedOnceRef.current = true;
-            setFrameStockList(
-              snapshot.docs.map(
-                (doc) => ({ id: doc.id, ...doc.data() }) as FrameStockItem
-              )
-            );
-          },
-          (error) => {
-            handleFirestoreError(error, OperationType.GET, "frame_stock");
-          }
-        )
-      : () => {};
+    // 6. Frame Stock: eliminat onSnapshot permanent -> încărcat la cerere (lazy getDocs + cache 30 min)
 
-    // 7. Persoană Non Grata (exclusively for clinic staff, NEVER loaded on TV or Patient Portal)
-    let unsubNonGrata: () => void = () => {};
+    // 7. Persoană Non Grata (cache-first 30 min getDocs în loc de onSnapshot permanent; exclusiv personal clinică)
     if (
       profile?.role &&
       profile.role !== "tv" &&
       profile.role !== "patient" &&
       !standalonePortalBypass
     ) {
-      unsubNonGrata = onSnapshot(
-        collection(db, "non_grata_patients"),
-        (snapshot) => {
-          setNonGrataPatients(
-            snapshot.docs.map(
-              (docSnap) => ({ id: docSnap.id, ...docSnap.data() }) as NonGrataPatient,
-            ),
-          );
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.GET, "non_grata_patients");
-        },
-      );
+      void ensureNonGrataLoaded(false);
     } else {
       setNonGrataPatients([]);
     }
@@ -10230,25 +10300,25 @@ export default function App() {
       unsubSlotAvailability();
       unsubMedicalRecords();
       unsubMedicalDocuments();
-      unsubFrameStock();
-      unsubNonGrata();
     };
-  }, [profile?.uid, profile?.role, standalonePortalBypass, googleUser?.uid, syncDoctorConfigsFromFirebase]);
+  }, [profile?.uid, profile?.role, standalonePortalBypass, googleUser?.uid, syncDoctorConfigsFromFirebase, ensureNonGrataLoaded]);
 
-  // Lazy-load frame_stock pentru medici doar dacă deschid efectiv o fereastră care folosește stocul de rame
+  // Lazy-load frame_stock (cu cache local 30 min) pentru personalul clinicii doar când deschide ferestrele care folosesc stocul de rame
   useEffect(() => {
-    if (!profile || !isDoctorProfileRole(profile.role)) return;
+    if (!profile || profile.role === "tv" || profile.role === "patient") return;
     if (
       isOrdersModalOpen ||
       isGlassesOrderModalOpen ||
+      isFrameModalOpen ||
       (isConfigModalOpen && configActiveTab === "frames")
     ) {
-      ensureFrameStockLoaded(false);
+      void ensureFrameStockLoaded(false);
     }
   }, [
     profile?.role,
     isOrdersModalOpen,
     isGlassesOrderModalOpen,
+    isFrameModalOpen,
     isConfigModalOpen,
     configActiveTab,
     ensureFrameStockLoaded,
@@ -10464,60 +10534,52 @@ export default function App() {
     }
   }, [roleLabelsState, profile?.uid, profile?.role]);
 
+  const fetchActivityLogs = useCallback(async () => {
+    try {
+      const q = query(
+        collection(db, "activityLogs"),
+        orderBy("timestamp", "desc"),
+        limit(50)
+      );
+      const snapshot = await getDocs(q);
+      const logs: any[] = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+      setActivityLogs(logs);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, "activityLogs");
+    }
+  }, []);
+
   useEffect(() => {
     if (!isConfigModalOpen || configActiveTab !== "audit") return;
+    void fetchActivityLogs();
+  }, [isConfigModalOpen, configActiveTab, fetchActivityLogs]);
 
-    const q = query(
-      collection(db, "activityLogs"),
-      orderBy("timestamp", "desc"),
-      limit(200)
-    );
-
-    const unsubscribe = onSnapshot(q,
-      (snapshot) => {
-        const logs: any[] = [];
-        snapshot.forEach((doc) => {
-          logs.push({ id: doc.id, ...doc.data() });
-        });
-        setActivityLogs(logs);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, "activityLogs");
+  const fetchConnectionLogs = useCallback(async () => {
+    try {
+      const q = query(
+        collection(db, "connection_logs"),
+        orderBy("timestamp", "desc"),
+        limit(50)
+      );
+      const snapshot = await getDocs(q);
+      const logs = snapshot.docs.map((d) => ({
+        id: d.id,
+        ...d.data(),
+      })) as any[];
+      setConnectionLogs(logs);
+    } catch (error: any) {
+      if (!error?.message?.toLowerCase().includes("quota")) {
+        console.error("Error fetching connection logs:", error);
       }
-    );
-
-    return () => unsubscribe();
-  }, [isConfigModalOpen, configActiveTab]);
+    }
+  }, []);
 
   useEffect(() => {
     if (profile?.role !== "admin" || !isConfigModalOpen || configActiveTab !== "settings") return;
 
     fetchBannedEmailsOnce(false);
-
-    const q = query(
-      collection(db, "connection_logs"),
-      orderBy("timestamp", "desc"),
-      limit(200)
-    );
-
-    const unsub = onSnapshot(
-      q,
-      (snapshot) => {
-        const logs = snapshot.docs.map((doc) => ({
-          id: doc.id,
-          ...doc.data(),
-        })) as any[];
-        setConnectionLogs(logs);
-      },
-      (error) => {
-        if (!error.message?.toLowerCase().includes("quota")) {
-          console.error("Error fetching connection logs in real-time:", error);
-        }
-      }
-    );
-
-    return () => unsub();
-  }, [profile?.role, isConfigModalOpen, configActiveTab]);
+    void fetchConnectionLogs();
+  }, [profile?.role, isConfigModalOpen, configActiveTab, fetchConnectionLogs]);
 
   useEffect(() => {
     localStorage.setItem("clinic_dark_mode_preference", darkMode.toString());
@@ -11792,13 +11854,13 @@ export default function App() {
 
         try {
           const loginTimestamp = new Date().toISOString();
-          addDoc(collection(db, "connection_logs"), {
+          logConnectionThrottled({
             userId: "contabil",
             userName: "contabil",
             userRole: "contabil",
             googleEmail: contabilEmail,
             timestamp: loginTimestamp,
-          }).catch(() => {});
+          });
 
           fetch("/api/notify-login", {
             method: "POST",
@@ -12029,13 +12091,13 @@ export default function App() {
           const gEmail = auth.currentUser?.email || "Nenominalizat/Direct";
           const idToken = staffIdToken || (await auth.currentUser?.getIdToken().catch(() => ""));
 
-          addDoc(collection(db, "connection_logs"), {
+          logConnectionThrottled({
             userId: selectedLoginUser,
             userName: user.name,
             userRole: user.role,
             googleEmail: gEmail,
             timestamp: loginTimestamp,
-          }).catch((logErr) => console.error("Eroare salvare raport conectare:", logErr));
+          });
 
           fetch("/api/notify-login", {
             method: "POST",
@@ -15707,9 +15769,14 @@ export default function App() {
         });
 
         if (returnSuccess) {
-          setFrameStockList((prev) =>
-            prev.map((f) => (f.id === frameId ? { ...f, quantity: finalQty } : f))
-          );
+          setFrameStockList((prev) => {
+            const next = prev.map((f) => (f.id === frameId ? { ...f, quantity: finalQty } : f));
+            try {
+              localStorage.setItem("clinic_frame_stock_cache_v1", JSON.stringify(next));
+              localStorage.setItem("clinic_frame_stock_last_sync", String(Date.now()));
+            } catch {}
+            return next;
+          });
           await logActivity(
             "Revenire Stoc Ramă (+1)",
             `Stocul pentru rama "${frameBrand ? frameBrand + " - " : ""}${frameCode || frameId}" a fost restabilit (+1 buc) datorită: ${reason}. Stoc nou: ${finalQty} buc.`
@@ -15925,9 +15992,14 @@ export default function App() {
           });
 
           if (deductedSuccess) {
-            setFrameStockList((prev) =>
-              prev.map((f) => (f.id === targetId ? { ...f, quantity: finalQty } : f))
-            );
+            setFrameStockList((prev) => {
+              const next = prev.map((f) => (f.id === targetId ? { ...f, quantity: finalQty } : f));
+              try {
+                localStorage.setItem("clinic_frame_stock_cache_v1", JSON.stringify(next));
+                localStorage.setItem("clinic_frame_stock_last_sync", String(Date.now()));
+              } catch {}
+              return next;
+            });
             activeDeductedFrameIds.push(targetId);
             await logActivity(
               "Scădere Automată Stoc Ramă",
@@ -19210,9 +19282,9 @@ export default function App() {
         : endOfWeek(selectedDate, { weekStartsOn: 1 });
 
     let sourceAppointments = appointments;
-    const thirtyDaysCutoff = subDays(startOfDay(new Date()), 30);
+    const sevenDaysCutoff = subDays(startOfDay(new Date()), 7);
     if (
-      isBefore(requiredStart, thirtyDaysCutoff) &&
+      isBefore(requiredStart, sevenDaysCutoff) &&
       !hasLoadedAllHistory &&
       !hasLoadedAppointmentsArchive
     ) {
@@ -32493,6 +32565,7 @@ export default function App() {
               currentUserRole={profile.role}
               onLogActivity={logActivity}
               onSuccess={(msg) => setSuccessMessage(msg)}
+              onChanged={() => void ensureNonGrataLoaded(true)}
             />
           )}
 
@@ -34459,8 +34532,17 @@ export default function App() {
 
                       <div className="flex items-center gap-2">
                         <span className="text-[10px] font-black bg-blue-500/10 text-blue-400 px-3 py-1.5 rounded-lg whitespace-nowrap">
-                          {connectionLogs.length} Conectări Total
+                          {connectionLogs.length} Conectări (ultimele 50)
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => void fetchConnectionLogs()}
+                          className="flex items-center gap-1 text-[10px] font-black tracking-widest uppercase bg-slate-500/10 hover:bg-slate-500/20 text-slate-600 dark:text-slate-300 border border-slate-500/25 px-3 py-1.5 rounded-lg transition-all shadow-sm cursor-pointer"
+                          title="Reîmprospătează lista de conectări"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          Reîmprospătează
+                        </button>
                         {connectionLogs.length > 0 && (
                           <button
                             onClick={clearAllConnectionLogs}
@@ -37785,6 +37867,16 @@ export default function App() {
                       <span className="text-lg font-black font-mono text-emerald-500">{auditFilteredLogs.length}</span>
                     </div>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void fetchActivityLogs()}
+                    className="px-3.5 py-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-black text-xs uppercase tracking-wider transition-all shadow-md flex items-center gap-2 cursor-pointer active:scale-95 shrink-0"
+                    title="Reîmprospătează ultimele 50 de înregistrări de audit"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    <span>Reîmprospătează</span>
+                  </button>
 
                   {profile?.role === "admin" && (
                     <button

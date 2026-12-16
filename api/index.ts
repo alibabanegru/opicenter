@@ -292,6 +292,10 @@ const KNOWN_API_ENDPOINTS = [
   "/invoice/health",
   "/invoice/write-test",
   "/invoice/companies-config",
+  "/invoice/simulate",
+  "/invoice/simulations",
+  "/invoice/monitoring",
+  "/invoice/archive-download",
   "/anaf/auth",
   "/anaf/callback",
   "/anaf/status",
@@ -1337,6 +1341,7 @@ export interface InvoiceFirebaseInitResult {
   ok: boolean;
   invoiceApp?: any;
   invoiceDb?: any;
+  invoiceStorage?: any;
   projectId?: string;
   code?: InvoiceFirebaseErrorCode;
   message?: string;
@@ -1359,6 +1364,7 @@ export interface InvoiceHealthCheckResult {
 // Module-level cached instances to prevent repeated initialization in Vercel serverless
 export let invoiceApp: any = null;
 export let invoiceDb: any = null;
+export let invoiceStorage: any = null;
 
 function parseInvoiceServiceAccountFromEnv(): {
   ok: boolean;
@@ -1430,10 +1436,18 @@ function parseInvoiceServiceAccountFromEnv(): {
 
 export async function getInvoiceFirebase(): Promise<InvoiceFirebaseInitResult> {
   try {
-    const [{ initializeApp, getApps, cert }, { getFirestore }] = await Promise.all([
-      import("firebase-admin/app"),
-      import("firebase-admin/firestore"),
-    ]);
+    const [{ initializeApp, getApps, cert }, { getFirestore }, { getStorage }] =
+      await Promise.all([
+        import("firebase-admin/app"),
+        import("firebase-admin/firestore"),
+        import("firebase-admin/storage"),
+      ]);
+
+    const configuredStorageBucket =
+      typeof process.env.FIREBASE_INVOICE_STORAGE_BUCKET === "string" &&
+      process.env.FIREBASE_INVOICE_STORAGE_BUCKET.trim()
+        ? process.env.FIREBASE_INVOICE_STORAGE_BUCKET.trim()
+        : `${EXPECTED_INVOICE_PROJECT_ID}.firebasestorage.app`;
 
     const existingApp = getApps().find((a) => a.name === INVOICE_APP_NAME) || invoiceApp;
     if (existingApp) {
@@ -1452,10 +1466,18 @@ export async function getInvoiceFirebase(): Promise<InvoiceFirebaseInitResult> {
       if (!invoiceDb) {
         invoiceDb = getFirestore(existingApp);
       }
+      if (!invoiceStorage) {
+        try {
+          invoiceStorage = getStorage(existingApp);
+        } catch {
+          invoiceStorage = null;
+        }
+      }
       return {
         ok: true,
         invoiceApp: existingApp,
         invoiceDb,
+        invoiceStorage,
         projectId: boundProjectId,
       };
     }
@@ -1475,17 +1497,26 @@ export async function getInvoiceFirebase(): Promise<InvoiceFirebaseInitResult> {
       {
         credential: cert(credsResult.serviceAccount),
         projectId: EXPECTED_INVOICE_PROJECT_ID,
+        storageBucket: configuredStorageBucket,
       },
       INVOICE_APP_NAME,
     );
     const dbInstance = getFirestore(appInstance);
+    let storageInstance: any = null;
+    try {
+      storageInstance = getStorage(appInstance);
+    } catch {
+      storageInstance = null;
+    }
     invoiceApp = appInstance;
     invoiceDb = dbInstance;
+    invoiceStorage = storageInstance;
 
     return {
       ok: true,
       invoiceApp: appInstance,
       invoiceDb: dbInstance,
+      invoiceStorage: storageInstance,
       projectId: EXPECTED_INVOICE_PROJECT_ID,
     };
   } catch {
@@ -1712,6 +1743,7 @@ app.get(
 
 export const INVOICE_COLLECTIONS = {
   invoices: "invoices",
+  testInvoices: "test_invoices",
   invoiceCounters: "invoice_counters",
   invoiceProducts: "invoice_products",
   clinicConfig: "clinic_config",
@@ -1729,6 +1761,17 @@ export type InvoiceCompanyKey = "optinoe" | "opticenter";
 export type DefaultInvoiceSeriesCode = "OFT" | "OPT";
 export type InvoiceSeriesCode = string;
 export type InvoiceSourceModule = "medical" | "optical" | "manual";
+
+export const ALLOWED_INVOICE_ROLES = [
+  "admin",
+  "frontdesk",
+  "seller",
+  "doctor1",
+  "doctor2",
+  "doctor3",
+  "doctor4",
+  "doctor5",
+] as const;
 
 export interface InvoiceCompanyDefaults {
   companyKey: InvoiceCompanyKey;
@@ -1751,6 +1794,7 @@ export interface InvoiceCompanyDefaults {
   email: string;
   phone: string;
   description: string;
+  defaultAllowedRoles: string[];
 }
 
 export const INVOICE_COMPANIES_DEFAULTS: Record<InvoiceCompanyKey, InvoiceCompanyDefaults> = {
@@ -1778,6 +1822,15 @@ export const INVOICE_COMPANIES_DEFAULTS: Record<InvoiceCompanyKey, InvoiceCompan
     phone: "0722633203",
     description:
       "Serie dedicată noului sistem de facturare (OFT) pentru funcționare în paralel cu Oblio, separată pe CUI 39902033.",
+    defaultAllowedRoles: [
+      "admin",
+      "frontdesk",
+      "doctor1",
+      "doctor2",
+      "doctor3",
+      "doctor4",
+      "doctor5",
+    ],
   },
   opticenter: {
     companyKey: "opticenter",
@@ -1801,6 +1854,7 @@ export const INVOICE_COMPANIES_DEFAULTS: Record<InvoiceCompanyKey, InvoiceCompan
     phone: "0723814024",
     description:
       "Serie dedicată noului sistem de facturare (OPT) pentru funcționare în paralel cu Oblio, separată pe CUI RO47605610.",
+    defaultAllowedRoles: ["admin", "frontdesk", "seller"],
   },
 };
 
@@ -1940,6 +1994,7 @@ export interface InvoiceClinicFiscalConfigDocument {
     cuiForAnaf: string;
     realTransmissionEnabled: boolean; // Kept false until ANAF OAuth credentials are active
   };
+  allowedRoles: string[];
   realIssuingEnabled: boolean; // Kept false until admin explicitly activates live invoicing
   updatedAt: string;
   updatedBy: string;
@@ -1971,6 +2026,8 @@ export interface InvoiceAuditLogDocument {
     | "NUMBER_ALLOCATION_BLOCKED"
     | "DUPLICATE_REQUEST_PREVENTED"
     | "INVOICE_CREATED"
+    | "SIMULATION_INVOICE_CREATED"
+    | "ARCHIVE_DOWNLOADED"
     | "PRODUCT_UPDATED"
     | "FISCAL_CONFIG_UPDATED"
     | "ANAF_SUBMISSION_ATTEMPTED"
@@ -2051,6 +2108,7 @@ export function hashInvoiceIdempotencyKey(rawKey: string): string {
 export function getInvoiceCollectionRefs(dbInstance: any) {
   return {
     invoices: dbInstance.collection(INVOICE_COLLECTIONS.invoices),
+    testInvoices: dbInstance.collection(INVOICE_COLLECTIONS.testInvoices),
     invoiceCounters: dbInstance.collection(INVOICE_COLLECTIONS.invoiceCounters),
     invoiceProducts: dbInstance.collection(INVOICE_COLLECTIONS.invoiceProducts),
     clinicConfig: dbInstance.collection(INVOICE_COLLECTIONS.clinicConfig),
@@ -2060,6 +2118,38 @@ export function getInvoiceCollectionRefs(dbInstance: any) {
     anafOAuthStates: dbInstance.collection(INVOICE_COLLECTIONS.anafOAuthStates),
     anafOAuthTokens: dbInstance.collection(INVOICE_COLLECTIONS.anafOAuthTokens),
   };
+}
+
+export function sanitizeAllowedCompanyRoles(
+  rawRoles: unknown,
+  fallbackRoles: string[],
+): string[] {
+  const validSet = new Set<string>(ALLOWED_INVOICE_ROLES);
+  const result = new Set<string>(["admin"]);
+  if (Array.isArray(rawRoles)) {
+    for (const r of rawRoles) {
+      if (typeof r === "string" && validSet.has(r.trim())) {
+        result.add(r.trim());
+      }
+    }
+  } else {
+    for (const r of fallbackRoles) {
+      if (validSet.has(r)) {
+        result.add(r);
+      }
+    }
+  }
+  return Array.from(result);
+}
+
+export function checkUserCompanyPermission(
+  role: string | undefined,
+  allowedRoles?: string[],
+): boolean {
+  if (!role) return false;
+  if (role === "admin") return true;
+  if (!Array.isArray(allowedRoles) || allowedRoles.length === 0) return false;
+  return allowedRoles.includes(role);
 }
 
 export async function writeInvoiceAuditLog(
@@ -2897,6 +2987,10 @@ function buildCompanyConfigView(
       cuiForAnaf: savedCfg?.anafConfig?.cuiForAnaf || cuiNormalized,
       realTransmissionEnabled: false,
     },
+    allowedRoles: sanitizeAllowedCompanyRoles(
+      savedCfg?.allowedRoles,
+      defaults.defaultAllowedRoles,
+    ),
     realIssuingEnabled: false,
     counter: {
       counterKey: buildInvoiceCounterDocId(cuiNormalized, series),
@@ -3262,6 +3356,10 @@ app.post(
             // Transmission stays strictly disabled until ANAF OAuth credentials are configured
             realTransmissionEnabled: false,
           },
+          allowedRoles: sanitizeAllowedCompanyRoles(
+            body.allowedRoles,
+            defaults.defaultAllowedRoles,
+          ),
           // Live invoicing stays strictly disabled in this configuration stage
           realIssuingEnabled: false,
           updatedAt: nowIso,
@@ -4557,6 +4655,1486 @@ app.get(
   },
 );
 
+// ============================================================================
+// Secondary Firebase (optical-facturare) Storage Archiving, RO_CIUS UBL 2.1,
+// Admin Simulation Mode (TEST), Invoice Monitoring & Archive Download APIs
+// Strictly self-contained (zero relative local imports for Vercel ESM).
+// ============================================================================
+
+const RO_CIUS_CUSTOMIZATION_ID =
+  "urn:cen.eu:en16931:2017#compliant#urn:efactura.mfinante.ro:CIUS-RO:1.0.1";
+const TEST_WATERMARK_LABEL = "TEST – FĂRĂ VALOARE FISCALĂ";
+
+const BACKEND_MEDICAL_PII_PATTERNS: Array<{ label: string; regex: RegExp }> = [
+  { label: "Diagnostic medical", regex: /\b(diagnostic|diagnostice|dg\.|dgn\.)\b/i },
+  { label: "Cod diagnostic CIM-10", regex: /\b[A-Z]\d{2}(?:\.\d{1,2})?\b/ },
+  {
+    label: "Afecțiune oftalmologică",
+    regex:
+      /\b(glaucom|cataract[aă]|miopie|hipermetropie|astigmatism|prezbiopie|conjunctivit[aă]|keratit[aă]|blefarit[aă]|strabism|ambliopie|retinopatie|maculopatie|dezlipire\s+de\s+retin[aă]|pterigion|uveit[aă]|nevrit[aă]|ulcer\s+cornean|keratoconus)\b/i,
+  },
+  {
+    label: "Date clinice oftalmologice (dioptrii/acuitate/TIO)",
+    regex:
+      /\b(acuitate\s+vizual[aă]|tensiune\s+intraocular[aă]|tio\b|fund\s+de\s+ochi|biomicroscopie|refractometrie|dioptri[ie]|sfer[aă]\s*[+-]?\d|cilindru\s*[+-]?\d|ax\s*\d{1,3}\s*°?|dp\s*\d{2}\s*mm|od\s*[:=]\s*[+-]?\d|os\s*[:=]\s*[+-]?\d)\b/i,
+  },
+  {
+    label: "Tratament / prescripție medicală",
+    regex:
+      /\b(tratament\s+medicamentos|re[tț]et[aă]\s+medical[aă]|anamnez[aă]|epicriz[aă]|simptom|simptome|patologie|antecedente\s+medicale)\b/i,
+  },
+];
+
+function detectBackendMedicalPii(text: string): string[] {
+  if (!text || !text.trim()) return [];
+  const found: string[] = [];
+  for (const p of BACKEND_MEDICAL_PII_PATTERNS) {
+    if (p.regex.test(text)) {
+      found.push(p.label);
+    }
+  }
+  return Array.from(new Set(found));
+}
+
+function roundFiscalMoney(val: number): number {
+  return Math.round((val + Number.EPSILON) * 100) / 100;
+}
+
+function escapeBackendXml(val: unknown): string {
+  if (val === null || val === undefined) return "";
+  return String(val)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function stripDiacriticsBackend(str: string): string {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+function resolveRoCountyIsoBackend(county?: string, address?: string): string {
+  const norm = stripDiacriticsBackend(`${county || ""} ${address || ""}`).toLowerCase();
+  const map: Array<[string, string]> = [
+    ["arges", "RO-AG"],
+    ["pitesti", "RO-AG"],
+    ["bucuresti", "RO-B"],
+    ["ilfov", "RO-IF"],
+    ["cluj", "RO-CJ"],
+    ["timis", "RO-TM"],
+    ["brasov", "RO-BV"],
+    ["iasi", "RO-IS"],
+    ["constanta", "RO-CT"],
+    ["dolj", "RO-DJ"],
+    ["prahova", "RO-PH"],
+    ["sibiu", "RO-SB"],
+    ["valcea", "RO-VL"],
+    ["dambovita", "RO-DB"],
+    ["olt", "RO-OT"],
+    ["teleorman", "RO-TR"],
+    ["gorj", "RO-GJ"],
+    ["bihor", "RO-BH"],
+    ["mures", "RO-MS"],
+    ["suceava", "RO-SV"],
+    ["galati", "RO-GL"],
+    ["bacau", "RO-BC"],
+    ["arad", "RO-AR"],
+    ["alba", "RO-AB"],
+  ];
+  for (const [kw, code] of map) {
+    if (norm.includes(kw)) return code;
+  }
+  return "RO-AG";
+}
+
+function resolveUnitCodeBackend(unit: string): string {
+  const n = stripDiacriticsBackend(unit || "").toLowerCase().trim();
+  if (n === "serv" || n === "serviciu" || n === "consult" || n === "pachet") return "E48";
+  if (n === "per" || n === "pereche") return "PR";
+  if (n === "set") return "SET";
+  if (n === "ora" || n === "ore") return "HUR";
+  return "H87";
+}
+
+function isSafeStorageObjectPath(objectPath: string): boolean {
+  if (!objectPath || objectPath.length > 320) return false;
+  if (objectPath.includes("..") || objectPath.startsWith("/")) return false;
+  return /^(invoices|simulations)\/\d{2,15}\/[A-Za-z0-9._\/-]+$/.test(objectPath);
+}
+
+interface StorageArchiveResult {
+  archived: boolean;
+  bucket: string | null;
+  path: string;
+  sha256: string;
+  sizeBytes: number;
+  error?: string;
+}
+
+async function archiveInvoiceArtifactToStorage(
+  storageInstance: any,
+  objectPath: string,
+  contentBuffer: Buffer,
+  contentType: string,
+  customMetadata: Record<string, string>,
+): Promise<StorageArchiveResult> {
+  const sha256 = crypto.createHash("sha256").update(contentBuffer).digest("hex");
+  const sizeBytes = contentBuffer.length;
+
+  if (!isSafeStorageObjectPath(objectPath)) {
+    return {
+      archived: false,
+      bucket: null,
+      path: objectPath,
+      sha256,
+      sizeBytes,
+      error: "Cale de arhivare invalidă.",
+    };
+  }
+
+  if (!storageInstance) {
+    return {
+      archived: false,
+      bucket: null,
+      path: objectPath,
+      sha256,
+      sizeBytes,
+      error: "Serviciul Firebase Storage pentru optical-facturare nu este inițializat.",
+    };
+  }
+
+  const configuredBucket =
+    typeof process.env.FIREBASE_INVOICE_STORAGE_BUCKET === "string" &&
+    process.env.FIREBASE_INVOICE_STORAGE_BUCKET.trim()
+      ? process.env.FIREBASE_INVOICE_STORAGE_BUCKET.trim()
+      : "";
+  const candidateBuckets = Array.from(
+    new Set(
+      [
+        configuredBucket,
+        `${EXPECTED_INVOICE_PROJECT_ID}.firebasestorage.app`,
+        `${EXPECTED_INVOICE_PROJECT_ID}.appspot.com`,
+      ].filter(Boolean),
+    ),
+  );
+
+  let lastErrorCode = "STORAGE_ERROR";
+  for (const bucketName of candidateBuckets) {
+    try {
+      const bucket = storageInstance.bucket(bucketName);
+      const fileRef = bucket.file(objectPath);
+      await withFirestoreTimeout(
+        fileRef.save(contentBuffer, {
+          resumable: false,
+          contentType,
+          metadata: {
+            cacheControl: "private, no-store",
+            metadata: {
+              ...customMetadata,
+              sha256,
+            },
+          },
+        }),
+        12_000,
+      );
+      return {
+        archived: true,
+        bucket: bucketName,
+        path: objectPath,
+        sha256,
+        sizeBytes,
+      };
+    } catch (err: any) {
+      const statusCode = err?.code || err?.response?.statusCode || "STORAGE_ERROR";
+      lastErrorCode = String(statusCode);
+      // Try next candidate bucket on 404/bucket-not-found
+      if (String(statusCode) === "404" || String(err?.message || "").includes("does not exist")) {
+        continue;
+      }
+      break;
+    }
+  }
+
+  console.error(
+    `[InvoiceStorage] Arhivarea documentului în Firebase Storage a eșuat (cod: ${lastErrorCode}).`,
+  );
+  return {
+    archived: false,
+    bucket: null,
+    path: objectPath,
+    sha256,
+    sizeBytes,
+    error: `Arhivarea în Firebase Storage nu a reușit (cod: ${lastErrorCode}).`,
+  };
+}
+
+async function downloadInvoiceArtifactFromStorage(
+  storageInstance: any,
+  objectPath: string,
+  preferredBucket?: string | null,
+): Promise<{ ok: boolean; buffer?: Buffer; error?: string }> {
+  if (!isSafeStorageObjectPath(objectPath) || !storageInstance) {
+    return { ok: false, error: "Cale invalidă sau Storage indisponibil." };
+  }
+  const configuredBucket =
+    typeof process.env.FIREBASE_INVOICE_STORAGE_BUCKET === "string" &&
+    process.env.FIREBASE_INVOICE_STORAGE_BUCKET.trim()
+      ? process.env.FIREBASE_INVOICE_STORAGE_BUCKET.trim()
+      : "";
+  const candidateBuckets = Array.from(
+    new Set(
+      [
+        preferredBucket || "",
+        configuredBucket,
+        `${EXPECTED_INVOICE_PROJECT_ID}.firebasestorage.app`,
+        `${EXPECTED_INVOICE_PROJECT_ID}.appspot.com`,
+      ].filter(Boolean),
+    ),
+  );
+
+  for (const bucketName of candidateBuckets) {
+    try {
+      const bucket = storageInstance.bucket(bucketName);
+      const fileRef = bucket.file(objectPath);
+      const [exists] = await withFirestoreTimeout<[boolean]>(fileRef.exists(), 8_000);
+      if (!exists) continue;
+      const [buffer] = await withFirestoreTimeout<[Buffer]>(fileRef.download(), 12_000);
+      return { ok: true, buffer };
+    } catch {
+      continue;
+    }
+  }
+  return { ok: false, error: "Fișierul solicitat nu a fost găsit în arhiva Firebase Storage." };
+}
+
+interface BackendSimLineInput {
+  name: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  vatRate: number;
+  discountPercent?: number;
+  discountAmount?: number;
+}
+
+interface BackendComputedLine extends BackendSimLineInput {
+  grossNetBeforeDiscount: number;
+  lineDiscountNet: number;
+  netAmount: number;
+  vatAmount: number;
+  totalAmount: number;
+  taxCategoryCode: "S" | "E" | "O" | "Z";
+}
+
+function buildBackendSimulationUbl(params: {
+  simNumber: string;
+  series: string;
+  companyKey: InvoiceCompanyKey;
+  supplier: {
+    name: string;
+    cui: string;
+    cuiNormalized: string;
+    regCom: string;
+    address: string;
+    city: string;
+    county: string;
+    iban: string;
+    bank: string;
+    email: string;
+    phone: string;
+    vatPayer: boolean;
+    vatExemptionNote: string;
+  };
+  documentType: "standard" | "storno";
+  originalInvoiceRef?: {
+    invoiceNumberFormatted: string;
+    issueDate: string;
+    reason?: string;
+  } | null;
+  issueDate: string;
+  dueDate: string;
+  paymentMethod: string;
+  pricesIncludeVat: boolean;
+  globalDiscountAmount: number;
+  notes: string;
+  customer: {
+    type: "pf" | "pj";
+    name: string;
+    cuiOrCnp: string;
+    regCom: string;
+    address: string;
+    city: string;
+    county: string;
+    email: string;
+    phone: string;
+  };
+  items: BackendSimLineInput[];
+}) {
+  const errors: string[] = [];
+  const medicalPiiFlags: string[] = [];
+
+  const scanField = (label: string, value: string | undefined) => {
+    const hits = detectBackendMedicalPii(value || "");
+    if (hits.length > 0) {
+      medicalPiiFlags.push(`${label}: ${hits.join(", ")}`);
+    }
+  };
+
+  if (!params.supplier.name.trim()) errors.push("Denumirea societății emitente lipsește.");
+  if (!isValidNormalizedCui(params.supplier.cuiNormalized)) {
+    errors.push("CUI-ul societății emitente este invalid.");
+  }
+  if (!isValidIsoDateOnly(params.issueDate)) errors.push("Data emiterii este invalidă.");
+  if (!isValidIsoDateOnly(params.dueDate)) errors.push("Data scadenței este invalidă.");
+  if (!params.customer.name.trim()) errors.push("Numele cumpărătorului este obligatoriu.");
+  if (params.customer.type === "pj") {
+    const buyerCuiNorm = normalizeCompanyCui(params.customer.cuiOrCnp);
+    if (!isValidNormalizedCui(buyerCuiNorm)) {
+      errors.push("Pentru persoană juridică (PJ), CUI-ul cumpărătorului este obligatoriu.");
+    }
+    if (!params.customer.address.trim()) {
+      errors.push("Pentru persoană juridică (PJ), adresa cumpărătorului este obligatorie.");
+    }
+  }
+  if (params.documentType === "storno") {
+    if (!params.originalInvoiceRef?.invoiceNumberFormatted?.trim()) {
+      errors.push("Pentru stornare / corecție (381), numărul facturii originale este obligatoriu.");
+    }
+    if (
+      !params.originalInvoiceRef?.issueDate ||
+      !isValidIsoDateOnly(params.originalInvoiceRef.issueDate)
+    ) {
+      errors.push("Pentru stornare / corecție (381), data facturii originale este obligatorie.");
+    }
+  }
+
+  scanField("Nume client", params.customer.name);
+  scanField("Adresă client", params.customer.address);
+  scanField("Observații factură", params.notes);
+  if (params.originalInvoiceRef?.reason) {
+    scanField("Motiv stornare", params.originalInvoiceRef.reason);
+  }
+
+  if (!Array.isArray(params.items) || params.items.length === 0) {
+    errors.push("Factura de simulare trebuie să conțină cel puțin o linie.");
+  } else if (params.items.length > 100) {
+    errors.push("Numărul maxim de linii per simulare este 100.");
+  }
+
+  const computedLines: BackendComputedLine[] = [];
+  (params.items || []).forEach((it, idx) => {
+    const cleanName = sanitizeShortText(it.name, 200);
+    if (!cleanName) {
+      errors.push(`Linia ${idx + 1}: denumirea produsului/serviciului este obligatorie.`);
+    }
+    scanField(`Linia ${idx + 1} (${cleanName || "fără nume"})`, cleanName);
+
+    const qty = Number(it.quantity);
+    const unitPrice = Number(it.unitPrice);
+    const vatRate = params.supplier.vatPayer ? Math.max(0, Math.min(100, Number(it.vatRate) || 0)) : 0;
+    if (!Number.isFinite(qty) || qty === 0) {
+      errors.push(`Linia ${idx + 1}: cantitatea trebuie să fie diferită de 0.`);
+    }
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+      errors.push(`Linia ${idx + 1}: prețul unitar nu poate fi negativ.`);
+    }
+
+    const absQty = Math.abs(qty || 0);
+    const sign = qty < 0 ? -1 : 1;
+    const rawUnitNet = params.pricesIncludeVat
+      ? unitPrice / (1 + vatRate / 100)
+      : unitPrice;
+    const grossNetBeforeDiscount = roundFiscalMoney(absQty * rawUnitNet);
+    const discPct = Math.max(0, Math.min(100, Number(it.discountPercent) || 0));
+    const discAmt = Math.max(0, Number(it.discountAmount) || 0);
+    const rawLineDiscount =
+      discAmt > 0 ? discAmt : discPct > 0 ? (grossNetBeforeDiscount * discPct) / 100 : 0;
+    const lineDiscountNet = roundFiscalMoney(Math.min(grossNetBeforeDiscount, rawLineDiscount));
+    const netAmount = roundFiscalMoney(sign * (grossNetBeforeDiscount - lineDiscountNet));
+    const vatAmount = roundFiscalMoney((netAmount * vatRate) / 100);
+    const totalAmount = roundFiscalMoney(netAmount + vatAmount);
+    const taxCategoryCode: "S" | "E" | "O" | "Z" =
+      vatRate > 0 ? "S" : params.supplier.vatPayer ? "E" : "O";
+
+    computedLines.push({
+      name: cleanName,
+      unit: sanitizeShortText(it.unit, 20) || "buc",
+      quantity: qty,
+      unitPrice: roundFiscalMoney(unitPrice),
+      vatRate: roundFiscalMoney(vatRate),
+      discountPercent: discPct,
+      discountAmount: lineDiscountNet,
+      grossNetBeforeDiscount: roundFiscalMoney(sign * grossNetBeforeDiscount),
+      lineDiscountNet: roundFiscalMoney(sign * lineDiscountNet),
+      netAmount,
+      vatAmount,
+      totalAmount,
+      taxCategoryCode,
+    });
+  });
+
+  if (medicalPiiFlags.length > 0) {
+    errors.push(
+      `Documentele fiscale NU pot conține date medicale sau diagnostice (${medicalPiiFlags.join("; ")}).`,
+    );
+  }
+
+  const lineExtensionTotal = roundFiscalMoney(
+    computedLines.reduce((acc, l) => acc + l.netAmount, 0),
+  );
+  const lineDiscountTotal = roundFiscalMoney(
+    computedLines.reduce((acc, l) => acc + Math.abs(l.lineDiscountNet), 0),
+  );
+  const requestedGlobalDisc = Math.max(0, roundFiscalMoney(Number(params.globalDiscountAmount) || 0));
+  const appliedGlobalDisc =
+    lineExtensionTotal > 0 ? Math.min(lineExtensionTotal, requestedGlobalDisc) : 0;
+
+  const bucketMap = new Map<
+    string,
+    { vatRate: number; taxCategoryCode: "S" | "E" | "O" | "Z"; taxableAmount: number }
+  >();
+  computedLines.forEach((l) => {
+    const key = `${l.taxCategoryCode}_${l.vatRate.toFixed(2)}`;
+    const prev = bucketMap.get(key) || {
+      vatRate: l.vatRate,
+      taxCategoryCode: l.taxCategoryCode,
+      taxableAmount: 0,
+    };
+    prev.taxableAmount = roundFiscalMoney(prev.taxableAmount + l.netAmount);
+    bucketMap.set(key, prev);
+  });
+
+  if (appliedGlobalDisc > 0 && lineExtensionTotal > 0) {
+    let remaining = appliedGlobalDisc;
+    const keys = Array.from(bucketMap.keys());
+    keys.forEach((k, idx) => {
+      const b = bucketMap.get(k)!;
+      const share =
+        idx === keys.length - 1
+          ? remaining
+          : roundFiscalMoney((appliedGlobalDisc * Math.max(0, b.taxableAmount)) / lineExtensionTotal);
+      const applied = Math.min(remaining, Math.max(0, b.taxableAmount), share);
+      b.taxableAmount = roundFiscalMoney(b.taxableAmount - applied);
+      remaining = roundFiscalMoney(remaining - applied);
+    });
+  }
+
+  const vatBreakdown = Array.from(bucketMap.values())
+    .sort((a, b) => b.vatRate - a.vatRate)
+    .map((b) => {
+      const taxAmount = roundFiscalMoney((b.taxableAmount * b.vatRate) / 100);
+      return {
+        vatRate: b.vatRate,
+        taxCategoryCode: b.taxCategoryCode,
+        taxableAmount: roundFiscalMoney(b.taxableAmount),
+        taxAmount,
+        totalWithVat: roundFiscalMoney(b.taxableAmount + taxAmount),
+      };
+    });
+
+  const subtotalNet = roundFiscalMoney(
+    vatBreakdown.reduce((acc, v) => acc + v.taxableAmount, 0),
+  );
+  const totalVat = roundFiscalMoney(vatBreakdown.reduce((acc, v) => acc + v.taxAmount, 0));
+  const grandTotal = roundFiscalMoney(subtotalNet + totalVat);
+
+  if (errors.length > 0) {
+    return {
+      valid: false as const,
+      errors,
+      medicalPiiFlags,
+      totals: {
+        lineExtensionTotal,
+        lineDiscountTotal,
+        globalDiscountTotal: appliedGlobalDisc,
+        subtotalNet,
+        totalVat,
+        grandTotal,
+        vatBreakdown,
+      },
+      computedLines,
+      xml: "",
+      checks: [] as Array<{ id: string; label: string; passed: boolean; detail: string }>,
+    };
+  }
+
+  const invoiceTypeCode = params.documentType === "storno" ? "381" : "380";
+  const supplierCuiXml = params.supplier.vatPayer
+    ? `RO${params.supplier.cuiNormalized}`
+    : params.supplier.cuiNormalized;
+  const supplierCountyIso = resolveRoCountyIsoBackend(
+    params.supplier.county,
+    params.supplier.address,
+  );
+  const buyerCountyIso = resolveRoCountyIsoBackend(
+    params.customer.county,
+    params.customer.address,
+  );
+  const rawBuyerId = (params.customer.cuiOrCnp || "").trim().toUpperCase();
+  const buyerIdForXml =
+    params.customer.type === "pj"
+      ? rawBuyerId
+      : /^\d{13}$/.test(rawBuyerId)
+        ? rawBuyerId
+        : "0000000000000";
+  const buyerIsVatPayer = params.customer.type === "pj" && rawBuyerId.startsWith("RO");
+
+  const payLower = (params.paymentMethod || "").toLowerCase();
+  const paymentMeansCode = payLower.includes("card")
+    ? "48"
+    : payLower.includes("ordin") || payLower.includes("virament") || payLower.includes("transfer")
+      ? "30"
+      : "10";
+
+  const billingReferenceXml =
+    params.documentType === "storno" && params.originalInvoiceRef?.invoiceNumberFormatted
+      ? `
+  <cac:BillingReference>
+    <cac:InvoiceDocumentReference>
+      <cbc:ID>${escapeBackendXml(params.originalInvoiceRef.invoiceNumberFormatted)}</cbc:ID>
+      <cbc:IssueDate>${escapeBackendXml(params.originalInvoiceRef.issueDate)}</cbc:IssueDate>
+    </cac:InvoiceDocumentReference>
+  </cac:BillingReference>`
+      : "";
+
+  const docAllowanceXml =
+    appliedGlobalDisc > 0
+      ? `
+  <cac:AllowanceCharge>
+    <cbc:ChargeIndicator>false</cbc:ChargeIndicator>
+    <cbc:AllowanceChargeReason>Reducere comerciala globala</cbc:AllowanceChargeReason>
+    <cbc:Amount currencyID="RON">${appliedGlobalDisc.toFixed(2)}</cbc:Amount>
+    <cac:TaxCategory>
+      <cbc:ID>${vatBreakdown[0]?.taxCategoryCode || "O"}</cbc:ID>
+      <cbc:Percent>${(vatBreakdown[0]?.vatRate || 0).toFixed(2)}</cbc:Percent>
+      <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>
+    </cac:TaxCategory>
+  </cac:AllowanceCharge>`
+      : "";
+
+  const taxSubtotalsXml = vatBreakdown
+    .map((v) => {
+      const exemptionReason =
+        v.taxCategoryCode === "O"
+          ? `\n        <cbc:TaxExemptionReasonCode>VATEX-EU-O</cbc:TaxExemptionReasonCode>\n        <cbc:TaxExemptionReason>${escapeBackendXml(
+              params.supplier.vatExemptionNote ||
+                "Societate neplatitoare de TVA conform Codului Fiscal.",
+            )}</cbc:TaxExemptionReason>`
+          : v.taxCategoryCode === "E"
+            ? `\n        <cbc:TaxExemptionReasonCode>VATEX-EU-J</cbc:TaxExemptionReasonCode>\n        <cbc:TaxExemptionReason>Operatiune scutita de TVA conform Codului Fiscal.</cbc:TaxExemptionReason>`
+            : "";
+      return `    <cac:TaxSubtotal>
+      <cbc:TaxableAmount currencyID="RON">${v.taxableAmount.toFixed(2)}</cbc:TaxableAmount>
+      <cbc:TaxAmount currencyID="RON">${v.taxAmount.toFixed(2)}</cbc:TaxAmount>
+      <cac:TaxCategory>
+        <cbc:ID>${v.taxCategoryCode}</cbc:ID>
+        <cbc:Percent>${v.vatRate.toFixed(2)}</cbc:Percent>${exemptionReason}
+        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>
+      </cac:TaxCategory>
+    </cac:TaxSubtotal>`;
+    })
+    .join("\n");
+
+  const linesXml = computedLines
+    .map((line, index) => {
+      const unitCode = resolveUnitCodeBackend(line.unit);
+      const absQty = Math.abs(line.quantity);
+      const effectiveUnitNet =
+        absQty > 0 ? Math.abs(line.grossNetBeforeDiscount) / absQty : Math.abs(line.unitPrice);
+      const lineDiscXml =
+        Math.abs(line.lineDiscountNet) > 0
+          ? `
+    <cac:AllowanceCharge>
+      <cbc:ChargeIndicator>false</cbc:ChargeIndicator>
+      <cbc:AllowanceChargeReason>Reducere comerciala linie</cbc:AllowanceChargeReason>
+      <cbc:Amount currencyID="RON">${Math.abs(line.lineDiscountNet).toFixed(2)}</cbc:Amount>
+    </cac:AllowanceCharge>`
+          : "";
+      return `  <cac:InvoiceLine>
+    <cbc:ID>${index + 1}</cbc:ID>
+    <cbc:InvoicedQuantity unitCode="${unitCode}">${line.quantity}</cbc:InvoicedQuantity>
+    <cbc:LineExtensionAmount currencyID="RON">${line.netAmount.toFixed(2)}</cbc:LineExtensionAmount>${lineDiscXml}
+    <cac:Item>
+      <cbc:Name>${escapeBackendXml(line.name)}</cbc:Name>
+      <cac:ClassifiedTaxCategory>
+        <cbc:ID>${line.taxCategoryCode}</cbc:ID>
+        <cbc:Percent>${line.vatRate.toFixed(2)}</cbc:Percent>
+        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>
+      </cac:ClassifiedTaxCategory>
+    </cac:Item>
+    <cac:Price>
+      <cbc:PriceAmount currencyID="RON">${effectiveUnitNet.toFixed(4)}</cbc:PriceAmount>
+    </cac:Price>
+  </cac:InvoiceLine>`;
+    })
+    .join("\n");
+
+  const ibanClean = (params.supplier.iban || "").replace(/\s+/g, "").toUpperCase();
+  const paymentMeansXml = `  <cac:PaymentMeans>
+    <cbc:PaymentMeansCode>${paymentMeansCode}</cbc:PaymentMeansCode>${
+      ibanClean
+        ? `
+    <cac:PayeeFinancialAccount>
+      <cbc:ID>${escapeBackendXml(ibanClean)}</cbc:ID>
+    </cac:PayeeFinancialAccount>`
+        : ""
+    }
+  </cac:PaymentMeans>`;
+
+  const noteLines = [
+    `${TEST_WATERMARK_LABEL} - Document generat in Modul de Simulare (nu consuma numere din seriile OFT/OPT si nu se transmite catre ANAF).`,
+  ];
+  if (params.notes.trim()) noteLines.push(params.notes.trim());
+  if (params.documentType === "storno" && params.originalInvoiceRef?.reason) {
+    noteLines.push(`Motiv stornare: ${params.originalInvoiceRef.reason}`);
+  }
+  const notesXml = noteLines
+    .map((n) => `  <cbc:Note>${escapeBackendXml(n)}</cbc:Note>`)
+    .join("\n");
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<!-- ${TEST_WATERMARK_LABEL} | SIMULARE INTERNA | NU SE TRANSMITE CATRE ANAF/SPV -->
+<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+         xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+         xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cbc:CustomizationID>${RO_CIUS_CUSTOMIZATION_ID}</cbc:CustomizationID>
+  <cbc:ID>${escapeBackendXml(params.simNumber)}</cbc:ID>
+  <cbc:IssueDate>${escapeBackendXml(params.issueDate)}</cbc:IssueDate>
+  <cbc:DueDate>${escapeBackendXml(params.dueDate)}</cbc:DueDate>
+  <cbc:InvoiceTypeCode>${invoiceTypeCode}</cbc:InvoiceTypeCode>
+${notesXml}
+  <cbc:DocumentCurrencyCode>RON</cbc:DocumentCurrencyCode>${billingReferenceXml}
+  <cac:AccountingSupplierParty>
+    <cac:Party>
+      <cac:PostalAddress>
+        <cbc:StreetName>${escapeBackendXml(params.supplier.address || "Sediu social")}</cbc:StreetName>
+        <cbc:CityName>${escapeBackendXml(params.supplier.city || "Pitesti")}</cbc:CityName>
+        <cbc:CountrySubentity>${supplierCountyIso}</cbc:CountrySubentity>
+        <cac:Country><cbc:IdentificationCode>RO</cbc:IdentificationCode></cac:Country>
+      </cac:PostalAddress>
+      <cac:PartyTaxScheme>
+        <cbc:CompanyID>${escapeBackendXml(supplierCuiXml)}</cbc:CompanyID>
+        <cac:TaxScheme><cbc:ID>${params.supplier.vatPayer ? "VAT" : "NONE"}</cbc:ID></cac:TaxScheme>
+      </cac:PartyTaxScheme>
+      <cac:PartyLegalEntity>
+        <cbc:RegistrationName>${escapeBackendXml(params.supplier.name)}</cbc:RegistrationName>
+        <cbc:CompanyID>${escapeBackendXml(params.supplier.regCom || supplierCuiXml)}</cbc:CompanyID>
+      </cac:PartyLegalEntity>
+    </cac:Party>
+  </cac:AccountingSupplierParty>
+  <cac:AccountingCustomerParty>
+    <cac:Party>
+      <cac:PostalAddress>
+        <cbc:StreetName>${escapeBackendXml(params.customer.address || "Romania")}</cbc:StreetName>
+        <cbc:CityName>${escapeBackendXml(params.customer.city || "Pitesti")}</cbc:CityName>
+        <cbc:CountrySubentity>${buyerCountyIso}</cbc:CountrySubentity>
+        <cac:Country><cbc:IdentificationCode>RO</cbc:IdentificationCode></cac:Country>
+      </cac:PostalAddress>${
+        buyerIsVatPayer
+          ? `
+      <cac:PartyTaxScheme>
+        <cbc:CompanyID>${escapeBackendXml(buyerIdForXml)}</cbc:CompanyID>
+        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>
+      </cac:PartyTaxScheme>`
+          : ""
+      }
+      <cac:PartyLegalEntity>
+        <cbc:RegistrationName>${escapeBackendXml(params.customer.name)}</cbc:RegistrationName>
+        <cbc:CompanyID>${escapeBackendXml(buyerIdForXml)}</cbc:CompanyID>
+      </cac:PartyLegalEntity>
+    </cac:Party>
+  </cac:AccountingCustomerParty>
+${paymentMeansXml}${docAllowanceXml}
+  <cac:TaxTotal>
+    <cbc:TaxAmount currencyID="RON">${totalVat.toFixed(2)}</cbc:TaxAmount>
+${taxSubtotalsXml}
+  </cac:TaxTotal>
+  <cac:LegalMonetaryTotal>
+    <cbc:LineExtensionAmount currencyID="RON">${lineExtensionTotal.toFixed(2)}</cbc:LineExtensionAmount>
+    <cbc:TaxExclusiveAmount currencyID="RON">${subtotalNet.toFixed(2)}</cbc:TaxExclusiveAmount>
+    <cbc:TaxInclusiveAmount currencyID="RON">${grandTotal.toFixed(2)}</cbc:TaxInclusiveAmount>${
+      appliedGlobalDisc > 0
+        ? `\n    <cbc:AllowanceTotalAmount currencyID="RON">${appliedGlobalDisc.toFixed(2)}</cbc:AllowanceTotalAmount>`
+        : ""
+    }
+    <cbc:PayableAmount currencyID="RON">${grandTotal.toFixed(2)}</cbc:PayableAmount>
+  </cac:LegalMonetaryTotal>
+${linesXml}
+</Invoice>
+`;
+
+  const mathReconciles =
+    Math.abs(roundFiscalMoney(lineExtensionTotal - appliedGlobalDisc) - subtotalNet) <= 0.02 &&
+    Math.abs(roundFiscalMoney(subtotalNet + totalVat) - grandTotal) <= 0.02;
+
+  const checks = [
+    {
+      id: "ro_cius",
+      label: "Identificator profil RO_CIUS 1.0.1 (UBL 2.1)",
+      passed: xml.includes(RO_CIUS_CUSTOMIZATION_ID),
+      detail: RO_CIUS_CUSTOMIZATION_ID,
+    },
+    {
+      id: "issuer_cui_series",
+      label: "Asociere emitent CUI + Serie de simulare izolată",
+      passed:
+        params.simNumber.startsWith(`SIM-${params.series}-`) &&
+        isValidNormalizedCui(params.supplier.cuiNormalized),
+      detail: `${params.supplier.name} (CUI ${params.supplier.cui}) • Nr. test ${params.simNumber}`,
+    },
+    {
+      id: "math_reconciliation",
+      label: "Reconciliere calcule Net, Reduceri, TVA multi-cotă și Total",
+      passed: mathReconciles,
+      detail: `Net ${subtotalNet.toFixed(2)} + TVA ${totalVat.toFixed(2)} = ${grandTotal.toFixed(2)} RON`,
+    },
+    {
+      id: "buyer_compliance",
+      label:
+        params.customer.type === "pj"
+          ? "Date cumpărător Persoană Juridică (PJ)"
+          : "Date cumpărător Persoană Fizică (B2C RO_CIUS)",
+      passed: Boolean(params.customer.name.trim() && buyerIdForXml),
+      detail: `${params.customer.name} (${buyerIdForXml})`,
+    },
+    {
+      id: "no_medical_pii",
+      label: "Lipsă date medicale / diagnostice în documentul fiscal",
+      passed: medicalPiiFlags.length === 0,
+      detail: "Verificat server-side: 0 date clinice/diagnostice detectate.",
+    },
+    {
+      id: "storno_ref",
+      label:
+        params.documentType === "storno"
+          ? "Referință factură originală (BillingReference / cod 381)"
+          : "Tip document fiscal standard (cod 380)",
+      passed:
+        params.documentType === "standard" ||
+        (xml.includes("<cac:BillingReference>") &&
+          xml.includes("<cbc:InvoiceTypeCode>381</cbc:InvoiceTypeCode>")),
+      detail:
+        params.documentType === "storno"
+          ? `Storno 381 → Ref. ${params.originalInvoiceRef?.invoiceNumberFormatted} (${params.originalInvoiceRef?.issueDate})`
+          : "Factură comercială standard (380)",
+    },
+    {
+      id: "test_isolation",
+      label: "Izolare mod TEST (fără consum OFT/OPT, fără transmitere ANAF/Oblio)",
+      passed: xml.includes(TEST_WATERMARK_LABEL),
+      detail: "Salvat exclusiv în test_invoices și simulations/{CUI}/",
+    },
+  ];
+
+  return {
+    valid: true as const,
+    errors: [] as string[],
+    medicalPiiFlags: [] as string[],
+    totals: {
+      lineExtensionTotal,
+      lineDiscountTotal,
+      globalDiscountTotal: appliedGlobalDisc,
+      subtotalNet,
+      totalVat,
+      grandTotal,
+      vatBreakdown,
+    },
+    computedLines,
+    xml,
+    checks,
+  };
+}
+
+// 1. POST /api/invoice/simulate — Admin-only Simulation Mode (TEST – FĂRĂ VALOARE FISCALĂ)
+app.post(
+  "/api/invoice/simulate",
+  rejectCrossOriginIfPresent,
+  requireFirebaseAuth,
+  requireClinicAdmin,
+  createRateLimiter(20, 60_000),
+  async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const actorEmail =
+      typeof (req as any).firebaseUser?.email === "string"
+        ? String((req as any).firebaseUser.email).trim()
+        : "admin";
+
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<
+      string,
+      any
+    >;
+    const rawCompanyKey = body.companyKey;
+    if (rawCompanyKey !== "optinoe" && rawCompanyKey !== "opticenter") {
+      return res.status(400).json({
+        success: false,
+        error: "Societatea emitentă este invalidă (permise: optinoe, opticenter).",
+      });
+    }
+    const companyKey: InvoiceCompanyKey = rawCompanyKey;
+    const defaults = INVOICE_COMPANIES_DEFAULTS[companyKey];
+
+    const initResult = await getInvoiceFirebase();
+    if (
+      !initResult.ok ||
+      !initResult.invoiceDb ||
+      initResult.projectId !== EXPECTED_INVOICE_PROJECT_ID
+    ) {
+      return res.status(503).json({
+        success: false,
+        error:
+          initResult.message ||
+          "Conexiunea la baza de date optical-facturare nu este disponibilă.",
+      });
+    }
+
+    const dbInstance = initResult.invoiceDb;
+    const refs = getInvoiceCollectionRefs(dbInstance);
+
+    // Load persisted company fiscal configuration (fallback to defaults if not saved yet)
+    let savedCfg: Partial<InvoiceClinicFiscalConfigDocument> | null = null;
+    try {
+      const cfgSnap = await withFirestoreTimeout<any>(
+        refs.clinicConfig.doc(buildCompanyConfigDocId(defaults.cuiNormalized)).get(),
+      );
+      if (cfgSnap?.exists) {
+        savedCfg = cfgSnap.data() as Partial<InvoiceClinicFiscalConfigDocument>;
+      }
+    } catch {
+      savedCfg = null;
+    }
+
+    const supplierCui = savedCfg?.cui || defaults.cui;
+    const supplierCuiNorm = normalizeCompanyCui(supplierCui) || defaults.cuiNormalized;
+    const series = savedCfg?.series
+      ? normalizeInvoiceSeries(savedCfg.series)
+      : defaults.defaultSeries;
+
+    const supplierSnapshot = {
+      name: savedCfg?.companyName || defaults.companyName,
+      cui: supplierCui,
+      cuiNormalized: supplierCuiNorm,
+      regCom: savedCfg?.regCom ?? defaults.regCom,
+      address: savedCfg?.address ?? defaults.address,
+      city: savedCfg?.city ?? defaults.city,
+      county: savedCfg?.county ?? defaults.county,
+      iban: savedCfg?.iban ?? defaults.iban,
+      bank: savedCfg?.bank ?? defaults.bank,
+      email: savedCfg?.email ?? defaults.email,
+      phone: savedCfg?.phone ?? defaults.phone,
+      vatPayer: typeof savedCfg?.vatPayer === "boolean" ? savedCfg.vatPayer : defaults.vatPayer,
+      vatExemptionNote: savedCfg?.vatExemptionNote ?? defaults.vatExemptionNote,
+    };
+
+    const documentType: "standard" | "storno" =
+      body.documentType === "storno" ? "storno" : "standard";
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const issueDate = sanitizeShortText(body.issueDate, 20) || todayIso;
+    const dueDate = sanitizeShortText(body.dueDate, 20) || issueDate;
+    const paymentMethod = sanitizeShortText(body.paymentMethod, 60) || "Ordin de plată";
+    const pricesIncludeVat = Boolean(body.pricesIncludeVat);
+    const globalDiscountAmount = Number(body.globalDiscountAmount) || 0;
+    const notes = sanitizeShortText(body.notes, 800);
+
+    const rawCustomer =
+      body.customer && typeof body.customer === "object" ? body.customer : {};
+    const customer = {
+      type: (rawCustomer.type === "pj" ? "pj" : "pf") as "pf" | "pj",
+      name: sanitizeShortText(rawCustomer.name, 200),
+      cuiOrCnp: sanitizeShortText(rawCustomer.cuiOrCnp, 40),
+      regCom: sanitizeShortText(rawCustomer.regCom, 60),
+      address: sanitizeShortText(rawCustomer.address, 300),
+      city: sanitizeShortText(rawCustomer.city, 100) || "Pitești",
+      county: sanitizeShortText(rawCustomer.county, 100) || "Argeș",
+      email: sanitizeShortText(rawCustomer.email, 160),
+      phone: sanitizeShortText(rawCustomer.phone, 40),
+    };
+
+    const originalInvoiceRef =
+      documentType === "storno" &&
+      body.originalInvoiceRef &&
+      typeof body.originalInvoiceRef === "object"
+        ? {
+            invoiceNumberFormatted: sanitizeShortText(
+              body.originalInvoiceRef.invoiceNumberFormatted,
+              60,
+            ),
+            issueDate: sanitizeShortText(body.originalInvoiceRef.issueDate, 20),
+            reason: sanitizeShortText(body.originalInvoiceRef.reason, 300),
+          }
+        : null;
+
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    const items: BackendSimLineInput[] = rawItems.map((it: any) => ({
+      name: sanitizeShortText(it?.name, 200),
+      unit: sanitizeShortText(it?.unit, 20) || "buc",
+      quantity: Number(it?.quantity),
+      unitPrice: Number(it?.unitPrice),
+      vatRate: Number(it?.vatRate) || 0,
+      discountPercent: Number(it?.discountPercent) || 0,
+      discountAmount: Number(it?.discountAmount) || 0,
+    }));
+
+    // Strictly isolated simulation number (NEVER touches invoice_counters)
+    const compactDate = issueDate.replace(/-/g, "");
+    const suffix = crypto.randomBytes(2).toString("hex").toUpperCase();
+    const simNumber = `SIM-${series}-${compactDate}-${suffix}`;
+
+    const built = buildBackendSimulationUbl({
+      simNumber,
+      series,
+      companyKey,
+      supplier: supplierSnapshot,
+      documentType,
+      originalInvoiceRef,
+      issueDate,
+      dueDate,
+      paymentMethod,
+      pricesIncludeVat,
+      globalDiscountAmount,
+      notes,
+      customer,
+      items,
+    });
+
+    if (!built.valid) {
+      return res.status(400).json({
+        success: false,
+        error: built.errors[0] || "Validarea facturii de simulare a eșuat.",
+        errors: built.errors,
+        medicalPiiFlags: built.medicalPiiFlags,
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const [yyyy, mm] = issueDate.split("-");
+    const xmlObjectPath = `simulations/${supplierCuiNorm}/${yyyy}/${mm}/${simNumber}/${simNumber}_TEST.xml`;
+    const xmlBuffer = Buffer.from(built.xml, "utf8");
+    const xmlSha256 = crypto.createHash("sha256").update(xmlBuffer).digest("hex");
+
+    const storageArchive = await archiveInvoiceArtifactToStorage(
+      initResult.invoiceStorage,
+      xmlObjectPath,
+      xmlBuffer,
+      "application/xml; charset=utf-8",
+      {
+        companyCuiNormalized: supplierCuiNorm,
+        series,
+        simNumber,
+        isTestSimulation: "true",
+        fiscalValue: "false",
+      },
+    );
+
+    const docRef = refs.testInvoices.doc(simNumber);
+    const simulationDoc = {
+      id: simNumber,
+      isTestSimulation: true,
+      fiscalValue: false,
+      watermarkLabel: TEST_WATERMARK_LABEL,
+      companyKey,
+      companyName: supplierSnapshot.name,
+      companyCui: supplierSnapshot.cui,
+      companyCuiNormalized: supplierCuiNorm,
+      series,
+      simulationNumber: simNumber,
+      documentType,
+      originalInvoiceRef,
+      issueDate,
+      dueDate,
+      paymentMethod,
+      pricesIncludeVat,
+      supplier: supplierSnapshot,
+      customer,
+      items: built.computedLines,
+      totals: built.totals,
+      notes,
+      fiscalStatus: "test_simulare",
+      anafStatus: "simulation_blocked",
+      anafNote: "Mod simulare: documentul NU consumă numere OFT/OPT și NU se transmite către ANAF/Oblio.",
+      xmlSha256,
+      xmlContent: built.xml,
+      storageArchive,
+      structuralChecks: built.checks,
+      createdBy: actorEmail,
+      createdAt: nowIso,
+    };
+
+    try {
+      await withFirestoreTimeout(docRef.set(simulationDoc, { merge: false }));
+      await writeInvoiceAuditLog(dbInstance, {
+        action: "SIMULATION_INVOICE_CREATED",
+        companyCuiNormalized: supplierCuiNorm,
+        series,
+        entityCollection: INVOICE_COLLECTIONS.testInvoices,
+        entityId: simNumber,
+        actorEmail,
+        outcome: "success",
+        details: {
+          simNumber,
+          documentType,
+          buyerType: customer.type,
+          grandTotal: built.totals.grandTotal,
+          storageArchived: storageArchive.archived,
+          storageBucket: storageArchive.bucket,
+          consumedFiscalCounter: false,
+          transmittedToAnaf: false,
+        },
+      }).catch(() => undefined);
+
+      return res.status(200).json({
+        success: true,
+        simulation: simulationDoc,
+        xml: built.xml,
+        totals: built.totals,
+        checks: built.checks,
+        storageArchive,
+        timestamp: nowIso,
+      });
+    } catch {
+      console.error("[InvoiceSim] Salvarea simulării în test_invoices a eșuat.");
+      return res.status(500).json({
+        success: false,
+        error: "Nu s-a putut salva documentul de simulare în optical-facturare.",
+      });
+    }
+  },
+);
+
+// 2. GET /api/invoice/simulations — Admin-only list of saved TEST simulations
+app.get(
+  "/api/invoice/simulations",
+  rejectCrossOriginIfPresent,
+  requireFirebaseAuth,
+  requireClinicAdmin,
+  createRateLimiter(30, 60_000),
+  async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const initResult = await getInvoiceFirebase();
+    if (
+      !initResult.ok ||
+      !initResult.invoiceDb ||
+      initResult.projectId !== EXPECTED_INVOICE_PROJECT_ID
+    ) {
+      return res.status(200).json({
+        success: false,
+        dbAvailable: false,
+        simulations: [],
+        error:
+          initResult.message || "Baza de date optical-facturare nu este disponibilă.",
+      });
+    }
+
+    try {
+      const refs = getInvoiceCollectionRefs(initResult.invoiceDb);
+      const snap = await withFirestoreTimeout<any>(refs.testInvoices.limit(60).get());
+      const filterCui = normalizeCompanyCui(
+        typeof req.query.companyCui === "string" ? req.query.companyCui : "",
+      );
+
+      const simulations = (snap?.docs || [])
+        .map((d: any) => ({ id: d.id, ...(d.data() || {}) }))
+        .filter((s: any) => !filterCui || s.companyCuiNormalized === filterCui)
+        .sort((a: any, b: any) =>
+          String(b.createdAt || "").localeCompare(String(a.createdAt || "")),
+        )
+        .slice(0, 30);
+
+      return res.status(200).json({
+        success: true,
+        dbAvailable: true,
+        projectId: EXPECTED_INVOICE_PROJECT_ID,
+        simulations,
+      });
+    } catch {
+      console.error("[InvoiceSim] Citirea simulărilor din test_invoices a eșuat.");
+      return res.status(500).json({
+        success: false,
+        dbAvailable: false,
+        simulations: [],
+        error: "Nu s-au putut încărca facturile de simulare.",
+      });
+    }
+  },
+);
+
+// 3. GET /api/invoice/monitoring — Unified invoice + ANAF monitoring view (separate fiscal vs ANAF status)
+app.get(
+  "/api/invoice/monitoring",
+  rejectCrossOriginIfPresent,
+  requireFirebaseAuth,
+  createRateLimiter(30, 60_000),
+  async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const checkedAt = new Date().toISOString();
+
+    const fbUser = (req as any).firebaseUser;
+    const email =
+      typeof fbUser?.email === "string" ? fbUser.email.toLowerCase().trim() : "";
+    const isEmailVerified = fbUser?.claims?.email_verified === true;
+    const isAllowedViewer =
+      isEmailVerified &&
+      (email === "alibabamosu@gmail.com" ||
+        email === AUTHORIZED_ACCOUNTANT_EMAIL ||
+        fbUser?.claims?.admin === true ||
+        fbUser?.claims?.role === "admin");
+
+    if (!isAllowedViewer) {
+      return res.status(403).json({
+        success: false,
+        error: "Acces interzis la monitorizarea facturilor.",
+      });
+    }
+
+    const anafOAuthConfig = getAnafOAuthConfig();
+    const initResult = await getInvoiceFirebase();
+    if (
+      !initResult.ok ||
+      !initResult.invoiceDb ||
+      initResult.projectId !== EXPECTED_INVOICE_PROJECT_ID
+    ) {
+      return res.status(200).json({
+        success: true,
+        dbAvailable: false,
+        anafConfigured: anafOAuthConfig.configured,
+        anafStatusLabel: anafOAuthConfig.configured ? "ANAF configurat" : "ANAF neconfigurat",
+        records: [],
+        checkedAt,
+      });
+    }
+
+    try {
+      const refs = getInvoiceCollectionRefs(initResult.invoiceDb);
+      const [invoicesSnap, submissionsSnap] = await Promise.all([
+        withFirestoreTimeout<any>(refs.invoices.limit(300).get()),
+        withFirestoreTimeout<any>(refs.anafSubmissions.limit(300).get()),
+      ]);
+
+      const latestSubmissionByInvoiceId = new Map<string, any>();
+      const latestSubmissionByNumber = new Map<string, any>();
+
+      (submissionsSnap?.docs || []).forEach((docSnap: any) => {
+        const s = { id: docSnap.id, ...(docSnap.data() || {}) };
+        const ts = String(s.updatedAt || s.submittedAt || s.createdAt || "");
+        if (typeof s.invoiceId === "string" && s.invoiceId) {
+          const prev = latestSubmissionByInvoiceId.get(s.invoiceId);
+          if (!prev || ts > String(prev.updatedAt || prev.submittedAt || "")) {
+            latestSubmissionByInvoiceId.set(s.invoiceId, s);
+          }
+        }
+        const numKey = String(s.formattedNumber || s.invoiceNumberFormatted || "")
+          .trim()
+          .toUpperCase();
+        if (numKey) {
+          const prev = latestSubmissionByNumber.get(numKey);
+          if (!prev || ts > String(prev.updatedAt || prev.submittedAt || "")) {
+            latestSubmissionByNumber.set(numKey, s);
+          }
+        }
+      });
+
+      const records = (invoicesSnap?.docs || []).map((docSnap: any) => {
+        const d = docSnap.data() || {};
+        const formattedNumber = String(
+          d.formattedNumber || d.invoiceNumberFormatted || docSnap.id,
+        );
+        const sub =
+          latestSubmissionByInvoiceId.get(docSnap.id) ||
+          latestSubmissionByNumber.get(formattedNumber.trim().toUpperCase()) ||
+          null;
+
+        const cuiNorm =
+          normalizeCompanyCui(d.companyCuiNormalized || d.companyCui || d.supplier?.cui || d.supplier?.cif || "");
+        const companyName =
+          d.supplier?.name ||
+          (cuiNorm === INVOICE_COMPANIES_DEFAULTS.optinoe.cuiNormalized
+            ? INVOICE_COMPANIES_DEFAULTS.optinoe.companyName
+            : INVOICE_COMPANIES_DEFAULTS.opticenter.companyName);
+
+        const fiscalStatus =
+          d.status === "cancelled" || d.status === "anulata"
+            ? "anulata"
+            : d.status === "storno" || d.documentType === "storno"
+              ? "storno"
+              : d.status === "incasata"
+                ? "incasata"
+                : d.status === "draft"
+                  ? "ciorna"
+                  : "emisa";
+
+        const rawAnafStatus = String(sub?.status || d.anafStatus || "not_sent").toLowerCase();
+        const anafStatus = !anafOAuthConfig.configured && rawAnafStatus === "not_sent"
+          ? "neconfigurat"
+          : rawAnafStatus === "ok" || rawAnafStatus === "accepted" || rawAnafStatus === "validat"
+            ? "acceptata"
+            : rawAnafStatus === "nok" || rawAnafStatus === "rejected" || rawAnafStatus === "respins"
+              ? "respinsa"
+              : rawAnafStatus === "uploaded" || rawAnafStatus === "sent" || rawAnafStatus === "processing"
+                ? "in_procesare"
+                : rawAnafStatus === "error"
+                  ? "eroare"
+                  : "netrimisa";
+
+        const validationMessages: string[] = [];
+        if (typeof sub?.errorMessage === "string" && sub.errorMessage.trim()) {
+          validationMessages.push(sub.errorMessage.trim());
+        } else if (typeof d.spvErrorMessage === "string" && d.spvErrorMessage.trim()) {
+          validationMessages.push(d.spvErrorMessage.trim());
+        }
+        if (Array.isArray(sub?.validationMessages)) {
+          for (const m of sub.validationMessages) {
+            if (typeof m === "string" && m.trim()) validationMessages.push(m.trim());
+          }
+        }
+
+        const storageArchivePath =
+          typeof sub?.anafArchiveStoragePath === "string"
+            ? sub.anafArchiveStoragePath
+            : typeof d.anafArchiveStoragePath === "string"
+              ? d.anafArchiveStoragePath
+              : null;
+
+        return {
+          id: docSnap.id,
+          source: "optical_facturare" as const,
+          companyName,
+          companyCui: d.companyCui || d.supplier?.cui || d.supplier?.cif || "",
+          companyCuiNormalized: cuiNorm,
+          series: String(d.series || ""),
+          number: Number(d.number) || 0,
+          formattedNumber,
+          documentType: d.documentType === "storno" ? "storno" : "standard",
+          issueDate: String(d.issueDate || ""),
+          grandTotal: Number(d.totalWithVat ?? d.grandTotal) || 0,
+          totalVat: Number(d.totalVat) || 0,
+          clientName: String(d.customer?.name || d.clientName || ""),
+          fiscalStatus,
+          anafStatus,
+          uploadIndex:
+            sub?.uploadIndex || d.spvUploadIndex || d.uploadIndex || null,
+          lastCheckedAt:
+            sub?.updatedAt || d.spvLastCheckedAt || sub?.submittedAt || null,
+          validationMessages,
+          hasXml: Boolean(d.xmlContent || d.spvXml || sub?.xmlContent || d.storageXmlPath),
+          hasAnafArchive: Boolean(storageArchivePath || sub?.downloadId),
+          anafArchiveAvailable: Boolean(storageArchivePath),
+          storageXmlPath: typeof d.storageXmlPath === "string" ? d.storageXmlPath : null,
+        };
+      });
+
+      records.sort((a: any, b: any) =>
+        String(b.issueDate || "").localeCompare(String(a.issueDate || "")),
+      );
+
+      return res.status(200).json({
+        success: true,
+        dbAvailable: true,
+        projectId: EXPECTED_INVOICE_PROJECT_ID,
+        anafConfigured: anafOAuthConfig.configured,
+        anafStatusLabel: anafOAuthConfig.configured ? "ANAF configurat" : "ANAF neconfigurat",
+        records,
+        checkedAt,
+      });
+    } catch {
+      console.error("[InvoiceMonitoring] Citirea monitorizării din optical-facturare a eșuat.");
+      return res.status(500).json({
+        success: false,
+        dbAvailable: false,
+        anafConfigured: anafOAuthConfig.configured,
+        anafStatusLabel: anafOAuthConfig.configured ? "ANAF configurat" : "ANAF neconfigurat",
+        records: [],
+        error: "Nu s-au putut încărca datele de monitorizare din optical-facturare.",
+        checkedAt,
+      });
+    }
+  },
+);
+
+// 4. GET /api/invoice/archive-download — Secure Storage archive download (XML / original ANAF ZIP)
+app.get(
+  "/api/invoice/archive-download",
+  rejectCrossOriginIfPresent,
+  requireFirebaseAuth,
+  createRateLimiter(30, 60_000),
+  async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+
+    const fbUser = (req as any).firebaseUser;
+    const email =
+      typeof fbUser?.email === "string" ? fbUser.email.toLowerCase().trim() : "";
+    const isEmailVerified = fbUser?.claims?.email_verified === true;
+    const isAdmin =
+      isEmailVerified &&
+      (email === "alibabamosu@gmail.com" ||
+        fbUser?.claims?.admin === true ||
+        fbUser?.claims?.role === "admin");
+    const isAccountant = isEmailVerified && email === AUTHORIZED_ACCOUNTANT_EMAIL;
+
+    const source = req.query.source === "simulation" ? "simulation" : "invoice";
+    const artifact = req.query.artifact === "anaf_archive" ? "anaf_archive" : "xml";
+    const docId = typeof req.query.docId === "string" ? req.query.docId.trim() : "";
+
+    if (source === "simulation" && !isAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: "Acces interzis: simulările pot fi descărcate exclusiv de administrator.",
+      });
+    }
+    if (!isAdmin && !isAccountant) {
+      return res.status(403).json({
+        success: false,
+        error: "Acces interzis la descărcarea arhivei fiscale.",
+      });
+    }
+    if (!/^[A-Za-z0-9_-]{3,128}$/.test(docId)) {
+      return res.status(400).json({
+        success: false,
+        error: "Identificatorul documentului este invalid.",
+      });
+    }
+
+    const initResult = await getInvoiceFirebase();
+    if (
+      !initResult.ok ||
+      !initResult.invoiceDb ||
+      initResult.projectId !== EXPECTED_INVOICE_PROJECT_ID
+    ) {
+      return res.status(503).json({
+        success: false,
+        error: "Baza de date optical-facturare nu este disponibilă.",
+      });
+    }
+
+    try {
+      const refs = getInvoiceCollectionRefs(initResult.invoiceDb);
+      const colRef = source === "simulation" ? refs.testInvoices : refs.invoices;
+      const snap = await withFirestoreTimeout<any>(colRef.doc(docId).get());
+
+      if (!snap?.exists) {
+        return res.status(404).json({
+          success: false,
+          error: "Documentul solicitat nu a fost găsit.",
+        });
+      }
+
+      const data = snap.data() || {};
+      const safeFileBase = String(
+        data.simulationNumber || data.formattedNumber || data.invoiceNumberFormatted || docId,
+      ).replace(/[^A-Za-z0-9_-]/g, "_");
+
+      if (artifact === "anaf_archive") {
+        const archivePath =
+          typeof data.anafArchiveStoragePath === "string"
+            ? data.anafArchiveStoragePath
+            : "";
+        if (!archivePath) {
+          return res.status(404).json({
+            success: false,
+            error:
+              "Arhiva originală ANAF nu este disponibilă încă (transmiterea ANAF este neconfigurată / neefectuată).",
+          });
+        }
+        const dl = await downloadInvoiceArtifactFromStorage(
+          initResult.invoiceStorage,
+          archivePath,
+          data.storageArchive?.bucket || null,
+        );
+        if (!dl.ok || !dl.buffer) {
+          return res.status(404).json({
+            success: false,
+            error: dl.error || "Arhiva originală ANAF nu a fost găsită în Storage.",
+          });
+        }
+
+        await writeInvoiceAuditLog(initResult.invoiceDb, {
+          action: "ARCHIVE_DOWNLOADED",
+          companyCuiNormalized: data.companyCuiNormalized || null,
+          series: data.series || null,
+          entityCollection:
+            source === "simulation"
+              ? INVOICE_COLLECTIONS.testInvoices
+              : INVOICE_COLLECTIONS.invoices,
+          entityId: docId,
+          actorEmail: email,
+          outcome: "success",
+          details: { artifact: "anaf_archive" },
+        }).catch(() => undefined);
+
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="ANAF_Arhiva_${safeFileBase}.zip"`,
+        );
+        return res.status(200).send(dl.buffer);
+      }
+
+      // artifact === "xml"
+      const storageXmlPath =
+        typeof data.storageArchive?.path === "string"
+          ? data.storageArchive.path
+          : typeof data.storageXmlPath === "string"
+            ? data.storageXmlPath
+            : "";
+
+      if (storageXmlPath) {
+        const dl = await downloadInvoiceArtifactFromStorage(
+          initResult.invoiceStorage,
+          storageXmlPath,
+          data.storageArchive?.bucket || null,
+        );
+        if (dl.ok && dl.buffer) {
+          await writeInvoiceAuditLog(initResult.invoiceDb, {
+            action: "ARCHIVE_DOWNLOADED",
+            companyCuiNormalized: data.companyCuiNormalized || null,
+            series: data.series || null,
+            entityCollection:
+              source === "simulation"
+                ? INVOICE_COLLECTIONS.testInvoices
+                : INVOICE_COLLECTIONS.invoices,
+            entityId: docId,
+            actorEmail: email,
+            outcome: "success",
+            details: { artifact: "xml", fromStorage: true },
+          }).catch(() => undefined);
+
+          res.setHeader("Content-Type", "application/xml; charset=utf-8");
+          res.setHeader(
+            "Content-Disposition",
+            `attachment; filename="${source === "simulation" ? "TEST_" : ""}eFactura_${safeFileBase}.xml"`,
+          );
+          return res.status(200).send(dl.buffer);
+        }
+      }
+
+      const inlineXml =
+        typeof data.xmlContent === "string"
+          ? data.xmlContent
+          : typeof data.spvXml === "string"
+            ? data.spvXml
+            : "";
+      if (!inlineXml) {
+        return res.status(404).json({
+          success: false,
+          error: "Fișierul XML UBL nu este disponibil pentru acest document.",
+        });
+      }
+
+      res.setHeader("Content-Type", "application/xml; charset=utf-8");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${source === "simulation" ? "TEST_" : ""}eFactura_${safeFileBase}.xml"`,
+      );
+      return res.status(200).send(Buffer.from(inlineXml, "utf8"));
+    } catch {
+      console.error("[InvoiceArchive] Descărcarea arhivei fiscale a eșuat.");
+      return res.status(500).json({
+        success: false,
+        error: "Descărcarea arhivei a eșuat din cauza unei erori de server.",
+      });
+    }
+  },
+);
+
 export default app;
-
-

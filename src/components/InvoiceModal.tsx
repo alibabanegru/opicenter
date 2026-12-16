@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   X,
@@ -18,12 +18,14 @@ import {
   FilePlus2,
   CheckCircle2,
   AlertCircle,
-  Ban,
   Edit3,
   Building2,
   User,
   RotateCcw,
   RefreshCw,
+  Activity,
+  Lock,
+  Code2,
 } from "lucide-react";
 import {
   collection,
@@ -55,6 +57,11 @@ import {
   roundMoney,
   generateInvoicePdf,
 } from "../services/invoiceService";
+import {
+  buildUblXmlFromInvoiceRecord,
+  detectMedicalPiiInText,
+} from "../services/ublXmlService";
+import { InvoiceMonitoringPanel } from "./InvoiceMonitoringPanel";
 
 interface InvoiceModalProps {
   isOpen: boolean;
@@ -68,7 +75,7 @@ interface InvoiceModalProps {
   logActivity?: (action: string, details: string) => void;
 }
 
-type ModalTab = "create" | "history" | "catalog";
+type ModalTab = "create" | "history" | "monitoring" | "catalog";
 
 const CACHE_KEY_INVOICES = "optinoe_invoices_cache_v1";
 const CACHE_KEY_PRODUCTS = "optinoe_invoice_products_cache_v1";
@@ -136,6 +143,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
   // Invoice form state
   const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
+  const moduleTypeRef = useRef<InvoiceModuleType>(moduleType);
+  const editingInvoiceIdRef = useRef<string | null>(editingInvoiceId);
   const [series, setSeries] = useState<string>(INVOICE_SUPPLIERS.optical.defaultSeries);
   const [invoiceNumber, setInvoiceNumber] = useState<number>(1);
   const [issueDate, setIssueDate] = useState<string>(getTodayIso());
@@ -156,6 +165,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const [linkedOrderNumber, setLinkedOrderNumber] = useState<string>("");
   const [linkedPatientId, setLinkedPatientId] = useState<string>("");
   const [notes, setNotes] = useState<string>("");
+  const [documentType, setDocumentType] = useState<"standard" | "storno">("standard");
+  const [originalInvoiceRef, setOriginalInvoiceRef] = useState<{
+    invoiceId?: string;
+    invoiceNumberFormatted: string;
+    issueDate: string;
+    reason?: string;
+  } | null>(null);
 
   // Patient quick-search dropdown
   const [patientSearch, setPatientSearch] = useState<string>("");
@@ -167,13 +183,9 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   ]);
   const [quickProductSearch, setQuickProductSearch] = useState<string>("");
 
-  // History filters & inline confirmations
+  // History filters
   const [historyFilterModule, setHistoryFilterModule] = useState<"all" | InvoiceModuleType>("all");
   const [historySearch, setHistorySearch] = useState<string>("");
-  const [confirmActionId, setConfirmActionId] = useState<{
-    id: string;
-    type: "cancel" | "delete";
-  } | null>(null);
 
   // Catalog form state
   const [catalogSearch, setCatalogSearch] = useState<string>("");
@@ -186,6 +198,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const [prodVatRate, setProdVatRate] = useState<string>("19");
   const [prodIncludesVat, setProdIncludesVat] = useState<boolean>(true);
   const [confirmDeleteProdId, setConfirmDeleteProdId] = useState<string | null>(null);
+  const [confirmDeleteInvId, setConfirmDeleteInvId] = useState<string | null>(null);
+  const [deletingInvId, setDeletingInvId] = useState<string | null>(null);
 
   const supplier = INVOICE_SUPPLIERS[moduleType];
 
@@ -226,7 +240,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     setIsLoadingData(true);
     try {
       const [invSnap, prodSnap] = await Promise.all([
-        getDocs(query(collection(db, "invoices"), limit(150))),
+        getDocs(query(collection(db, "invoices"), limit(500))),
         getDocs(query(collection(db, "invoice_products"), limit(250))),
       ]);
 
@@ -272,9 +286,11 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     (mod: InvoiceModuleType, invoiceList: InvoiceRecord[], prefill?: InvoicePrefillContext | null) => {
       const sup = INVOICE_SUPPLIERS[mod];
       setEditingInvoiceId(null);
+      editingInvoiceIdRef.current = null;
       setModuleType(mod);
+      moduleTypeRef.current = mod;
       setSeries(sup.defaultSeries);
-      setInvoiceNumber(computeNextNumber(mod, invoiceList));
+      setInvoiceNumber(computeNextNumber(mod, invoiceList, sup.defaultSeries));
       const today = getTodayIso();
       setIssueDate(today);
       setDueDate(today);
@@ -292,6 +308,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       setLinkedOrderNumber(prefill?.linkedOrderNumber || "");
       setLinkedPatientId(prefill?.linkedPatientId || "");
       setNotes(prefill?.notes || "");
+      setDocumentType("standard");
+      setOriginalInvoiceRef(null);
       setPatientSearch("");
       setShowPatientDropdown(false);
 
@@ -320,7 +338,6 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setBanner(null);
-    setConfirmActionId(null);
     setConfirmDeleteProdId(null);
     setActiveTab("create");
 
@@ -328,8 +345,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     resetFormForModule(targetMod, invoices, initialPrefill);
 
     loadDataFromFirestore().then((res) => {
-      if (res && !editingInvoiceId) {
-        setInvoiceNumber(computeNextNumber(targetMod, res.loadedInvoices));
+      if (res && !editingInvoiceIdRef.current) {
+        const activeMod = moduleTypeRef.current;
+        const activeSup = INVOICE_SUPPLIERS[activeMod];
+        setSeries(activeSup.defaultSeries);
+        setInvoiceNumber(
+          computeNextNumber(activeMod, res.loadedInvoices, activeSup.defaultSeries),
+        );
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -337,17 +359,32 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
   // Switch active supplier module (Ochelari <-> Consultatii)
   const handleSwitchModule = (newMod: InvoiceModuleType) => {
-    if (newMod === moduleType && !editingInvoiceId) return;
     const newSup = INVOICE_SUPPLIERS[newMod];
+    const nextSeries = newSup.defaultSeries;
+    const nextNumber = computeNextNumber(newMod, invoices, nextSeries);
+
+    if (
+      newMod === moduleType &&
+      !editingInvoiceId &&
+      series.trim().toUpperCase() === nextSeries &&
+      invoiceNumber === nextNumber
+    ) {
+      return;
+    }
+
+    // Always detach from any previously emitted invoice when switching emitting company,
+    // preserving entered client & line item details while updating series & number automatically.
+    setEditingInvoiceId(null);
+    editingInvoiceIdRef.current = null;
     setModuleType(newMod);
-    if (!editingInvoiceId) {
-      setSeries(newSup.defaultSeries);
-      setInvoiceNumber(computeNextNumber(newMod, invoices));
-      // If user hasn't typed anything yet in items, refresh default VAT & unit
-      const isEmptyDraft = items.length === 1 && !items[0].name.trim() && items[0].unitPrice === 0;
-      if (isEmptyDraft) {
-        setItems([createEmptyLine(newSup.defaultVatRate, newMod === "medical" ? "serv" : "buc")]);
-      }
+    moduleTypeRef.current = newMod;
+    setSeries(nextSeries);
+    setInvoiceNumber(nextNumber);
+
+    // If user hasn't typed anything yet in items, refresh default VAT & unit
+    const isEmptyDraft = items.length === 1 && !items[0].name.trim() && items[0].unitPrice === 0;
+    if (isEmptyDraft) {
+      setItems([createEmptyLine(newSup.defaultVatRate, newMod === "medical" ? "serv" : "buc")]);
     }
     setProdScope(newMod);
     setProdVatRate(String(newSup.defaultVatRate));
@@ -561,15 +598,75 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       return;
     }
 
+    if (clientType === "pj" && !clientCuiOrCnp.trim()) {
+      showNotice("error", "Pentru persoană juridică (PJ), CUI-ul clientului este obligatoriu.");
+      return;
+    }
+
     const validItems = totals.computedItems.filter((it) => it.name.trim().length > 0);
     if (validItems.length === 0) {
       showNotice("error", "Adăugați cel puțin un produs sau serviciu pe factură.");
       return;
     }
 
+    // Section 5: Strictly block medical diagnoses or clinical data from fiscal documents
+    const piiFlags: string[] = [];
+    const scanText = (label: string, val: string) => {
+      const hits = detectMedicalPiiInText(val);
+      if (hits.length > 0) piiFlags.push(`${label} (${hits.join(", ")})`);
+    };
+    scanText("Client", cleanClient);
+    scanText("Observații", notes);
+    validItems.forEach((it, idx) => scanText(`Linia ${idx + 1}`, it.name));
+    if (piiFlags.length > 0) {
+      showNotice(
+        "error",
+        `Documentele fiscale nu pot conține date medicale sau diagnostice: ${piiFlags.join("; ")}.`,
+      );
+      return;
+    }
+
+    if (documentType === "storno" && !originalInvoiceRef?.invoiceNumberFormatted) {
+      showNotice(
+        "error",
+        "Factura de stornare necesită referința către factura originală.",
+      );
+      return;
+    }
+
     const numVal = Math.max(1, Math.floor(Number(invoiceNumber) || 1));
     const cleanSeries = (series.trim() || supplier.defaultSeries).toUpperCase().slice(0, 20);
     const formattedNumber = formatInvoiceNumber(cleanSeries, numVal);
+
+    // Section 5: Enforce strict immutability — issued invoices cannot be overwritten
+    const existingInv = editingInvoiceId
+      ? invoices.find((inv) => inv.id === editingInvoiceId)
+      : undefined;
+    if (existingInv) {
+      showNotice(
+        "error",
+        `Factura ${existingInv.invoiceNumberFormatted} este emisă definitiv și nu poate fi suprascrisă. Folosiți „Stornează / Corectează” din Istoric.`,
+      );
+      return;
+    }
+
+    // Section 5: Prevent duplicate issuance on same CUI + series + number
+    const targetCifNorm = supplier.cif.replace(/^RO/i, "").replace(/\D/g, "");
+    const duplicateExists = invoices.some((inv) => {
+      const invCifNorm = (inv.supplier?.cif || "").replace(/^RO/i, "").replace(/\D/g, "");
+      return (
+        invCifNorm === targetCifNorm &&
+        (inv.series || "").trim().toUpperCase() === cleanSeries &&
+        Number(inv.number) === numVal
+      );
+    });
+    if (duplicateExists) {
+      showNotice(
+        "error",
+        `Există deja o factură emisă cu numărul ${formattedNumber} pentru ${supplier.name}. Emiterile duplicate sunt blocate.`,
+      );
+      return;
+    }
 
     // Ensure phone complies with Firestore isValidPhone ("" or 5-40 chars)
     const trimmedPhone = clientPhone.trim().slice(0, 40);
@@ -578,20 +675,20 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     setIsSaving(true);
     try {
       const now = new Date().toISOString();
-      const existingInv = editingInvoiceId
-        ? invoices.find((inv) => inv.id === editingInvoiceId)
-        : undefined;
-      const docId =
-        editingInvoiceId || `inv_${moduleType}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const docId = `inv_${moduleType}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+      // Immutable snapshot of supplier & client data at issuance time
+      const supplierSnapshot = { ...supplier };
 
       const invoicePayload: Omit<InvoiceRecord, "id"> = {
         moduleType,
+        documentType,
         series: cleanSeries,
         number: numVal,
         invoiceNumberFormatted: formattedNumber,
         issueDate: issueDate || getTodayIso(),
         dueDate: dueDate || issueDate || getTodayIso(),
-        supplier,
+        supplier: supplierSnapshot,
         clientType,
         clientName: cleanClient.slice(0, 200),
         clientCuiOrCnp: clientCuiOrCnp.trim().slice(0, 40),
@@ -620,18 +717,20 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         notes: notes.trim().slice(0, 1000),
         linkedOrderNumber: linkedOrderNumber.trim().slice(0, 60),
         linkedPatientId: linkedPatientId.trim().slice(0, 120),
+        ...(documentType === "storno" && originalInvoiceRef
+          ? { originalInvoiceRef: { ...originalInvoiceRef } }
+          : {}),
         createdBy: (
-          existingInv?.createdBy ||
           profile?.displayName ||
           profile?.name ||
           profile?.role ||
           "Personal Clinică"
         ).slice(0, 120),
-        createdAt: existingInv?.createdAt || now,
+        createdAt: now,
         updatedAt: now,
       };
 
-      await setDoc(doc(db, "invoices", docId), invoicePayload, { merge: true });
+      await setDoc(doc(db, "invoices", docId), invoicePayload, { merge: false });
       await syncInvoiceCounter(moduleType, numVal);
 
       // Auto-memorize new products (with their exact VAT rate & price) if checked
@@ -668,9 +767,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       }
 
       const savedRecord: InvoiceRecord = { id: docId, ...invoicePayload };
-      const updatedList = existingInv
-        ? invoices.map((inv) => (inv.id === docId ? savedRecord : inv))
-        : [savedRecord, ...invoices];
+      const updatedList = [savedRecord, ...invoices];
 
       setInvoices(updatedList);
       try {
@@ -680,7 +777,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       }
 
       logActivity?.(
-        existingInv ? "Actualizare Factură" : "Emitere Factură",
+        documentType === "storno" ? "Emitere Factură Storno" : "Emitere Factură",
         `${formattedNumber} (${supplier.name}) — ${cleanClient} — ${formatMoney(totals.grandTotal)} RON`,
       );
 
@@ -697,12 +794,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           : "";
       showNotice(
         "success",
-        `Factura ${formattedNumber} (${formatMoney(totals.grandTotal)} RON) a fost salvată${memSuffix}.`,
+        `Factura ${formattedNumber} (${formatMoney(totals.grandTotal)} RON) a fost emisă definitiv${memSuffix}.`,
       );
 
-      if (!editingInvoiceId) {
-        setEditingInvoiceId(docId);
-      }
+      setEditingInvoiceId(docId);
+      editingInvoiceIdRef.current = docId;
+      setDocumentType("standard");
+      setOriginalInvoiceRef(null);
     } catch (err) {
       console.error("Error saving invoice:", err);
       showNotice("error", "Eroare la salvarea facturii în baza de date. Verificați câmpurile.");
@@ -711,16 +809,20 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     }
   };
 
-  // Load an existing invoice into the editor
-  const handleEditInvoice = (inv: InvoiceRecord) => {
-    setEditingInvoiceId(inv.id || null);
+  // Prepare a new Storno / Correction invoice (code 381) referencing an immutable issued invoice
+  const handlePrepareStornoInvoice = (inv: InvoiceRecord) => {
+    const sup = INVOICE_SUPPLIERS[inv.moduleType];
+    setEditingInvoiceId(null);
+    editingInvoiceIdRef.current = null;
     setModuleType(inv.moduleType);
-    setSeries(inv.series);
-    setInvoiceNumber(inv.number);
-    setIssueDate(inv.issueDate);
-    setDueDate(inv.dueDate || inv.issueDate);
+    moduleTypeRef.current = inv.moduleType;
+    setSeries(sup.defaultSeries);
+    setInvoiceNumber(computeNextNumber(inv.moduleType, invoices, sup.defaultSeries));
+    const today = getTodayIso();
+    setIssueDate(today);
+    setDueDate(today);
     setPaymentMethod(inv.paymentMethod || "Numerar");
-    setStatus(inv.status || "emisa");
+    setStatus("emisa");
     setPricesIncludeVat(inv.pricesIncludeVat ?? true);
     setClientType(inv.clientType || "pf");
     setClientName(inv.clientName || "");
@@ -731,18 +833,70 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     setClientEmail(inv.clientEmail || "");
     setLinkedOrderNumber(inv.linkedOrderNumber || "");
     setLinkedPatientId(inv.linkedPatientId || "");
-    setNotes(inv.notes || "");
+    setDocumentType("storno");
+    setOriginalInvoiceRef({
+      invoiceId: inv.id,
+      invoiceNumberFormatted: inv.invoiceNumberFormatted,
+      issueDate: inv.issueDate,
+      reason: `Stornare factură ${inv.invoiceNumberFormatted}`,
+    });
+    setNotes(`Stornare / corecție pentru factura originală ${inv.invoiceNumberFormatted} din ${inv.issueDate}.`);
     setItems(
       inv.items && inv.items.length > 0
-        ? inv.items
-        : [createEmptyLine(INVOICE_SUPPLIERS[inv.moduleType].defaultVatRate)],
+        ? inv.items.map((it, idx) => ({
+            ...it,
+            id: `storno_${Date.now()}_${idx}`,
+            quantity: it.quantity > 0 ? -Math.abs(it.quantity) : it.quantity,
+          }))
+        : [createEmptyLine(sup.defaultVatRate)],
     );
     setActiveTab("create");
+    showNotice(
+      "info",
+      `Mod Stornare (381) pregătit cu referință la factura originală ${inv.invoiceNumberFormatted}. Factura originală rămâne nemodificată.`,
+    );
   };
 
-  // Quick status toggle in History
+  // Download RO_CIUS UBL 2.1 XML directly from History
+  const handleDownloadInvoiceXml = (inv: InvoiceRecord) => {
+    if (inv.spvXml) {
+      const blob = new Blob([inv.spvXml], { type: "application/xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `eFactura_${inv.invoiceNumberFormatted.replace(/[^A-Za-z0-9_-]/g, "_")}.xml`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      return;
+    }
+    const generated = buildUblXmlFromInvoiceRecord(inv);
+    if (!generated.xml) {
+      showNotice("error", "Nu s-a putut genera fișierul XML UBL 2.1 RO_CIUS.");
+      return;
+    }
+    const blob = new Blob([generated.xml], { type: "application/xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `eFactura_UBL21_${inv.invoiceNumberFormatted.replace(/[^A-Za-z0-9_-]/g, "_")}.xml`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  // Quick payment collection status update in History (does not alter fiscal content)
   const handleUpdateInvoiceStatus = async (inv: InvoiceRecord, newStatus: InvoiceStatus) => {
     if (!inv.id) return;
+    if (newStatus === "anulata") {
+      showNotice(
+        "info",
+        "Facturile emise definitiv nu se șterg și nu se suprascriu; utilizați „Stornează / Corectează”.",
+      );
+      return;
+    }
     try {
       const updatedAt = new Date().toISOString();
       await setDoc(doc(db, "invoices", inv.id), { status: newStatus, updatedAt }, { merge: true });
@@ -755,38 +909,94 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       } catch {
         // ignore
       }
-      setConfirmActionId(null);
       showNotice(
         "success",
-        `Factura ${inv.invoiceNumberFormatted} a fost marcată ca „${
-          newStatus === "incasata" ? "Încasată" : newStatus === "anulata" ? "Anulată" : "Emisă"
-        }”.`,
+        `Factura ${inv.invoiceNumberFormatted} a fost marcată ca „Încasată”.`,
       );
     } catch (err) {
       console.error("Failed to update invoice status:", err);
-      showNotice("error", "Nu s-a putut actualiza statusul facturii.");
+      showNotice("error", "Nu s-a putut actualiza statusul încasării.");
     }
   };
 
-  // Delete invoice from History
-  const handleDeleteInvoice = async (inv: InvoiceRecord) => {
-    if (!inv.id) return;
-    try {
-      await deleteDoc(doc(db, "invoices", inv.id));
-      const updatedList = invoices.filter((i) => i.id !== inv.id);
-      setInvoices(updatedList);
-      try {
-        localStorage.setItem(CACHE_KEY_INVOICES, JSON.stringify(updatedList.slice(0, 100)));
-      } catch {
-        // ignore
+  // Temporary pre-ANAF deletion (only for invoices not transmitted to ANAF/SPV)
+  // Automatically recalculates the series counter and next sequential invoice number.
+  const handleDeleteInvoice = useCallback(
+    async (inv: InvoiceRecord) => {
+      if (!inv.id) return;
+      const rawSpv = String(inv.spvStatus || "").toLowerCase();
+      if (inv.spvUploadIndex || rawSpv === "ok" || rawSpv === "sent" || rawSpv === "validat") {
+        showNotice(
+          "error",
+          `Factura ${inv.invoiceNumberFormatted} are deja referință ANAF/SPV și nu poate fi ștearsă. Folosiți stornarea (381).`,
+        );
+        return;
       }
-      setConfirmActionId(null);
-      showNotice("info", `Factura ${inv.invoiceNumberFormatted} a fost ștearsă.`);
-    } catch (err) {
-      console.error("Failed to delete invoice:", err);
-      showNotice("error", "Nu s-a putut șterge factura.");
-    }
-  };
+
+      setDeletingInvId(inv.id);
+      try {
+        await deleteDoc(doc(db, "invoices", inv.id));
+        const remaining = invoices.filter((item) => item.id !== inv.id);
+        setInvoices(remaining);
+        try {
+          localStorage.setItem(CACHE_KEY_INVOICES, JSON.stringify(remaining.slice(0, 100)));
+        } catch {
+          // ignore
+        }
+
+        // Recalculate sequential counter in clinic_config for the deleted invoice's company/series
+        const deletedMod = inv.moduleType;
+        const deletedSup = INVOICE_SUPPLIERS[deletedMod];
+        if (deletedSup) {
+          const targetSeries = (inv.series || deletedSup.defaultSeries).trim().toUpperCase();
+          const targetCif = deletedSup.cif.replace(/^RO/i, "").replace(/\D/g, "");
+          const maxRemaining = remaining.reduce((acc, item) => {
+            const itemSeries = (item.series || "").trim().toUpperCase();
+            if (itemSeries !== targetSeries) return acc;
+            const itemCif = (item.supplier?.cif || "").replace(/^RO/i, "").replace(/\D/g, "");
+            const sameCompany = itemCif ? itemCif === targetCif : item.moduleType === deletedMod;
+            return sameCompany ? Math.max(acc, Number(item.number) || 0) : acc;
+          }, 0);
+          await setDoc(
+            doc(db, "clinic_config", `invoice_counter_${deletedMod}`),
+            { lastNumber: maxRemaining },
+            { merge: true },
+          ).catch(() => {});
+        }
+
+        // If the deleted invoice was loaded in the form, detach editingInvoiceId
+        if (editingInvoiceIdRef.current === inv.id) {
+          setEditingInvoiceId(null);
+          editingInvoiceIdRef.current = null;
+        }
+
+        // Immediately recalculate the form's next invoice number for the active company & series
+        if (!editingInvoiceIdRef.current) {
+          const activeMod = moduleTypeRef.current;
+          const activeSup = INVOICE_SUPPLIERS[activeMod];
+          setInvoiceNumber(
+            computeNextNumber(activeMod, remaining, activeSup.defaultSeries),
+          );
+        }
+
+        setConfirmDeleteInvId(null);
+        logActivity?.(
+          "Ștergere Factură (Pre-ANAF)",
+          `${inv.invoiceNumberFormatted} (${inv.supplier?.name || deletedMod}) — numerotare recalculată`,
+        );
+        showNotice(
+          "info",
+          `Factura ${inv.invoiceNumberFormatted} a fost ștearsă. Seria și numărul următor au fost recalculate automat.`,
+        );
+      } catch (err) {
+        console.error("Failed to delete invoice:", err);
+        showNotice("error", `Nu s-a putut șterge factura ${inv.invoiceNumberFormatted}.`);
+      } finally {
+        setDeletingInvId(null);
+      }
+    },
+    [invoices, computeNextNumber, logActivity, showNotice],
+  );
 
   // Catalog CRUD handlers
   const handleSaveCatalogProduct = async (e: React.FormEvent) => {
@@ -907,7 +1117,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         >
           {/* Top Header */}
           <div
-            className={`px-4 sm:px-6 py-3.5 border-b flex flex-wrap items-center justify-between gap-3 ${
+            className={`relative pl-4 sm:pl-6 pr-14 sm:pr-16 py-3.5 border-b flex flex-wrap items-center justify-between gap-3 ${
               darkMode ? "bg-slate-900 border-slate-800" : "bg-slate-50/90 border-slate-200"
             }`}
           >
@@ -932,7 +1142,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
             </div>
 
             {/* Navigation Tabs */}
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setActiveTab("create")}
@@ -967,6 +1177,21 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
               <button
                 type="button"
+                onClick={() => setActiveTab("monitoring")}
+                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors ${
+                  activeTab === "monitoring"
+                    ? "bg-sky-600 text-white shadow-sm"
+                    : darkMode
+                      ? "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                      : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                <Activity className="w-4 h-4" />
+                <span>Monitorizare &amp; ANAF</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setActiveTab("catalog")}
                 className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors ${
                   activeTab === "catalog"
@@ -993,19 +1218,21 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               >
                 <RefreshCw className={`w-4 h-4 ${isLoadingData ? "animate-spin" : ""}`} />
               </button>
-
-              <button
-                type="button"
-                onClick={onClose}
-                className={`p-2 rounded-lg transition-colors ${
-                  darkMode
-                    ? "text-slate-400 hover:bg-slate-800 hover:text-white"
-                    : "text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
-                }`}
-              >
-                <X className="w-5 h-5" />
-              </button>
             </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Închide"
+              title="Închide"
+              className={`absolute top-3 right-3 sm:top-3.5 sm:right-4 p-2 rounded-lg transition-colors ${
+                darkMode
+                  ? "text-slate-400 hover:bg-slate-800 hover:text-white"
+                  : "text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
+              }`}
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
 
           {/* Inline Notification Banner */}
@@ -1042,6 +1269,26 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
             {/* ==================== TAB 1: CREATE / EDIT INVOICE ==================== */}
             {activeTab === "create" && (
               <>
+                {documentType === "storno" && originalInvoiceRef && (
+                  <div className="p-3.5 rounded-xl border bg-amber-50 border-amber-300 text-amber-950 dark:bg-amber-950/35 dark:border-amber-800 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <RotateCcw className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>
+                        <strong>Stornare / Corecție (Cod 381)</strong> — Referință factură originală:{" "}
+                        <strong className="font-mono">{originalInvoiceRef.invoiceNumberFormatted}</strong>{" "}
+                        din <span className="font-mono">{originalInvoiceRef.issueDate}</span>. Factura originală rămâne nemodificată.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => resetFormForModule(moduleType, invoices)}
+                      className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-bold text-[11px] hover:bg-amber-700"
+                    >
+                      Anulează stornarea
+                    </button>
+                  </div>
+                )}
+
                 {/* Dual Company Module Switcher */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <button
@@ -2041,7 +2288,6 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                         <tbody className="divide-y divide-slate-200 dark:divide-slate-700/70">
                           {filteredHistory.map((inv) => {
                             const isOpt = inv.moduleType === "optical";
-                            const isConfirming = confirmActionId?.id === inv.id;
 
                             return (
                               <tr
@@ -2115,99 +2361,102 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                   </span>
                                 </td>
                                 <td className="py-2.5 px-3">
-                                  {isConfirming ? (
-                                    <div className="flex items-center justify-end gap-1.5">
+                                  <div className="flex items-center justify-end gap-1">
+                                    <span
+                                      title="Document fiscal emis definitiv — imutabil (nu poate fi suprascris sau șters)"
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-500 dark:text-slate-400 mr-1"
+                                    >
+                                      <Lock className="w-3 h-3" />
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        generateInvoicePdf(inv, triggerPdfPrint, {
+                                          shouldDownload: false,
+                                          logoUrl: clinicConfig?.logoUrl,
+                                        })
+                                      }
+                                      title="Printează PDF"
+                                      className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700"
+                                    >
+                                      <Printer className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        generateInvoicePdf(inv, triggerPdfPrint, {
+                                          shouldDownload: true,
+                                          logoUrl: clinicConfig?.logoUrl,
+                                        })
+                                      }
+                                      title="Descarcă PDF"
+                                      className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700"
+                                    >
+                                      <Download className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDownloadInvoiceXml(inv)}
+                                      title="Descarcă XML UBL 2.1 (RO_CIUS)"
+                                      className="p-1.5 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                                    >
+                                      <Code2 className="w-4 h-4" />
+                                    </button>
+                                    {inv.documentType !== "storno" && inv.status !== "anulata" && (
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          confirmActionId.type === "cancel"
-                                            ? handleUpdateInvoiceStatus(inv, "anulata")
-                                            : handleDeleteInvoice(inv)
-                                        }
-                                        className="px-2 py-1 rounded bg-rose-600 text-white text-[11px] font-bold"
+                                        onClick={() => handlePrepareStornoInvoice(inv)}
+                                        title="Stornează / Corectează (Emite document nou 381)"
+                                        className="p-1.5 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40"
                                       >
-                                        Confirmă
+                                        <RotateCcw className="w-4 h-4" />
                                       </button>
+                                    )}
+                                    {inv.status !== "incasata" && inv.status !== "anulata" && (
                                       <button
                                         type="button"
-                                        onClick={() => setConfirmActionId(null)}
-                                        className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-700 text-[11px]"
+                                        onClick={() => handleUpdateInvoiceStatus(inv, "incasata")}
+                                        title="Marchează încasată"
+                                        className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
                                       >
-                                        Renunță
+                                        <CheckCircle2 className="w-4 h-4" />
                                       </button>
-                                    </div>
-                                  ) : (
-                                    <div className="flex items-center justify-end gap-1">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          generateInvoicePdf(inv, triggerPdfPrint, {
-                                            shouldDownload: false,
-                                            logoUrl: clinicConfig?.logoUrl,
-                                          })
-                                        }
-                                        title="Printează PDF"
-                                        className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700"
-                                      >
-                                        <Printer className="w-4 h-4" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          generateInvoicePdf(inv, triggerPdfPrint, {
-                                            shouldDownload: true,
-                                            logoUrl: clinicConfig?.logoUrl,
-                                          })
-                                        }
-                                        title="Descarcă PDF"
-                                        className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700"
-                                      >
-                                        <Download className="w-4 h-4" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleEditInvoice(inv)}
-                                        title="Editează factura"
-                                        className="p-1.5 rounded-lg text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40"
-                                      >
-                                        <Edit3 className="w-4 h-4" />
-                                      </button>
-                                      {inv.status !== "incasata" && inv.status !== "anulata" && (
+                                    )}
+                                    {inv.id &&
+                                      !inv.spvUploadIndex &&
+                                      !["ok", "sent", "validat"].includes(
+                                        String(inv.spvStatus || "").toLowerCase(),
+                                      ) &&
+                                      (confirmDeleteInvId === inv.id ? (
+                                        <div className="inline-flex items-center gap-1 ml-1 pl-1 border-l border-slate-300 dark:border-slate-700">
+                                          <button
+                                            type="button"
+                                            disabled={deletingInvId === inv.id}
+                                            onClick={() => void handleDeleteInvoice(inv)}
+                                            className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold disabled:opacity-50"
+                                          >
+                                            {deletingInvId === inv.id ? "..." : "Șterge"}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={deletingInvId === inv.id}
+                                            onClick={() => setConfirmDeleteInvId(null)}
+                                            className="px-1.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-bold"
+                                          >
+                                            Nu
+                                          </button>
+                                        </div>
+                                      ) : (
                                         <button
                                           type="button"
-                                          onClick={() => handleUpdateInvoiceStatus(inv, "incasata")}
-                                          title="Marchează încasată"
-                                          className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                                        >
-                                          <CheckCircle2 className="w-4 h-4" />
-                                        </button>
-                                      )}
-                                      {inv.status !== "anulata" && inv.id && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setConfirmActionId({ id: inv.id!, type: "cancel" })
-                                          }
-                                          title="Anulează factura"
-                                          className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                                        >
-                                          <Ban className="w-4 h-4" />
-                                        </button>
-                                      )}
-                                      {profile?.role === "admin" && inv.id && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setConfirmActionId({ id: inv.id!, type: "delete" })
-                                          }
-                                          title="Șterge definitiv"
-                                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                          onClick={() => setConfirmDeleteInvId(inv.id || null)}
+                                          title="Șterge factura (permis temporar pre-ANAF; recalculează automat seria și numărul)"
+                                          className="p-1.5 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                                         >
                                           <Trash2 className="w-4 h-4" />
                                         </button>
-                                      )}
-                                    </div>
-                                  )}
+                                      ))}
+                                  </div>
                                 </td>
                               </tr>
                             );
@@ -2218,6 +2467,19 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                   )}
                 </div>
               </div>
+            )}
+
+            {/* ==================== TAB 2B: MONITORING & ANAF ==================== */}
+            {activeTab === "monitoring" && (
+              <InvoiceMonitoringPanel
+                darkMode={darkMode}
+                primaryInvoices={invoices}
+                logoUrl={clinicConfig?.logoUrl}
+                triggerPdfPrint={triggerPdfPrint}
+                onRefreshPrimary={() => void loadDataFromFirestore()}
+                onDeletePrimaryInvoice={handleDeleteInvoice}
+                compactHeader
+              />
             )}
 
             {/* ==================== TAB 3: SAVED PRODUCTS CATALOG ==================== */}

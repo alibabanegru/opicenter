@@ -41,6 +41,7 @@ interface NonGrataModalProps {
   currentUserRole: string;
   onLogActivity?: (action: string, details: string) => Promise<void>;
   onSuccess?: (msg: string) => void;
+  onChanged?: () => void;
 }
 
 export const NonGrataModal: React.FC<NonGrataModalProps> = ({
@@ -54,6 +55,7 @@ export const NonGrataModal: React.FC<NonGrataModalProps> = ({
   currentUserRole,
   onLogActivity,
   onSuccess,
+  onChanged,
 }) => {
   const [searchListQuery, setSearchListQuery] = useState("");
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
@@ -256,6 +258,7 @@ export const NonGrataModal: React.FC<NonGrataModalProps> = ({
         }
         onSuccess?.(`${cleanName} a fost adăugat(ă) în lista Persoană Non Grata.`);
       }
+      onChanged?.();
       resetForm();
     } catch (err) {
       console.error("Eroare salvare Persoană Non Grata:", err);
@@ -281,6 +284,7 @@ export const NonGrataModal: React.FC<NonGrataModalProps> = ({
           `Eliminat ${entry.patientName} din lista Persoană Non Grata`,
         );
       }
+      onChanged?.();
       onSuccess?.(`${entry.patientName} a fost eliminat(ă) din lista Non Grata.`);
     } catch (err) {
       console.error("Eroare ștergere Persoană Non Grata:", err);
