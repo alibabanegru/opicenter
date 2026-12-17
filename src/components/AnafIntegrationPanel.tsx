@@ -23,6 +23,10 @@ import { cn, type UserProfile } from "../appConstants";
 import { InvoiceCompaniesConfigPanel } from "./InvoiceCompaniesConfigPanel";
 import { InvoiceSimulationPanel } from "./InvoiceSimulationPanel";
 import { InvoiceMonitoringPanel } from "./InvoiceMonitoringPanel";
+import {
+  AnafOperationsControlPanel,
+  type ExtendedAnafStatus,
+} from "./AnafOperationsControlPanel";
 
 interface InvoiceHealthResponse {
   success: boolean;
@@ -70,26 +74,7 @@ interface InvoiceWriteTestResponse {
   timestamp?: string;
 }
 
-interface AnafOAuthStatusResponse {
-  success: boolean;
-  configured: boolean;
-  connected: boolean;
-  status: "unconfigured" | "not_connected" | "connected" | "expired" | "db_unavailable" | "error";
-  statusLabel?: string;
-  redirectUri?: string;
-  expectedRedirectUri?: string;
-  missingEnvVars?: string[];
-  configError?: string;
-  tokenType?: string;
-  expiresAt?: string | null;
-  remainingSeconds?: number;
-  refreshExpiresAt?: string | null;
-  hasRefreshToken?: boolean;
-  connectedAt?: string | null;
-  connectedByEmail?: string | null;
-  error?: string;
-  timestamp?: string;
-}
+type AnafOAuthStatusResponse = ExtendedAnafStatus;
 
 export interface AnafIntegrationPanelProps {
   darkMode: boolean;
@@ -113,7 +98,10 @@ export const AnafIntegrationPanel: React.FC<AnafIntegrationPanelProps> = ({
   const [lastWriteCheckedAt, setLastWriteCheckedAt] = useState<string | null>(null);
 
   const [isLoadingAnafStatus, setIsLoadingAnafStatus] = useState(false);
-  const [isConnectingAnaf, setIsConnectingAnaf] = useState(false);
+  const [connectingCompanyKey, setConnectingCompanyKey] = useState<
+    "optinoe" | "opticenter" | null
+  >(null);
+  const isConnectingAnaf = connectingCompanyKey !== null;
   const [anafStatus, setAnafStatus] = useState<AnafOAuthStatusResponse | null>(null);
   const [anafActionMessage, setAnafActionMessage] = useState<string | null>(null);
   const [anafActionError, setAnafActionError] = useState<string | null>(null);
@@ -235,7 +223,7 @@ export const AnafIntegrationPanel: React.FC<AnafIntegrationPanelProps> = ({
       if (msgType === "ANAF_OAUTH_SUCCESS") {
         stopAnafPopupPolling();
         anafPopupRef.current = null;
-        setIsConnectingAnaf(false);
+        setConnectingCompanyKey(null);
         setAnafActionError(null);
         setAnafActionMessage(
           "Autorizarea OAuth 2.0 cu ANAF a fost finalizată cu succes.",
@@ -244,7 +232,7 @@ export const AnafIntegrationPanel: React.FC<AnafIntegrationPanelProps> = ({
       } else if (msgType === "ANAF_OAUTH_ERROR") {
         stopAnafPopupPolling();
         anafPopupRef.current = null;
-        setIsConnectingAnaf(false);
+        setConnectingCompanyKey(null);
         setAnafActionMessage(null);
         setAnafActionError(
           typeof event.data?.error === "string" && event.data.error.trim()
@@ -1105,10 +1093,26 @@ export const AnafIntegrationPanel: React.FC<AnafIntegrationPanelProps> = ({
           return `${Math.max(1, mins)} min rămase`;
         };
 
-        const handleConnectAnaf = async () => {
+        const requiredOAuthOrigin =
+          anafStatus?.requiredOAuthOrigin || "https://opicenter.vercel.app";
+        const currentBrowserOrigin =
+          typeof window !== "undefined" ? window.location.origin : "";
+        const isProductionOAuthOrigin =
+          currentBrowserOrigin === requiredOAuthOrigin &&
+          anafStatus?.oauthOriginAllowed !== false;
+
+        const handleConnectAnaf = async (targetCompanyKey: "optinoe" | "opticenter") => {
           setAnafActionError(null);
           setAnafActionMessage(null);
-          setIsConnectingAnaf(true);
+
+          if (!isProductionOAuthOrigin) {
+            setAnafActionError(
+              `Autorizarea OAuth ANAF reală este permisă exclusiv din domeniul de producție ${requiredOAuthOrigin} (domeniul curent: ${currentBrowserOrigin || "necunoscut"}).`,
+            );
+            return;
+          }
+
+          setConnectingCompanyKey(targetCompanyKey);
 
           try {
             const currentUser = auth.currentUser;
@@ -1116,27 +1120,30 @@ export const AnafIntegrationPanel: React.FC<AnafIntegrationPanelProps> = ({
               setAnafActionError(
                 "Nu există o sesiune Firebase activă. Reautentificați-vă ca administrator.",
               );
-              setIsConnectingAnaf(false);
+              setConnectingCompanyKey(null);
               return;
             }
 
             const idToken = await currentUser.getIdToken();
             if (!idToken) {
               setAnafActionError("Nu s-a putut obține sesiunea de autentificare.");
-              setIsConnectingAnaf(false);
+              setConnectingCompanyKey(null);
               return;
             }
 
-            const response = await fetch("/api/anaf/auth", {
-              method: "GET",
-              cache: "no-store",
-              credentials: "include",
-              headers: {
-                Accept: "application/json",
-                "X-Clinic-App": "1",
-                Authorization: `Bearer ${idToken}`,
+            const response = await fetch(
+              `/api/anaf/auth?companyKey=${encodeURIComponent(targetCompanyKey)}`,
+              {
+                method: "GET",
+                cache: "no-store",
+                credentials: "include",
+                headers: {
+                  Accept: "application/json",
+                  "X-Clinic-App": "1",
+                  Authorization: `Bearer ${idToken}`,
+                },
               },
-            });
+            );
 
             const payload = (await response.json().catch(() => null)) as {
               success?: boolean;
@@ -1154,21 +1161,21 @@ export const AnafIntegrationPanel: React.FC<AnafIntegrationPanelProps> = ({
                     ? "ANAF neconfigurat: configurați variabilele de mediu OAuth pe server."
                     : `Inițierea autorizării ANAF a eșuat (HTTP ${response.status}).`),
               );
-              setIsConnectingAnaf(false);
+              setConnectingCompanyKey(null);
               void fetchAnafStatus();
               return;
             }
 
             const popup = window.open(
               payload.authorizationUrl,
-              "anaf_oauth_popup",
+              `anaf_oauth_popup_${targetCompanyKey}`,
               "width=640,height=760",
             );
             if (!popup) {
               setAnafActionError(
                 "Fereastra popup a fost blocată de browser. Permiteți ferestrele popup pentru acest site și reîncercați.",
               );
-              setIsConnectingAnaf(false);
+              setConnectingCompanyKey(null);
               return;
             }
 
@@ -1178,12 +1185,12 @@ export const AnafIntegrationPanel: React.FC<AnafIntegrationPanelProps> = ({
               if (!popup.closed) return;
               stopAnafPopupPolling();
               anafPopupRef.current = null;
-              setIsConnectingAnaf(false);
+              setConnectingCompanyKey(null);
               void fetchAnafStatus();
             }, 600);
           } catch {
             setAnafActionError("Eroare de rețea la inițierea autorizării OAuth ANAF.");
-            setIsConnectingAnaf(false);
+            setConnectingCompanyKey(null);
           }
         };
 
@@ -1194,6 +1201,7 @@ export const AnafIntegrationPanel: React.FC<AnafIntegrationPanelProps> = ({
           anafStatus?.status === "error" || anafStatus?.status === "db_unavailable";
         const anafCanConnect = Boolean(
           anafStatus?.configured &&
+            isProductionOAuthOrigin &&
             !isConnectingAnaf &&
             !isLoadingAnafStatus &&
             anafStatus.status !== "db_unavailable",
@@ -1235,11 +1243,11 @@ export const AnafIntegrationPanel: React.FC<AnafIntegrationPanelProps> = ({
                       darkMode ? "text-slate-100" : "text-slate-900",
                     )}
                   >
-                    Autentificare OAuth 2.0 ANAF e-Factura
+                    Autentificare OAuth 2.0 ANAF e-Factura (per Societate / Certificat)
                   </h5>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Autorizare securizată cu certificat digital calificat prin OAuth 2.0 ANAF
-                    (fără transmitere de facturi în această etapă).
+                    Autorizare independentă cu certificat digital pentru fiecare societate (Optinoe
+                    &amp; Opticenter). Conectarea unei firme nu suprascrie autorizarea celeilalte.
                   </p>
                 </div>
               </div>
@@ -1259,28 +1267,130 @@ export const AnafIntegrationPanel: React.FC<AnafIntegrationPanelProps> = ({
                   <RefreshCw className={cn("w-4 h-4", isLoadingAnafStatus && "animate-spin")} />
                   <span>{isLoadingAnafStatus ? "Se verifică..." : "Verifică starea"}</span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={handleConnectAnaf}
-                  disabled={!anafCanConnect}
-                  className={cn(
-                    "px-4 py-3 rounded-2xl font-black text-xs uppercase tracking-wider text-white transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed",
-                    anafIsConnected
-                      ? "bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20"
-                      : "bg-blue-600 hover:bg-blue-700 shadow-blue-600/20",
-                  )}
-                >
-                  <ExternalLink className="w-4 h-4" />
-                  <span>
-                    {isConnectingAnaf
-                      ? "Așteptare autorizare..."
-                      : anafIsConnected
-                        ? "Reautorizează ANAF"
-                        : "Conectează la ANAF"}
-                  </span>
-                </button>
               </div>
+            </div>
+
+            {!isProductionOAuthOrigin && (
+              <div className="p-3.5 rounded-2xl border bg-amber-50 border-amber-300 text-amber-950 dark:bg-amber-950/35 dark:border-amber-800 dark:text-amber-200 text-xs flex items-start gap-2.5">
+                <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-black uppercase text-[11px]">
+                    Inițierea OAuth reală este restricționată exclusiv la {requiredOAuthOrigin}
+                  </div>
+                  <div className="mt-0.5 opacity-90">
+                    Sunteți pe <span className="font-mono">{currentBrowserOrigin || "preview"}</span>.
+                    Pentru ca cookie-ul de sesiune OAuth să corespundă cu adresa callback{" "}
+                    <span className="font-mono">{requiredOAuthOrigin}/api/anaf/callback</span>,
+                    inițiați conectarea certificatului digital exclusiv din aplicația deschisă pe{" "}
+                    <span className="font-mono font-bold">{requiredOAuthOrigin}</span>.
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Independent Per-Company OAuth Authorization Cards */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {(
+                [
+                  {
+                    key: "optinoe" as const,
+                    name: "OPTINOE OFTALMO NEGREANU",
+                    cui: "39902033",
+                    series: "OFT",
+                  },
+                  {
+                    key: "opticenter" as const,
+                    name: "OPTICENTER STYLE",
+                    cui: "47605610",
+                    series: "OPT",
+                  },
+                ]
+              ).map((comp) => {
+                const compStatus = anafStatus?.companies?.[comp.key];
+                const compConnected = compStatus?.status === "connected" && compStatus.connected;
+                const compExpired = compStatus?.status === "expired";
+                const compRemaining = formatRemainingDuration(compStatus?.remainingSeconds);
+                const isThisConnecting = connectingCompanyKey === comp.key;
+
+                return (
+                  <div
+                    key={comp.key}
+                    className={cn(
+                      "p-4 rounded-2xl border flex flex-col justify-between gap-3",
+                      darkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200",
+                    )}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-xs font-black">
+                          {comp.name}{" "}
+                          <span className="font-mono text-[11px] text-slate-400">
+                            (CUI {comp.cui} · {comp.series})
+                          </span>
+                        </div>
+                        <span
+                          className={cn(
+                            "px-2 py-0.5 rounded-full text-[10px] font-black uppercase",
+                            compConnected
+                              ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                              : compExpired
+                                ? "bg-rose-500/20 text-rose-700 dark:text-rose-300"
+                                : "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300",
+                          )}
+                        >
+                          {compConnected
+                            ? "Autorizat"
+                            : compExpired
+                              ? "Expirat"
+                              : "Neautorizat"}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
+                        <div>
+                          Expirare token:{" "}
+                          <span className="font-mono font-bold">
+                            {compStatus?.expiresAt
+                              ? formatCheckedTimestamp(compStatus.expiresAt)
+                              : "Indisponibil"}
+                          </span>
+                          {compRemaining && compConnected ? ` (${compRemaining})` : ""}
+                        </div>
+                        {compStatus?.legacySharedFallback && (
+                          <div className="text-amber-600 dark:text-amber-400 font-semibold">
+                            Folosește token moștenit comun — reautorizați dedicat pentru izolare completă pe certificat.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleConnectAnaf(comp.key)}
+                      disabled={!anafCanConnect}
+                      title={
+                        !isProductionOAuthOrigin
+                          ? `Deschideți aplicația pe ${requiredOAuthOrigin} pentru autorizare OAuth`
+                          : `Autorizează certificatul digital ANAF pentru ${comp.name}`
+                      }
+                      className={cn(
+                        "w-full px-3.5 py-2.5 rounded-xl font-black text-[11px] uppercase tracking-wider text-white transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                        compConnected
+                          ? "bg-emerald-600 hover:bg-emerald-700"
+                          : "bg-blue-600 hover:bg-blue-700",
+                      )}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>
+                        {isThisConnecting
+                          ? "Așteptare autorizare..."
+                          : compConnected
+                            ? `Reautorizează ${comp.series}`
+                            : `Conectează certificat ${comp.series}`}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
 
             {/* ANAF Status Banner */}
@@ -1550,12 +1660,20 @@ export const AnafIntegrationPanel: React.FC<AnafIntegrationPanelProps> = ({
               <span>
                 Fluxul OAuth 2.0 utilizează protecție <span className="font-mono">state</span> cu
                 expirare, utilizare unică și asociere la administratorul care inițiază conexiunea.
-                Token-urile ANAF sunt criptate pe server și nu sunt expuse niciodată în browser.
+                Token-urile ANAF sunt criptate AES-256-GCM pe server (cheie Base64 32 octeți) și nu
+                sunt expuse niciodată în browser.
               </span>
             </div>
           </div>
         );
       })()}
+
+      {/* Centru Operațiuni API ANAF RO e-Factura (Admin only) */}
+      <AnafOperationsControlPanel
+        darkMode={darkMode}
+        anafStatus={anafStatus}
+        onRefreshAnafStatus={fetchAnafStatus}
+      />
 
       {onClose && (
         <button

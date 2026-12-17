@@ -11,11 +11,10 @@ import {
   RefreshCw,
   Search,
   Shield,
-  Trash2,
   XCircle,
 } from "lucide-react";
 import jsPDF from "jspdf";
-import { collection, deleteDoc, doc, getDocs, limit, query, setDoc } from "firebase/firestore";
+import { collection, getDocs, limit, query } from "firebase/firestore";
 import { auth, db } from "../firebase";
 import { cn } from "../appConstants";
 import {
@@ -94,7 +93,6 @@ export interface InvoiceMonitoringPanelProps {
   logoUrl?: string;
   triggerPdfPrint?: (doc: jsPDF, filename?: string, shouldDownload?: boolean) => void;
   onRefreshPrimary?: () => void | Promise<void>;
-  onDeletePrimaryInvoice?: (inv: InvoiceRecord) => Promise<void>;
   compactHeader?: boolean;
 }
 
@@ -127,7 +125,6 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
   logoUrl,
   triggerPdfPrint,
   onRefreshPrimary,
-  onDeletePrimaryInvoice,
   compactHeader = false,
 }) => {
   const [backendRecords, setBackendRecords] = useState<BackendMonitoringRecord[]>([]);
@@ -137,8 +134,6 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
-  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
-  const [deletingKey, setDeletingKey] = useState<string | null>(null);
 
   // Filters
   const [companyFilter, setCompanyFilter] = useState<"all" | "optinoe" | "opticenter">("all");
@@ -481,65 +476,6 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
     }
   };
 
-  const canTemporarilyDeleteRow = (row: UnifiedMonitoringRow) => {
-    if (anafConfigured) return false;
-    if (row.source !== "primary" || !row.primaryRecord?.id) return false;
-    if (row.uploadIndex) return false;
-    if (row.anafStatus === "acceptata" || row.anafStatus === "in_procesare") return false;
-    return true;
-  };
-
-  const handleDeleteRow = async (row: UnifiedMonitoringRow) => {
-    if (!canTemporarilyDeleteRow(row) || !row.primaryRecord?.id) return;
-    const inv = row.primaryRecord;
-    setDeletingKey(row.key);
-    setDownloadNotice(null);
-    setErrorMsg(null);
-    try {
-      if (onDeletePrimaryInvoice) {
-        await onDeletePrimaryInvoice(inv);
-      } else {
-        await deleteDoc(doc(db, "invoices", inv.id));
-        const remaining = loadedPrimaryInvoices.filter((item) => item.id !== inv.id);
-        setLoadedPrimaryInvoices(remaining);
-        try {
-          localStorage.setItem("optinoe_invoices_cache_v1", JSON.stringify(remaining.slice(0, 100)));
-        } catch {
-          // ignore storage quota errors
-        }
-
-        // Keep sequential numbering counter synchronized with remaining invoices for this company & series
-        const mod = inv.moduleType;
-        const sup = INVOICE_SUPPLIERS[mod];
-        if (sup) {
-          const targetSeries = (inv.series || sup.defaultSeries).trim().toUpperCase();
-          const targetCif = normalizeCui(sup.cif);
-          const maxRemaining = remaining.reduce((acc, item) => {
-            const itemSeries = (item.series || "").trim().toUpperCase();
-            if (itemSeries !== targetSeries) return acc;
-            const itemCif = normalizeCui(item.supplier?.cif);
-            const sameCompany = itemCif ? itemCif === targetCif : item.moduleType === mod;
-            return sameCompany ? Math.max(acc, Number(item.number) || 0) : acc;
-          }, 0);
-          await setDoc(
-            doc(db, "clinic_config", `invoice_counter_${mod}`),
-            { lastNumber: maxRemaining },
-            { merge: true },
-          ).catch(() => {});
-        }
-      }
-      setConfirmDeleteKey(null);
-      setDownloadNotice(
-        `Factura ${row.formattedNumber} a fost ștearsă (mod temporar pre-ANAF). Seria și numerotarea următoare au fost actualizate.`,
-      );
-    } catch (err) {
-      console.error("Failed to delete invoice from monitoring:", err);
-      setErrorMsg(`Nu s-a putut șterge factura ${row.formattedNumber}. Încercați din nou.`);
-    } finally {
-      setDeletingKey(null);
-    }
-  };
-
   const renderFiscalBadge = (status: UnifiedMonitoringRow["fiscalStatus"]) => {
     const map = {
       incasata: {
@@ -810,9 +746,6 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
                 {filteredRows.map((row) => {
-                  const deletable = canTemporarilyDeleteRow(row);
-                  const isConfirmingDelete = confirmDeleteKey === row.key;
-                  const isDeleting = deletingKey === row.key;
                   return (
                     <tr
                       key={row.key}
@@ -822,7 +755,10 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
                         <div className="font-bold max-w-[145px] truncate" title={row.companyName}>
                           {row.companyName}
                         </div>
-                        <div className="text-[10px] font-mono opacity-65">CUI {row.companyCui}</div>
+                        <div className="text-[10px] font-mono opacity-65">
+                          CUI {row.companyCui} ·{" "}
+                          {row.source === "optical_facturare" ? "optical-facturare" : "Arhivă istorică"}
+                        </div>
                       </td>
                       <td className="py-2.5 px-2.5">
                         <div
@@ -917,36 +853,6 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
                           >
                             <Archive className="w-3 h-3" /> ANAF
                           </button>
-                          {deletable &&
-                            (isConfirmingDelete ? (
-                              <div className="inline-flex items-center gap-1 ml-0.5 pl-1 border-l border-slate-300 dark:border-slate-700">
-                                <button
-                                  type="button"
-                                  disabled={isDeleting}
-                                  onClick={() => void handleDeleteRow(row)}
-                                  className="px-1.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
-                                >
-                                  {isDeleting ? "..." : "Șterge"}
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isDeleting}
-                                  onClick={() => setConfirmDeleteKey(null)}
-                                  className="px-1.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-bold cursor-pointer"
-                                >
-                                  Nu
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteKey(row.key)}
-                                title="Șterge factura (permis temporar cât timp ANAF nu este configurat; actualizează automat numerotarea seriei)"
-                                className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            ))}
                         </div>
                       </td>
                     </tr>

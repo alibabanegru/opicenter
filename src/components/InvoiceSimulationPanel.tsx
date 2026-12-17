@@ -133,6 +133,12 @@ interface SavedSimulationRecord {
     passed: boolean;
     detail: string;
   }>;
+  validationScope?: "internal_structural_only";
+  officialRoCiusValidated?: boolean;
+  officialValidationDisclaimer?: string;
+  externallyValidatedRoCius?: boolean;
+  externalValidatorNote?: string;
+  externallyValidatedAt?: string | null;
   createdBy: string;
   createdAt: string;
 }
@@ -1275,6 +1281,58 @@ export const InvoiceSimulationPanel: React.FC<InvoiceSimulationPanelProps> = ({
               >
                 {showXmlPreview ? "Ascunde XML" : "Inspectează XML"}
               </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const currentUser = auth.currentUser;
+                  if (!currentUser || !activeResult?.id) return;
+                  const nextState = !activeResult.externallyValidatedRoCius;
+                  try {
+                    const idToken = await currentUser.getIdToken();
+                    const resp = await fetch(
+                      `/api/invoice/simulations/${encodeURIComponent(activeResult.id)}/validation`,
+                      {
+                        method: "POST",
+                        headers: {
+                          Authorization: `Bearer ${idToken}`,
+                          "Content-Type": "application/json",
+                        },
+                        body: JSON.stringify({
+                          externallyValidatedRoCius: nextState,
+                          externalValidatorNote: nextState
+                            ? "Confirmat de administrator după validarea în validatorul oficial ANAF RO_CIUS"
+                            : "",
+                        }),
+                      },
+                    );
+                    const data = await resp.json().catch(() => null);
+                    if (resp.ok && data?.success) {
+                      const updated = {
+                        ...activeResult,
+                        externallyValidatedRoCius: nextState,
+                        externallyValidatedAt: data.externallyValidatedAt || null,
+                      };
+                      setActiveResult(updated);
+                      setSavedSimulations((prev) =>
+                        prev.map((s) => (s.id === activeResult.id ? updated : s)),
+                      );
+                    }
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className={cn(
+                  "px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer flex items-center gap-1.5",
+                  activeResult.externallyValidatedRoCius
+                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                    : "bg-amber-500/15 border-amber-500/40 text-amber-800 dark:text-amber-300",
+                )}
+              >
+                <FileCheck2 className="w-3.5 h-3.5" />
+                {activeResult.externallyValidatedRoCius
+                  ? "Confirmat validat extern ANAF RO_CIUS"
+                  : "Marchează validat în validatorul oficial ANAF"}
+              </button>
             </div>
           </div>
 
@@ -1303,13 +1361,26 @@ export const InvoiceSimulationPanel: React.FC<InvoiceSimulationPanelProps> = ({
             </div>
           )}
 
-          {/* Structural & Math Verification Checklist */}
+          {/* Internal Structural Checks vs Official ANAF XSD/Schematron RO_CIUS Disclaimer */}
+          <div className="px-3.5 py-2.5 rounded-xl border bg-amber-50 border-amber-300 text-amber-950 dark:bg-amber-950/30 dark:border-amber-800 dark:text-amber-200 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">
+                Diferențiere validare: Verificări interne structurale ≠ Validare oficială XSD/Schematron RO_CIUS
+              </div>
+              <div className="text-[11px] opacity-90 mt-0.5">
+                {activeResult.officialValidationDisclaimer ||
+                  "Verificările de mai jos sunt exclusiv verificări interne de structură XML și calcule. Documentul NU este validat oficial XSD/Schematron RO_CIUS până când nu este verificat în validatorul oficial ANAF / DUKIntegrator."}
+              </div>
+            </div>
+          </div>
+
           {Array.isArray(activeResult.structuralChecks) &&
             activeResult.structuralChecks.length > 0 && (
               <div className="space-y-2">
                 <div className="text-[11px] font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                  <FileCheck2 className="w-3.5 h-3.5 text-emerald-500" />
-                  Verificare structură RO_CIUS &amp; calcule
+                  <FileCheck2 className="w-3.5 h-3.5 text-amber-500" />
+                  Verificări interne structurale XML &amp; calcule (fără validare oficială XSD/Schematron)
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                   {activeResult.structuralChecks.map((chk, idx) => (
@@ -1317,19 +1388,34 @@ export const InvoiceSimulationPanel: React.FC<InvoiceSimulationPanelProps> = ({
                       key={chk.id || chk.code || `chk_${idx}`}
                       className={cn(
                         "px-3 py-2 rounded-xl border text-xs flex items-start gap-2",
-                        chk.passed
-                          ? "bg-emerald-50/60 border-emerald-200 dark:bg-emerald-950/20 dark:border-emerald-800/60"
-                          : "bg-rose-50/60 border-rose-200 dark:bg-rose-950/20 dark:border-rose-800/60",
+                        chk.id === "official_validation_notice"
+                          ? activeResult.externallyValidatedRoCius
+                            ? "bg-emerald-50/60 border-emerald-200 dark:bg-emerald-950/20 dark:border-emerald-800/60"
+                            : "bg-amber-50/70 border-amber-300 dark:bg-amber-950/25 dark:border-amber-800/70"
+                          : chk.passed
+                            ? "bg-emerald-50/60 border-emerald-200 dark:bg-emerald-950/20 dark:border-emerald-800/60"
+                            : "bg-rose-50/60 border-rose-200 dark:bg-rose-950/20 dark:border-rose-800/60",
                       )}
                     >
-                      {chk.passed ? (
+                      {chk.id === "official_validation_notice" ? (
+                        activeResult.externallyValidatedRoCius ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                        )
+                      ) : chk.passed ? (
                         <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                       ) : (
                         <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
                       )}
                       <div className="min-w-0">
                         <div className="font-bold">{chk.label}</div>
-                        <div className="text-[11px] opacity-75 break-all">{chk.detail}</div>
+                        <div className="text-[11px] opacity-75 break-all">
+                          {chk.id === "official_validation_notice" &&
+                          activeResult.externallyValidatedRoCius
+                            ? "Marcat manual de administrator ca validat în validatorul oficial ANAF RO_CIUS."
+                            : chk.detail}
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -1398,16 +1484,30 @@ export const InvoiceSimulationPanel: React.FC<InvoiceSimulationPanelProps> = ({
                       {formatMoney(sim.totals?.grandTotal || 0)} RON
                     </td>
                     <td className="py-2 px-3 text-center">
-                      <span
-                        className={cn(
-                          "px-2 py-0.5 rounded-full text-[10px] font-bold",
-                          sim.storageArchive?.archived
-                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                            : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400",
-                        )}
-                      >
-                        {sim.storageArchive?.archived ? "Arhivat" : "Firestore"}
-                      </span>
+                      <div className="flex flex-col items-center gap-1">
+                        <span
+                          className={cn(
+                            "px-2 py-0.5 rounded-full text-[10px] font-bold",
+                            sim.storageArchive?.archived
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400",
+                          )}
+                        >
+                          {sim.storageArchive?.archived ? "Arhivat" : "Firestore"}
+                        </span>
+                        <span
+                          className={cn(
+                            "px-1.5 py-0.5 rounded text-[9px] font-bold",
+                            sim.externallyValidatedRoCius
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                          )}
+                        >
+                          {sim.externallyValidatedRoCius
+                            ? "Validat extern RO_CIUS"
+                            : "Doar verificări interne"}
+                        </span>
+                      </div>
                     </td>
                     <td className="py-2 px-3 text-right whitespace-nowrap">
                       <button

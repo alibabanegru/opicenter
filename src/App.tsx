@@ -781,11 +781,11 @@ const Clock = ({ darkMode }: { darkMode: boolean }) => {
   return (
     <div
       className={cn(
-        "flex items-center gap-3 text-3xl sm:text-4xl font-medium font-mono",
+        "flex items-center gap-1.5 text-[15px] sm:text-lg font-medium font-mono",
         darkMode ? "text-blue-400" : "text-blue-600",
       )}
     >
-      <ClockIcon className="w-8 h-8" />
+      <ClockIcon className="w-4 h-4" />
       {format(time, "HH:mm")}
     </div>
   );
@@ -28379,49 +28379,51 @@ export default function App() {
                       <span>Optometrist</span>
                     </button>
                   </div>
+                </div>
+
+                {/* Indicator Conexiune Online / Offline + Buton Screen Saver la dreapta */}
+                <div className="flex items-center gap-2">
+                  <div
+                    className={cn(
+                      "flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider border cursor-default",
+                      isAppOnline
+                        ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400"
+                        : "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400"
+                    )}
+                    title={
+                      isAppOnline
+                        ? "Conexiune la rețea activă. Toate datele sunt sincronizate în Cloud."
+                        : "Rețea offline. Mod protecție activ: puteți continua să lucrați, ciornele se salvează local și se vor sincroniza automat la revenirea netului!"
+                    }
+                  >
+                    {isAppOnline ? (
+                      <>
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                        <Wifi className="w-3 h-3" />
+                        <span>Online</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                        <WifiOff className="w-3 h-3" />
+                        <span>Mod Offline</span>
+                      </>
+                    )}
+                  </div>
 
                   {isScreenSaverEnabledForCurrentUser && (
                     <button
                       onClick={() => setShowScreenSaver(true)}
                       className={cn(
-                        "flex items-center justify-center p-2 rounded-xl border shrink-0 cursor-pointer",
+                        "flex items-center justify-center p-1.5 rounded-lg border shrink-0 cursor-pointer",
                         darkMode
                           ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
                           : "bg-white border-slate-200 text-slate-600 hover:bg-slate-100",
                       )}
                       title="Activează Screen Saver"
                     >
-                      <Monitor className="w-4 h-4" />
+                      <Monitor className="w-3.5 h-3.5" />
                     </button>
-                  )}
-                </div>
-
-                {/* Buton / Indicator Conexiune Online / Offline */}
-                <div
-                  className={cn(
-                    "flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider border cursor-default",
-                    isAppOnline
-                      ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400"
-                      : "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400"
-                  )}
-                  title={
-                    isAppOnline
-                      ? "Conexiune la rețea activă. Toate datele sunt sincronizate în Cloud."
-                      : "Rețea offline. Mod protecție activ: puteți continua să lucrați, ciornele se salvează local și se vor sincroniza automat la revenirea netului!"
-                  }
-                >
-                  {isAppOnline ? (
-                    <>
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                      <Wifi className="w-3 h-3" />
-                      <span>Online</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                      <WifiOff className="w-3 h-3" />
-                      <span>Mod Offline</span>
-                    </>
                   )}
                 </div>
               </div>
