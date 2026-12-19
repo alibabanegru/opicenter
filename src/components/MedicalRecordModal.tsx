@@ -84,6 +84,12 @@ const NORMAL_ANTERIOR_SEGMENT_TEXT =
 const NORMAL_POSTERIOR_SEGMENT_TEXT =
   "Papilă nerv optic cu contur net, colorit roz, excavație fiziologică; maculă cu reflex foveolar prezent; artere și vene de calibru normal; retină aplicată.";
 
+const ILIE_LARISA_NORMAL_ANTERIOR_TEXT =
+  "Cornee transparenta, lucioasa, CA ingusta, clara, cristalin transparent.";
+
+const ILIE_LARISA_NORMAL_POSTERIOR_TEXT =
+  "Papila plana, neta, excavatie fiziologica, artere si vene cu traiect si calibru normal, macula cu reflex pastrat.";
+
 const formatPrevDiopterLine = (eye?: EyePrescription): string => {
   if (!eye) return "";
   const parts: string[] = [];
@@ -1435,6 +1441,9 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
   return (
           <div
             key="medical-record-modal-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Fișă pacient"
             className="fixed inset-0 bg-black/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-50"
           >
             <div
@@ -1670,31 +1679,89 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
 
                             return null;
                           })()}
-                          {isEditingSymptoms ? (
-                            <span className="inline-flex items-center gap-1.5 ml-2 align-middle normal-case font-sans tracking-normal select-none">
-                              <BufferedInput
-                                inputRef={symptomsInputRef}
-                                type="text"
-                                value={currentMedicalRecord.symptoms || ""}
-                                onChange={(val) => {
-                                  setCurrentMedicalRecord((prev) =>
-                                    prev ? { ...prev, symptoms: val } : prev,
-                                  );
-                                }}
-                                placeholder="Scrie simptome..."
-                                className={cn(
-                                  "px-2 py-1 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-red-500 font-medium w-48 sm:w-64",
-                                  darkMode
-                                    ? "bg-slate-800 border-slate-700 text-slate-100"
-                                    : "bg-white border-slate-200 text-slate-900",
-                                )}
-                                autoFocus
-                                onKeyDown={async (e) => {
-                                  if (e.key === "Enter") {
-                                    flushAllBufferedInputs();
-                                    const newVal = (e.currentTarget as HTMLInputElement).value;
-                                    setIsEditingSymptoms(false);
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-2 ml-1 align-middle normal-case font-sans tracking-normal max-w-full min-w-0",
+                              isEditingSymptoms || isEditingAllergies
+                                ? "flex-wrap"
+                                : "flex-wrap sm:flex-nowrap",
+                            )}
+                          >
+                            {isEditingSymptoms ? (
+                              <span className="inline-flex items-center gap-1.5 align-middle normal-case font-sans tracking-normal select-none max-w-full">
+                                <BufferedInput
+                                  inputRef={symptomsInputRef}
+                                  type="text"
+                                  value={currentMedicalRecord.symptoms || ""}
+                                  onChange={(val) => {
+                                    setCurrentMedicalRecord((prev) =>
+                                      prev ? { ...prev, symptoms: val } : prev,
+                                    );
+                                  }}
+                                  placeholder="Scrie simptome..."
+                                  className={cn(
+                                    "px-2 py-1 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-red-500 font-medium w-44 sm:w-56 max-w-full",
+                                    darkMode
+                                      ? "bg-slate-800 border-slate-700 text-slate-100"
+                                      : "bg-white border-slate-200 text-slate-900",
+                                  )}
+                                  autoFocus
+                                  onKeyDown={async (e) => {
+                                    if (e.key === "Enter") {
+                                      flushAllBufferedInputs();
+                                      const newVal = (e.currentTarget as HTMLInputElement).value;
+                                      setIsEditingSymptoms(false);
 
+                                      const now = new Date().toISOString();
+                                      setCurrentMedicalRecord((prev) =>
+                                        prev ? { ...prev, symptoms: newVal, updatedAt: now } : prev,
+                                      );
+                                      try {
+                                        try {
+                                          await updateDoc(
+                                            doc(db, "medicalRecords", currentMedicalRecord.id),
+                                            { symptoms: newVal, updatedAt: now },
+                                          );
+                                        } catch {
+                                          await setDoc(
+                                            doc(db, "medicalRecords", currentMedicalRecord.id),
+                                            { symptoms: newVal, updatedAt: now },
+                                            { merge: true },
+                                          );
+                                        }
+                                      } catch (err) {
+                                        console.error("Eroare la salvarea simptomelor:", err);
+                                      }
+                                      if (activeAppointment) {
+                                        try {
+                                          await updateDoc(
+                                            doc(db, "appointments", activeAppointment.id),
+                                            {
+                                              patientSymptomText: newVal,
+                                              patientSymptomSelect: "",
+                                            }
+                                          );
+                                          setActiveAppointment((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  patientSymptomText: newVal,
+                                                  patientSymptomSelect: "",
+                                                }
+                                              : null,
+                                          );
+                                        } catch (err) {
+                                          console.error("Eroare la programare:", err);
+                                        }
+                                      }
+                                    }
+                                  }}
+                                />
+                                <button
+                                  onClick={async () => {
+                                    flushAllBufferedInputs();
+                                    const newVal = symptomsInputRef.current?.value ?? (currentMedicalRecord.symptoms || "");
+                                    setIsEditingSymptoms(false);
                                     const now = new Date().toISOString();
                                     setCurrentMedicalRecord((prev) =>
                                       prev ? { ...prev, symptoms: newVal, updatedAt: now } : prev,
@@ -1737,203 +1804,153 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                         console.error("Eroare la programare:", err);
                                       }
                                     }
-                                  }
-                                }}
-                              />
-                              <button
-                                onClick={async () => {
-                                  flushAllBufferedInputs();
-                                  const newVal = symptomsInputRef.current?.value ?? (currentMedicalRecord.symptoms || "");
-                                  setIsEditingSymptoms(false);
-                                  const now = new Date().toISOString();
-                                  setCurrentMedicalRecord((prev) =>
-                                    prev ? { ...prev, symptoms: newVal, updatedAt: now } : prev,
-                                  );
-                                  try {
-                                    try {
-                                      await updateDoc(
-                                        doc(db, "medicalRecords", currentMedicalRecord.id),
-                                        { symptoms: newVal, updatedAt: now },
-                                      );
-                                    } catch {
-                                      await setDoc(
-                                        doc(db, "medicalRecords", currentMedicalRecord.id),
-                                        { symptoms: newVal, updatedAt: now },
-                                        { merge: true },
-                                      );
-                                    }
-                                  } catch (err) {
-                                    console.error("Eroare la salvarea simptomelor:", err);
-                                  }
-                                  if (activeAppointment) {
-                                    try {
-                                      await updateDoc(
-                                        doc(db, "appointments", activeAppointment.id),
-                                        {
-                                          patientSymptomText: newVal,
-                                          patientSymptomSelect: "",
-                                        }
-                                      );
-                                      setActiveAppointment((prev) =>
-                                        prev
-                                          ? {
-                                              ...prev,
-                                              patientSymptomText: newVal,
-                                              patientSymptomSelect: "",
-                                            }
-                                          : null,
-                                      );
-                                    } catch (err) {
-                                      console.error("Eroare la programare:", err);
-                                    }
-                                  }
-                                }}
-                                className="p-1.5 bg-emerald-500 hover:bg-emerald-600 rounded-lg text-white transition-colors shrink-0 flex items-center justify-center font-bold"
-                                title="Confirmă simptome"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                              </button>
-                            </span>
-                          ) : (() => {
-                            const appointmentSymptoms = [
-                              (activeAppointment as any)?.patientSymptomSelect,
-                              (activeAppointment as any)?.patientSymptomText
-                            ].filter(Boolean).join(" - ");
-                            const recordSymptoms = currentMedicalRecord.symptoms;
-                            const displaySymptoms = appointmentSymptoms || recordSymptoms;
-
-                            return (
-                              <span className="inline-flex items-center gap-1 ml-2 align-middle normal-case font-sans tracking-normal select-none relative group/symptom">
-                                <span className={cn(
-                                  "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-extrabold text-[11px] border shadow-sm animate-fade-in shrink-0",
-                                  displaySymptoms
-                                    ? "bg-orange-500/10 dark:bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/30"
-                                    : "bg-slate-500/10 dark:bg-slate-500/15 text-slate-500 dark:text-slate-400 border-slate-500/20"
-                                )}>
-                                  <span className={cn(
-                                    "w-1.5 h-1.5 rounded-full shrink-0",
-                                    displaySymptoms ? "bg-orange-500 animate-pulse" : "bg-slate-400"
-                                  )} />
-                                  <span className="font-black uppercase text-[9px] tracking-wider shrink-0">Simptome:</span>
-                                  <span className="max-w-[150px] sm:max-w-md truncate" title={displaySymptoms || "Fără simptome"}>
-                                    {displaySymptoms || "Fără simptome"}
-                                  </span>
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setIsEditingSymptoms(true);
                                   }}
-                                  className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors opacity-75 hover:opacity-100 shrink-0 cursor-pointer ml-1"
-                                  title="Editează simptome"
+                                  className="p-1.5 bg-emerald-500 hover:bg-emerald-600 rounded-lg text-white transition-colors shrink-0 flex items-center justify-center font-bold"
+                                  title="Confirmă simptome"
                                 >
-                                  <Pencil className="w-3.5 h-3.5 text-orange-500 dark:text-orange-400 font-bold" />
+                                  <Check className="w-3.5 h-3.5" />
                                 </button>
                               </span>
-                            );
-                          })()}
+                            ) : (() => {
+                              const appointmentSymptoms = [
+                                (activeAppointment as any)?.patientSymptomSelect,
+                                (activeAppointment as any)?.patientSymptomText
+                              ].filter(Boolean).join(" - ");
+                              const recordSymptoms = currentMedicalRecord.symptoms;
+                              const displaySymptoms = appointmentSymptoms || recordSymptoms;
 
-                          {/* Etichetă permanentă Alergii / Boli asociate */}
-                          {isEditingAllergies ? (
-                            <span className="inline-flex items-center gap-1.5 ml-2 align-middle normal-case font-sans tracking-normal select-none">
-                              <input
-                                ref={allergiesInputRef}
-                                type="text"
-                                maxLength={180}
-                                value={tempAllergies}
-                                onChange={(e) => setTempAllergies(e.target.value)}
-                                placeholder="ex. Alergie picături, diabet, HTA..."
-                                className={cn(
-                                  "px-2.5 py-1 border rounded-lg text-xs outline-none focus:ring-2 focus:ring-amber-500 font-semibold w-52 sm:w-72",
-                                  darkMode
-                                    ? "bg-slate-800 border-amber-500/40 text-slate-100"
-                                    : "bg-white border-amber-300 text-slate-900",
-                                )}
-                                autoFocus
-                                onKeyDown={async (e) => {
-                                  if (e.key === "Enter") {
-                                    e.preventDefault();
-                                    await handleSaveAllergiesInline(tempAllergies);
-                                  } else if (e.key === "Escape") {
-                                    setIsEditingAllergies(false);
-                                  }
-                                }}
-                              />
-                              <button
-                                type="button"
-                                onClick={() => handleSaveAllergiesInline(tempAllergies)}
-                                className="p-1.5 bg-emerald-500 hover:bg-emerald-600 rounded-lg text-white transition-colors shrink-0 flex items-center justify-center cursor-pointer"
-                                title="Salvează alergii / boli asociate"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setIsEditingAllergies(false)}
-                                className="p-1.5 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 rounded-lg text-slate-700 dark:text-slate-200 transition-colors shrink-0 flex items-center justify-center cursor-pointer"
-                                title="Anulează"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </span>
-                          ) : (() => {
-                            const allergiesText = (currentMedicalRecord.allergiesAndConditions || "").trim();
-                            return (
-                              <span className="inline-flex items-center gap-1.5 ml-2 align-middle normal-case font-sans tracking-normal select-none">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setTempAllergies(allergiesText);
-                                    setIsEditingAllergies(true);
-                                  }}
-                                  className={cn(
-                                    "inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full font-extrabold text-xs border shadow-xs shrink-0 cursor-pointer transition-all",
-                                    allergiesText
-                                      ? "bg-red-600/15 dark:bg-red-500/25 text-red-700 dark:text-red-300 border-red-500/60 hover:bg-red-600/25 animate-allergy-blink"
-                                      : "bg-slate-500/10 dark:bg-slate-500/15 text-slate-500 dark:text-slate-400 border-slate-500/20 hover:bg-red-500/10 hover:text-red-700 dark:hover:text-red-300",
-                                  )}
-                                  title={
-                                    allergiesText
-                                      ? `Alergii / Boli asociate: ${allergiesText} (Click pentru editare)`
-                                      : "Adaugă alergii sau boli asociate permanente (ex. diabet, HTA, anticoagulant)"
-                                  }
-                                >
-                                  <AlertTriangle
-                                    className={cn(
-                                      "w-3.5 h-3.5 shrink-0",
-                                      allergiesText
-                                        ? "text-red-600 dark:text-red-400"
-                                        : "text-slate-400",
-                                    )}
-                                  />
-                                  <span className="font-black uppercase text-[10px] tracking-wider shrink-0">
-                                    Alergii / Boli:
+                              return (
+                                <span className="inline-flex items-center gap-1 align-middle normal-case font-sans tracking-normal select-none relative group/symptom min-w-0 max-w-full">
+                                  <span className={cn(
+                                    "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-extrabold text-[11px] border shadow-sm animate-fade-in min-w-0 max-w-full",
+                                    displaySymptoms
+                                      ? "bg-orange-500/10 dark:bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/30"
+                                      : "bg-slate-500/10 dark:bg-slate-500/15 text-slate-500 dark:text-slate-400 border-slate-500/20"
+                                  )}>
+                                    <span className={cn(
+                                      "w-1.5 h-1.5 rounded-full shrink-0",
+                                      displaySymptoms ? "bg-orange-500 animate-pulse" : "bg-slate-400"
+                                    )} />
+                                    <span className="font-black uppercase text-[9px] tracking-wider shrink-0">Simptome:</span>
+                                    <span className="max-w-[140px] sm:max-w-[200px] xl:max-w-[260px] truncate min-w-0" title={displaySymptoms || "Fără simptome"}>
+                                      {displaySymptoms || "Fără simptome"}
+                                    </span>
                                   </span>
-                                  <span className="max-w-[200px] sm:max-w-[300px] truncate">
-                                    {allergiesText || "Nesetat"}
-                                  </span>
-                                  <Pencil className="w-3 h-3 opacity-70 shrink-0 ml-0.5" />
-                                </button>
-                                {allergiesText && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      handleSaveAllergiesInline("");
+                                      setIsEditingSymptoms(true);
                                     }}
-                                    className="p-1.5 rounded-full bg-red-500/15 hover:bg-red-500/30 dark:bg-red-500/20 dark:hover:bg-red-500/35 text-red-600 dark:text-red-400 border border-red-500/30 transition-colors shrink-0 flex items-center justify-center cursor-pointer"
-                                    title="Șterge alergiile / bolile asociate"
-                                    aria-label="Șterge alergiile / bolile asociate"
+                                    className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors opacity-75 hover:opacity-100 shrink-0 cursor-pointer"
+                                    title="Editează simptome"
                                   >
-                                    <X className="w-3.5 h-3.5" />
+                                    <Pencil className="w-3.5 h-3.5 text-orange-500 dark:text-orange-400 font-bold" />
                                   </button>
-                                )}
-                              </span>
-                            );
-                          })()}
+                                </span>
+                              );
+                            })()}
 
+                            {/* Etichetă permanentă Alergii / Boli asociate - la dreapta celui cu simptome */}
+                            {isEditingAllergies ? (
+                              <span className="inline-flex items-center gap-1.5 align-middle normal-case font-sans tracking-normal select-none max-w-full">
+                                <input
+                                  ref={allergiesInputRef}
+                                  type="text"
+                                  maxLength={180}
+                                  value={tempAllergies}
+                                  onChange={(e) => setTempAllergies(e.target.value)}
+                                  placeholder="ex. Alergie picături, diabet, HTA..."
+                                  className={cn(
+                                    "px-2.5 py-1 border rounded-lg text-xs outline-none focus:ring-2 focus:ring-amber-500 font-semibold w-44 sm:w-60 max-w-full",
+                                    darkMode
+                                      ? "bg-slate-800 border-amber-500/40 text-slate-100"
+                                      : "bg-white border-amber-300 text-slate-900",
+                                  )}
+                                  autoFocus
+                                  onKeyDown={async (e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      await handleSaveAllergiesInline(tempAllergies);
+                                    } else if (e.key === "Escape") {
+                                      setIsEditingAllergies(false);
+                                    }
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveAllergiesInline(tempAllergies)}
+                                  className="p-1.5 bg-emerald-500 hover:bg-emerald-600 rounded-lg text-white transition-colors shrink-0 flex items-center justify-center cursor-pointer"
+                                  title="Salvează alergii / boli asociate"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setIsEditingAllergies(false)}
+                                  className="p-1.5 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 rounded-lg text-slate-700 dark:text-slate-200 transition-colors shrink-0 flex items-center justify-center cursor-pointer"
+                                  title="Anulează"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </span>
+                            ) : (() => {
+                              const allergiesText = (currentMedicalRecord.allergiesAndConditions || "").trim();
+                              return (
+                                <span className="inline-flex items-center gap-1.5 align-middle normal-case font-sans tracking-normal select-none min-w-0 max-w-full">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setTempAllergies(allergiesText);
+                                      setIsEditingAllergies(true);
+                                    }}
+                                    className={cn(
+                                      "inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full font-extrabold text-xs border shadow-xs max-w-full min-w-0 cursor-pointer transition-all",
+                                      allergiesText
+                                        ? "bg-red-600/15 dark:bg-red-500/25 text-red-700 dark:text-red-300 border-red-500/60 hover:bg-red-600/25 animate-allergy-blink"
+                                        : "bg-slate-500/10 dark:bg-slate-500/15 text-slate-500 dark:text-slate-400 border-slate-500/20 hover:bg-red-500/10 hover:text-red-700 dark:hover:text-red-300",
+                                    )}
+                                    title={
+                                      allergiesText
+                                        ? `Alergii / Boli asociate: ${allergiesText} (Click pentru editare)`
+                                        : "Adaugă alergii sau boli asociate permanente (ex. diabet, HTA, anticoagulant)"
+                                    }
+                                  >
+                                    <AlertTriangle
+                                      className={cn(
+                                        "w-3.5 h-3.5 shrink-0",
+                                        allergiesText
+                                          ? "text-red-600 dark:text-red-400"
+                                          : "text-slate-400",
+                                      )}
+                                    />
+                                    <span className="font-black uppercase text-[10px] tracking-wider shrink-0">
+                                      Alergii / Boli:
+                                    </span>
+                                    <span className="max-w-[140px] sm:max-w-[200px] xl:max-w-[260px] truncate min-w-0">
+                                      {allergiesText || "Nesetat"}
+                                    </span>
+                                    <Pencil className="w-3 h-3 opacity-70 shrink-0 ml-0.5" />
+                                  </button>
+                                  {allergiesText && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleSaveAllergiesInline("");
+                                      }}
+                                      className="p-1.5 rounded-full bg-red-500/15 hover:bg-red-500/30 dark:bg-red-500/20 dark:hover:bg-red-500/35 text-red-600 dark:text-red-400 border border-red-500/30 transition-colors shrink-0 flex items-center justify-center cursor-pointer"
+                                      title="Șterge alergiile / bolile asociate"
+                                      aria-label="Șterge alergiile / bolile asociate"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </span>
+                              );
+                            })()}
+                          </span>
                         </h2>
                       </div>
                     )}
@@ -8119,36 +8136,66 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 >
                                   Pol Anterior
                                 </label>
-                                <div className="flex items-center gap-3">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      flushAllBufferedInputs();
-                                      setCurrentMedicalRecord((prev) =>
-                                        prev
-                                          ? {
-                                              ...prev,
-                                              anteriorSegmentAo: true,
-                                              anteriorSegment: {
-                                                od: NORMAL_ANTERIOR_SEGMENT_TEXT,
-                                                os: NORMAL_ANTERIOR_SEGMENT_TEXT,
-                                              },
-                                            }
-                                          : prev,
-                                      );
-                                    }}
+                                <div className="flex items-center gap-3 flex-wrap">
+                                  {currentMedicalRecord.anteriorSegmentAo && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        flushAllBufferedInputs();
+                                        const isIlieLarisa = (() => {
+                                          const norm = (s?: string) =>
+                                            (s || "")
+                                              .normalize("NFD")
+                                              .replace(/[\u0300-\u036f]/g, "")
+                                              .toUpperCase();
+                                          const dn = norm(profile?.displayName);
+                                          const uid = norm(profile?.uid);
+                                          return (
+                                            (dn.includes("ILIE") && dn.includes("LARISA")) ||
+                                            uid === "ILIE" ||
+                                            profile?.role === "doctor3"
+                                          );
+                                        })();
+                                        const text = isIlieLarisa
+                                          ? ILIE_LARISA_NORMAL_ANTERIOR_TEXT
+                                          : NORMAL_ANTERIOR_SEGMENT_TEXT;
+                                        setCurrentMedicalRecord((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                anteriorSegmentAo: true,
+                                                anteriorSegment: {
+                                                  od: text,
+                                                  os: text,
+                                                },
+                                              }
+                                            : prev,
+                                        );
+                                      }}
+                                      className={cn(
+                                        "px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer flex items-center gap-1",
+                                        darkMode
+                                          ? "bg-emerald-900/30 border-emerald-700/60 text-emerald-300 hover:bg-emerald-900/50"
+                                          : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100",
+                                      )}
+                                      title="Completează automat valori normale pentru Pol Anterior (AO)"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>Completează normal</span>
+                                    </button>
+                                  )}
+                                  <label
                                     className={cn(
-                                      "px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer flex items-center gap-1",
-                                      darkMode
-                                        ? "bg-emerald-900/30 border-emerald-700/60 text-emerald-300 hover:bg-emerald-900/50"
-                                        : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100",
+                                      "flex items-center gap-2 cursor-pointer select-none px-2 py-0.5 rounded-lg border transition-colors",
+                                      currentMedicalRecord.anteriorSegmentAo
+                                        ? darkMode
+                                          ? "bg-amber-900/35 border-amber-500/70"
+                                          : "bg-amber-50 border-amber-400"
+                                        : darkMode
+                                          ? "bg-slate-900/60 border-slate-700 hover:border-amber-500/50"
+                                          : "bg-white border-slate-300 hover:border-amber-400",
                                     )}
-                                    title="Completează automat valori normale pentru Pol Anterior (AO)"
                                   >
-                                    <Check className="w-3 h-3" />
-                                    <span>Completează normal</span>
-                                  </button>
-                                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
                                     <input
                                       type="checkbox"
                                       checked={!!currentMedicalRecord.anteriorSegmentAo}
@@ -8167,13 +8214,13 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                           };
                                         });
                                       }}
-                                      className="accent-amber-500 w-3.5 h-3.5 rounded"
+                                      className="accent-amber-500 w-[22px] h-[22px] rounded cursor-pointer shrink-0"
                                     />
                                     <span className={cn(
-                                      "text-[9px] font-bold uppercase tracking-wider",
-                                      darkMode ? "text-slate-300" : "text-slate-600"
+                                      "text-[14px] leading-none font-black uppercase tracking-wide whitespace-nowrap",
+                                      darkMode ? "text-amber-300" : "text-slate-900"
                                     )}>
-                                      AO (Ambi Ochi)
+                                      AO (Ambii Ochi)
                                     </span>
                                   </label>
                                 </div>
@@ -8255,17 +8302,60 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                               ) : (
                                 <div className="flex gap-2">
                                   <div className="flex-1 space-y-1">
-                                    <div className="flex justify-between items-center ml-1">
-                                      <span
-                                        className={cn(
-                                          "text-[8px] font-bold uppercase",
-                                          darkMode
-                                            ? "text-slate-100"
-                                            : "text-slate-400",
-                                        )}
-                                      >
-                                        Ochi Drept
-                                      </span>
+                                    <div className="flex justify-between items-center gap-1.5 ml-1 flex-wrap">
+                                      <div className="flex items-center gap-2">
+                                        <span
+                                          className={cn(
+                                            "text-[8px] font-bold uppercase",
+                                            darkMode
+                                              ? "text-slate-100"
+                                              : "text-slate-400",
+                                          )}
+                                        >
+                                          Ochi Drept
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            flushAllBufferedInputs();
+                                            const norm = (s?: string) =>
+                                              (s || "")
+                                                .normalize("NFD")
+                                                .replace(/[\u0300-\u036f]/g, "")
+                                                .toUpperCase();
+                                            const dn = norm(profile?.displayName);
+                                            const uid = norm(profile?.uid);
+                                            const isIlieLarisa =
+                                              (dn.includes("ILIE") && dn.includes("LARISA")) ||
+                                              uid === "ILIE" ||
+                                              profile?.role === "doctor3";
+                                            const text = isIlieLarisa
+                                              ? ILIE_LARISA_NORMAL_ANTERIOR_TEXT
+                                              : NORMAL_ANTERIOR_SEGMENT_TEXT;
+                                            setCurrentMedicalRecord((prev) =>
+                                              prev
+                                                ? {
+                                                    ...prev,
+                                                    anteriorSegment: {
+                                                      ...prev.anteriorSegment,
+                                                      od: text,
+                                                    },
+                                                  }
+                                                : prev,
+                                            );
+                                          }}
+                                          className={cn(
+                                            "px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors cursor-pointer flex items-center gap-1",
+                                            darkMode
+                                              ? "bg-emerald-900/30 border-emerald-700/60 text-emerald-300 hover:bg-emerald-900/50"
+                                              : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100",
+                                          )}
+                                          title="Completează normal pentru Pol Anterior OD"
+                                        >
+                                          <Check className="w-3 h-3" />
+                                          <span>Completează normal</span>
+                                        </button>
+                                      </div>
                                       <select
                                         value=""
                                         onChange={(e) => {
@@ -8328,17 +8418,60 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                     />
                                   </div>
                                   <div className="flex-1 space-y-1">
-                                    <div className="flex justify-between items-center ml-1">
-                                      <span
-                                        className={cn(
-                                          "text-[8px] font-bold uppercase",
-                                          darkMode
-                                            ? "text-slate-100"
-                                            : "text-slate-400",
-                                        )}
-                                      >
-                                        Ochi Stâng
-                                      </span>
+                                    <div className="flex justify-between items-center gap-1.5 ml-1 flex-wrap">
+                                      <div className="flex items-center gap-2">
+                                        <span
+                                          className={cn(
+                                            "text-[8px] font-bold uppercase",
+                                            darkMode
+                                              ? "text-slate-100"
+                                              : "text-slate-400",
+                                          )}
+                                        >
+                                          Ochi Stâng
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            flushAllBufferedInputs();
+                                            const norm = (s?: string) =>
+                                              (s || "")
+                                                .normalize("NFD")
+                                                .replace(/[\u0300-\u036f]/g, "")
+                                                .toUpperCase();
+                                            const dn = norm(profile?.displayName);
+                                            const uid = norm(profile?.uid);
+                                            const isIlieLarisa =
+                                              (dn.includes("ILIE") && dn.includes("LARISA")) ||
+                                              uid === "ILIE" ||
+                                              profile?.role === "doctor3";
+                                            const text = isIlieLarisa
+                                              ? ILIE_LARISA_NORMAL_ANTERIOR_TEXT
+                                              : NORMAL_ANTERIOR_SEGMENT_TEXT;
+                                            setCurrentMedicalRecord((prev) =>
+                                              prev
+                                                ? {
+                                                    ...prev,
+                                                    anteriorSegment: {
+                                                      ...prev.anteriorSegment,
+                                                      os: text,
+                                                    },
+                                                  }
+                                                : prev,
+                                            );
+                                          }}
+                                          className={cn(
+                                            "px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors cursor-pointer flex items-center gap-1",
+                                            darkMode
+                                              ? "bg-emerald-900/30 border-emerald-700/60 text-emerald-300 hover:bg-emerald-900/50"
+                                              : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100",
+                                          )}
+                                          title="Completează normal pentru Pol Anterior OS"
+                                        >
+                                          <Check className="w-3 h-3" />
+                                          <span>Completează normal</span>
+                                        </button>
+                                      </div>
                                       <select
                                         value=""
                                         onChange={(e) => {
@@ -8424,36 +8557,66 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 >
                                   Pol Posterior (Examen fund de ochi)
                                 </label>
-                                <div className="flex items-center gap-3">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      flushAllBufferedInputs();
-                                      setCurrentMedicalRecord((prev) =>
-                                        prev
-                                          ? {
-                                              ...prev,
-                                              posteriorSegmentAo: true,
-                                              posteriorSegment: {
-                                                od: NORMAL_POSTERIOR_SEGMENT_TEXT,
-                                                os: NORMAL_POSTERIOR_SEGMENT_TEXT,
-                                              },
-                                            }
-                                          : prev,
-                                      );
-                                    }}
+                                <div className="flex items-center gap-3 flex-wrap">
+                                  {currentMedicalRecord.posteriorSegmentAo && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        flushAllBufferedInputs();
+                                        const isIlieLarisa = (() => {
+                                          const norm = (s?: string) =>
+                                            (s || "")
+                                              .normalize("NFD")
+                                              .replace(/[\u0300-\u036f]/g, "")
+                                              .toUpperCase();
+                                          const dn = norm(profile?.displayName);
+                                          const uid = norm(profile?.uid);
+                                          return (
+                                            (dn.includes("ILIE") && dn.includes("LARISA")) ||
+                                            uid === "ILIE" ||
+                                            profile?.role === "doctor3"
+                                          );
+                                        })();
+                                        const text = isIlieLarisa
+                                          ? ILIE_LARISA_NORMAL_POSTERIOR_TEXT
+                                          : NORMAL_POSTERIOR_SEGMENT_TEXT;
+                                        setCurrentMedicalRecord((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                posteriorSegmentAo: true,
+                                                posteriorSegment: {
+                                                  od: text,
+                                                  os: text,
+                                                },
+                                              }
+                                            : prev,
+                                        );
+                                      }}
+                                      className={cn(
+                                        "px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer flex items-center gap-1",
+                                        darkMode
+                                          ? "bg-emerald-900/30 border-emerald-700/60 text-emerald-300 hover:bg-emerald-900/50"
+                                          : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100",
+                                      )}
+                                      title="Completează automat valori normale pentru Pol Posterior (AO)"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>Completează normal</span>
+                                    </button>
+                                  )}
+                                  <label
                                     className={cn(
-                                      "px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer flex items-center gap-1",
-                                      darkMode
-                                        ? "bg-emerald-900/30 border-emerald-700/60 text-emerald-300 hover:bg-emerald-900/50"
-                                        : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100",
+                                      "flex items-center gap-2 cursor-pointer select-none px-2 py-0.5 rounded-lg border transition-colors",
+                                      currentMedicalRecord.posteriorSegmentAo
+                                        ? darkMode
+                                          ? "bg-amber-900/35 border-amber-500/70"
+                                          : "bg-amber-50 border-amber-400"
+                                        : darkMode
+                                          ? "bg-slate-900/60 border-slate-700 hover:border-amber-500/50"
+                                          : "bg-white border-slate-300 hover:border-amber-400",
                                     )}
-                                    title="Completează automat valori normale pentru Pol Posterior (AO)"
                                   >
-                                    <Check className="w-3 h-3" />
-                                    <span>Completează normal</span>
-                                  </button>
-                                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
                                     <input
                                       type="checkbox"
                                       checked={!!currentMedicalRecord.posteriorSegmentAo}
@@ -8472,13 +8635,13 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                           };
                                         });
                                       }}
-                                      className="accent-amber-500 w-3.5 h-3.5 rounded"
+                                      className="accent-amber-500 w-[22px] h-[22px] rounded cursor-pointer shrink-0"
                                     />
                                     <span className={cn(
-                                      "text-[9px] font-bold uppercase tracking-wider",
-                                      darkMode ? "text-slate-300" : "text-slate-600"
+                                      "text-[14px] leading-none font-black uppercase tracking-wide whitespace-nowrap",
+                                      darkMode ? "text-amber-300" : "text-slate-900"
                                     )}>
-                                      AO (Ambi Ochi)
+                                      AO (Ambii Ochi)
                                     </span>
                                   </label>
                                 </div>
@@ -8560,17 +8723,60 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                               ) : (
                                 <div className="flex gap-2">
                                   <div className="flex-1 space-y-1">
-                                    <div className="flex justify-between items-center ml-1">
-                                      <span
-                                        className={cn(
-                                          "text-[8px] font-bold uppercase",
-                                          darkMode
-                                            ? "text-slate-100"
-                                            : "text-slate-400",
-                                        )}
-                                      >
-                                        Ochi Drept
-                                      </span>
+                                    <div className="flex justify-between items-center gap-1.5 ml-1 flex-wrap">
+                                      <div className="flex items-center gap-2">
+                                        <span
+                                          className={cn(
+                                            "text-[8px] font-bold uppercase",
+                                            darkMode
+                                              ? "text-slate-100"
+                                              : "text-slate-400",
+                                          )}
+                                        >
+                                          Ochi Drept
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            flushAllBufferedInputs();
+                                            const norm = (s?: string) =>
+                                              (s || "")
+                                                .normalize("NFD")
+                                                .replace(/[\u0300-\u036f]/g, "")
+                                                .toUpperCase();
+                                            const dn = norm(profile?.displayName);
+                                            const uid = norm(profile?.uid);
+                                            const isIlieLarisa =
+                                              (dn.includes("ILIE") && dn.includes("LARISA")) ||
+                                              uid === "ILIE" ||
+                                              profile?.role === "doctor3";
+                                            const text = isIlieLarisa
+                                              ? ILIE_LARISA_NORMAL_POSTERIOR_TEXT
+                                              : NORMAL_POSTERIOR_SEGMENT_TEXT;
+                                            setCurrentMedicalRecord((prev) =>
+                                              prev
+                                                ? {
+                                                    ...prev,
+                                                    posteriorSegment: {
+                                                      ...prev.posteriorSegment,
+                                                      od: text,
+                                                    },
+                                                  }
+                                                : prev,
+                                            );
+                                          }}
+                                          className={cn(
+                                            "px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors cursor-pointer flex items-center gap-1",
+                                            darkMode
+                                              ? "bg-emerald-900/30 border-emerald-700/60 text-emerald-300 hover:bg-emerald-900/50"
+                                              : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100",
+                                          )}
+                                          title="Completează normal pentru Pol Posterior OD"
+                                        >
+                                          <Check className="w-3 h-3" />
+                                          <span>Completează normal</span>
+                                        </button>
+                                      </div>
                                       <select
                                         value=""
                                         onChange={(e) => {
@@ -8633,17 +8839,60 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                     />
                                   </div>
                                   <div className="flex-1 space-y-1">
-                                    <div className="flex justify-between items-center ml-1">
-                                      <span
-                                        className={cn(
-                                          "text-[8px] font-bold uppercase",
-                                          darkMode
-                                            ? "text-slate-100"
-                                            : "text-slate-400",
-                                        )}
-                                      >
-                                        Ochi Stâng
-                                      </span>
+                                    <div className="flex justify-between items-center gap-1.5 ml-1 flex-wrap">
+                                      <div className="flex items-center gap-2">
+                                        <span
+                                          className={cn(
+                                            "text-[8px] font-bold uppercase",
+                                            darkMode
+                                              ? "text-slate-100"
+                                              : "text-slate-400",
+                                          )}
+                                        >
+                                          Ochi Stâng
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            flushAllBufferedInputs();
+                                            const norm = (s?: string) =>
+                                              (s || "")
+                                                .normalize("NFD")
+                                                .replace(/[\u0300-\u036f]/g, "")
+                                                .toUpperCase();
+                                            const dn = norm(profile?.displayName);
+                                            const uid = norm(profile?.uid);
+                                            const isIlieLarisa =
+                                              (dn.includes("ILIE") && dn.includes("LARISA")) ||
+                                              uid === "ILIE" ||
+                                              profile?.role === "doctor3";
+                                            const text = isIlieLarisa
+                                              ? ILIE_LARISA_NORMAL_POSTERIOR_TEXT
+                                              : NORMAL_POSTERIOR_SEGMENT_TEXT;
+                                            setCurrentMedicalRecord((prev) =>
+                                              prev
+                                                ? {
+                                                    ...prev,
+                                                    posteriorSegment: {
+                                                      ...prev.posteriorSegment,
+                                                      os: text,
+                                                    },
+                                                  }
+                                                : prev,
+                                            );
+                                          }}
+                                          className={cn(
+                                            "px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors cursor-pointer flex items-center gap-1",
+                                            darkMode
+                                              ? "bg-emerald-900/30 border-emerald-700/60 text-emerald-300 hover:bg-emerald-900/50"
+                                              : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100",
+                                          )}
+                                          title="Completează normal pentru Pol Posterior OS"
+                                        >
+                                          <Check className="w-3 h-3" />
+                                          <span>Completează normal</span>
+                                        </button>
+                                      </div>
                                       <select
                                         value=""
                                         onChange={(e) => {

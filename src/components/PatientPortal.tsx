@@ -35,93 +35,167 @@ import SignaturePad from "signature_pad";
 import { compressSignatureCanvas } from "../lib/signatureUtils";
 import { validateCNP } from "../appConstants";
 import { auth } from "../firebase";
+import { INVOICE_SUPPLIERS } from "../services/invoiceService";
+import {
+  LegalComplianceModal,
+  CookieConsentBanner,
+  LegalModalType,
+  CookieConsentPreferences,
+  readCookieConsent,
+  saveCookieConsent,
+} from "./LegalComplianceModals";
 
 const CLINIC_PHONE = "0248223162";
 const CLINIC_ADDRESS = "Pitești, str. Mihai Eminescu, bl. 30, sc. A, ap. 2";
 const CLINIC_MAPS_URL = "https://maps.app.goo.gl/tMP3rEFGjVSHfYh86";
+const CLINIC_APPLE_MAPS_URL =
+  "https://maps.apple.com/?q=Clinica+Oftalmologica+Negreanu&address=Strada+Mihai+Eminescu+30,+Pitesti,+Romania";
 const CLINIC_LOCATION_IMAGE_URL = "/clinic-mini-map.jpg";
 const CLINIC_MAPS_EMBED_URL =
   "https://maps.google.com/maps?q=Pitesti%20Strada%20Mihai%20Eminescu%2030&t=&z=16&ie=UTF8&iwloc=&output=embed";
 
-function ClinicLocationBox({ darkMode, compact = false }: { darkMode: boolean; compact?: boolean }) {
+function ClinicLocationBox({
+  darkMode,
+  compact = false,
+  mapsConsent = false,
+}: {
+  darkMode: boolean;
+  compact?: boolean;
+  mapsConsent?: boolean;
+}) {
+  const [loadMapOnce, setLoadMapOnce] = useState(false);
+  const showInteractiveMap = mapsConsent || loadMapOnce;
+  const infoTextCls = compact ? "text-xs" : "text-2xl leading-snug";
+  const infoIconCls = compact ? "w-3.5 h-3.5" : "w-6 h-6";
+  const mapTextCls = compact ? "text-[11px]" : "text-[22px] leading-snug";
+  const mapIconCls = compact ? "w-3.5 h-3.5" : "w-5 h-5";
+
   return (
     <div
-      className={`rounded-2xl border p-3.5 text-left space-y-3 ${
+      className={`rounded-2xl border text-left ${compact ? "p-3.5 space-y-3" : "p-5 space-y-4"} ${
         darkMode
           ? "bg-slate-950/60 border-slate-800 text-slate-200"
           : "bg-slate-50 border-slate-200 text-slate-800"
       }`}
     >
-      <div className="space-y-1.5">
-        <div className="flex items-center gap-2 text-xs">
-          <Phone className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-          <span className={darkMode ? "text-slate-400" : "text-slate-500"}>Telefon clinică:</span>
+      <div className={compact ? "space-y-1.5" : "space-y-2.5"}>
+        <div className={`flex flex-wrap items-center gap-2 ${infoTextCls}`}>
+          <Phone className={`${infoIconCls} text-blue-500 shrink-0`} aria-hidden="true" />
+          <span className={darkMode ? "text-slate-300" : "text-slate-600"}>Telefon clinică:</span>
           <a
             href={`tel:${CLINIC_PHONE}`}
-            className="font-black text-blue-500 hover:underline"
+            className="font-black text-blue-600 dark:text-blue-400 hover:underline"
           >
             {CLINIC_PHONE}
           </a>
         </div>
-        <div className="flex items-start gap-2 text-xs">
-          <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+        <div className={`flex items-start gap-2 ${infoTextCls}`}>
+          <MapPin className={`${infoIconCls} text-rose-500 shrink-0 mt-1`} aria-hidden="true" />
           <div>
-            <span className={darkMode ? "text-slate-400" : "text-slate-500"}>Adresa clinicii: </span>
+            <span className={darkMode ? "text-slate-300" : "text-slate-600"}>Adresa clinicii: </span>
             <span className="font-bold">{CLINIC_ADDRESS}</span>
           </div>
         </div>
       </div>
 
-      <div className={`grid gap-2.5 ${compact ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"}`}>
+      <div className={`grid gap-3 ${compact ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2"}`}>
+        {/* Card 1: Apple Maps */}
         <a
-          href={CLINIC_MAPS_URL}
+          href={CLINIC_APPLE_MAPS_URL}
           target="_blank"
           rel="noopener noreferrer"
-          className={`group relative block overflow-hidden rounded-xl border transition-all hover:shadow-md ${
-            darkMode ? "border-slate-700 bg-slate-900" : "border-slate-200 bg-white"
+          className={`group overflow-hidden rounded-xl border flex flex-col justify-between transition-all hover:shadow-md ${
+            darkMode ? "border-slate-600 bg-slate-900" : "border-slate-300 bg-white"
           }`}
-          title="Apăsați pentru a deschide locația în Google Maps"
+          title="Apăsați pentru a deschide adresa în Apple Maps"
         >
-          <img
-            src={CLINIC_LOCATION_IMAGE_URL}
-            alt={`Locația Clinicii Oftalmologice Negreanu — ${CLINIC_ADDRESS}`}
-            referrerPolicy="no-referrer"
-            className={`w-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
-              compact ? "h-28" : "h-32"
-            }`}
-          />
-          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/85 via-slate-950/50 to-transparent px-2.5 py-2 flex items-center justify-between gap-1.5">
-            <span className="text-[10px] font-bold text-white truncate">
-              Locație Clinică • Google Maps
+          <div className={`relative w-full ${compact ? "h-28" : "h-48"}`}>
+            <img
+              src={CLINIC_LOCATION_IMAGE_URL}
+              alt={`Locația Clinicii Oftalmologice Negreanu în Apple Maps — ${CLINIC_ADDRESS}`}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+            />
+            <span
+              className={`absolute top-2 left-2 px-2.5 py-1 rounded-lg bg-slate-950/90 text-white font-black uppercase tracking-wide ${
+                compact ? "text-[11px]" : "text-lg"
+              }`}
+            >
+              Apple Maps
             </span>
-            <ExternalLink className="w-3 h-3 text-blue-300 shrink-0" />
+          </div>
+          <div
+            className={`px-3 py-2 font-black flex items-center justify-center gap-2 border-t transition-colors ${mapTextCls} ${
+              darkMode
+                ? "border-slate-700 bg-slate-800/80 text-white group-hover:bg-slate-800"
+                : "border-slate-200 bg-slate-900 text-white group-hover:bg-slate-800"
+            }`}
+          >
+            <span>Deschide în Apple Maps</span>
+            <ExternalLink className={`${mapIconCls} shrink-0`} aria-hidden="true" />
           </div>
         </a>
 
+        {/* Card 2: Google Maps */}
         <div
-          className={`overflow-hidden rounded-xl border flex flex-col ${
-            darkMode ? "border-slate-700 bg-slate-900" : "border-slate-200 bg-white"
+          className={`overflow-hidden rounded-xl border flex flex-col justify-between ${
+            darkMode ? "border-blue-800/70 bg-slate-900" : "border-blue-300 bg-white"
           }`}
         >
-          <iframe
-            title="Hartă Clinica Oftalmologică Negreanu Pitești"
-            src={CLINIC_MAPS_EMBED_URL}
-            loading="lazy"
-            referrerPolicy="no-referrer-when-downgrade"
-            className={`w-full border-0 ${compact ? "h-28" : "h-32"}`}
-          />
+          {showInteractiveMap ? (
+            <div className={`relative w-full ${compact ? "h-28" : "h-48"}`}>
+              <iframe
+                title="Hartă Google Maps — Clinica Oftalmologică Negreanu Pitești"
+                src={CLINIC_MAPS_EMBED_URL}
+                loading="lazy"
+                referrerPolicy="no-referrer-when-downgrade"
+                className="w-full h-full border-0"
+              />
+              <span
+                className={`pointer-events-none absolute top-2 left-2 px-2.5 py-1 rounded-lg bg-blue-700/95 text-white font-black uppercase tracking-wide ${
+                  compact ? "text-[11px]" : "text-lg"
+                }`}
+              >
+                Google Maps
+              </span>
+            </div>
+          ) : (
+            <div
+              className={`w-full px-3.5 py-3 flex flex-col items-center justify-center text-center gap-2 ${
+                compact ? "min-h-28" : "min-h-48"
+              } ${darkMode ? "bg-blue-950/30 text-slate-100" : "bg-blue-50/70 text-slate-800"}`}
+            >
+              <span
+                className={`px-2.5 py-0.5 rounded-lg bg-blue-600 text-white font-black uppercase tracking-wide ${
+                  compact ? "text-[11px]" : "text-lg"
+                }`}
+              >
+                Google Maps
+              </span>
+              <p className={mapTextCls}>
+                Harta interactivă este blocată implicit (GDPR). La încărcare, Google poate primi adresa IP.
+              </p>
+              <button
+                type="button"
+                onClick={() => setLoadMapOnce(true)}
+                className={`px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer transition-colors ${mapTextCls}`}
+              >
+                Încarcă harta Google
+              </button>
+            </div>
+          )}
           <a
             href={CLINIC_MAPS_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className={`px-2.5 py-1.5 text-[10px] font-black flex items-center justify-center gap-1 border-t transition-colors ${
+            className={`px-3 py-2 font-black flex items-center justify-center gap-2 border-t transition-colors ${mapTextCls} ${
               darkMode
-                ? "border-slate-800 text-blue-400 hover:bg-slate-800"
-                : "border-slate-100 text-blue-600 hover:bg-blue-50"
+                ? "border-blue-800/70 bg-blue-950/50 text-blue-300 hover:bg-blue-900/60"
+                : "border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100"
             }`}
           >
-            <span>Deschide harta în Google Maps</span>
-            <ExternalLink className="w-3 h-3 shrink-0" />
+            <span>Deschide în Google Maps</span>
+            <ExternalLink className={`${mapIconCls} shrink-0`} aria-hidden="true" />
           </a>
         </div>
       </div>
@@ -201,6 +275,15 @@ export function PatientPortal({
   symptomOptions,
 }: PatientPortalProps) {
   const patientEmail = profile?.email || (profile?.displayName?.includes("@") ? profile.displayName : "");
+  const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
+  const [cookieConsent, setCookieConsent] = useState<CookieConsentPreferences | null>(() =>
+    readCookieConsent()
+  );
+
+  const handleUpdateCookieConsent = (externalMaps: boolean) => {
+    const saved = saveCookieConsent(externalMaps);
+    setCookieConsent(saved);
+  };
 
   // Target doctor selector (falls back to public schedule configs if external patient device has no cached users)
   const doctors = useMemo(() => {
@@ -636,6 +719,9 @@ export function PatientPortal({
 
   return (
     <div className="min-h-screen flex flex-col transition-colors duration-300">
+      <a href="#portal-main-content" className="skip-to-content">
+        Salt la conținutul principal
+      </a>
       {/* Portal Header */}
       <header className={`border-b ${darkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-100"} sticky top-0 z-40 transition-colors`}>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between">
@@ -649,14 +735,14 @@ export function PatientPortal({
               />
             ) : (
               <div className="w-9 h-9 bg-blue-600/10 rounded-xl flex items-center justify-center">
-                <Stethoscope className="w-5 h-5 text-blue-500" />
+                <Stethoscope className="w-5 h-5 text-blue-500" aria-hidden="true" />
               </div>
             )}
             <div>
               <h1 className={`text-base font-extrabold tracking-tight ${darkMode ? "text-slate-100" : "text-slate-900"}`}>
                 {clinicConfig?.clinicName || "Opticenter Style"}
               </h1>
-              <span className={`text-[9px] font-black uppercase tracking-widest block -mt-1 ${darkMode ? "text-slate-500" : "text-slate-400"}`}>
+              <span className={`text-[11px] font-black uppercase tracking-widest block -mt-0.5 ${darkMode ? "text-slate-300" : "text-slate-600"}`}>
                 Portal Pacienți
               </span>
             </div>
@@ -665,25 +751,28 @@ export function PatientPortal({
           <div className="flex items-center gap-4">
             {/* Dark mode switcher toggle */}
             <button
+              type="button"
               onClick={() => setDarkMode(!darkMode)}
-              className={`p-2 rounded-xl transition-all border ${darkMode ? "bg-slate-800 border-slate-700 hover:bg-slate-700 text-amber-400" : "bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-500"}`}
+              className={`p-2 rounded-xl transition-all border cursor-pointer ${darkMode ? "bg-slate-800 border-slate-700 hover:bg-slate-700 text-amber-400" : "bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-700"}`}
               title={darkMode ? "Activare Lumină" : "Activare Întuneric"}
+              aria-label={darkMode ? "Activează modul luminos" : "Activează modul întunecat"}
             >
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {darkMode ? <Sun className="w-4 h-4" aria-hidden="true" /> : <Moon className="w-4 h-4" aria-hidden="true" />}
             </button>
 
             {patientEmail && (
               <div className={`hidden md:flex flex-col items-end text-right`}>
-                <span className={`text-[10px] font-bold ${darkMode ? "text-slate-400" : "text-slate-600"}`}>Conectat ca:</span>
-                <span className="text-xs font-black text-blue-500 max-w-[150px] truncate">{patientEmail}</span>
+                <span className={`text-[11px] font-bold ${darkMode ? "text-slate-300" : "text-slate-600"}`}>Conectat ca:</span>
+                <span className="text-xs font-black text-blue-600 dark:text-blue-400 max-w-[150px] truncate">{patientEmail}</span>
               </div>
             )}
 
             <button
+              type="button"
               onClick={onSignOut}
-              className={`flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl outline-none transition-all ${darkMode ? "bg-rose-950/30 border border-rose-900/30 text-rose-400 hover:bg-rose-950/60" : "bg-rose-50 border border-rose-100 text-rose-600 hover:bg-rose-100"}`}
+              className={`flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl outline-none transition-all cursor-pointer ${darkMode ? "bg-rose-950/30 border border-rose-900/30 text-rose-300 hover:bg-rose-950/60" : "bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100"}`}
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Ieșire</span>
             </button>
           </div>
@@ -691,7 +780,7 @@ export function PatientPortal({
       </header>
 
       {/* Portal Main */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8">
+      <main id="portal-main-content" className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           
           {/* Instructions and Selection Column */}
@@ -725,7 +814,7 @@ export function PatientPortal({
 
             {/* Doctor Select Card */}
             <div className={`p-6 rounded-3xl border transition-all ${darkMode ? "bg-slate-900/60 border-slate-800" : "bg-white border-slate-200/80 shadow-sm"}`}>
-              <label className={`text-[10px] font-black uppercase tracking-wider block mb-3.5 ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
+              <label className={`text-[11px] font-black uppercase tracking-wider block mb-3.5 ${darkMode ? "text-slate-300" : "text-slate-600"}`}>
                 Selectați Medicul Specializat:
               </label>
               
@@ -733,21 +822,22 @@ export function PatientPortal({
                 {doctors.map((docObj) => (
                   <button
                     key={docObj.role}
+                    type="button"
                     onClick={() => setSelectedDoctorId(docObj.role)}
-                    className={`w-full p-4 rounded-2xl border text-left flex items-center justify-between transition-all outline-none ${selectedDoctorId === docObj.role ? "bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-600/10" : darkMode ? "bg-slate-800/50 border-slate-800 text-slate-300 hover:border-slate-700" : "bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300"}`}
+                    className={`w-full p-4 rounded-2xl border text-left flex items-center justify-between transition-all outline-none cursor-pointer ${selectedDoctorId === docObj.role ? "bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-600/10" : darkMode ? "bg-slate-800/50 border-slate-800 text-slate-200 hover:border-slate-700" : "bg-slate-50 border-slate-200 text-slate-800 hover:border-slate-300"}`}
                   >
                     <div className="flex items-center gap-3">
-                      <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${selectedDoctorId === docObj.role ? "bg-white/20" : "bg-slate-500/10 text-slate-400"}`}>
-                        <Stethoscope className="w-4 h-4" />
+                      <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${selectedDoctorId === docObj.role ? "bg-white/20" : "bg-slate-500/10 text-slate-500 dark:text-slate-300"}`}>
+                        <Stethoscope className="w-4 h-4" aria-hidden="true" />
                       </div>
                       <div>
                         <span className="text-xs font-black block">{docObj.name}</span>
-                        <span className={`text-[9px] block ${selectedDoctorId === docObj.role ? "text-blue-100" : "text-slate-400"}`}>
+                        <span className={`text-[11px] block ${selectedDoctorId === docObj.role ? "text-blue-100" : darkMode ? "text-slate-300" : "text-slate-600"}`}>
                           Medic Specialist
                         </span>
                       </div>
                     </div>
-                    {selectedDoctorId === docObj.role && <Check className="w-4 h-4 shrink-0" />}
+                    {selectedDoctorId === docObj.role && <Check className="w-4 h-4 shrink-0" aria-hidden="true" />}
                   </button>
                 ))}
               </div>
@@ -755,7 +845,7 @@ export function PatientPortal({
 
             {appointments.length > 0 && (
               <div className={`p-5 rounded-3xl border transition-all ${darkMode ? "bg-slate-900/60 border-slate-800" : "bg-white border-slate-200/80 shadow-sm"}`}>
-                <label className={`text-[10px] font-black uppercase tracking-wider block mb-3 ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
+                <label className={`text-[11px] font-black uppercase tracking-wider block mb-3 ${darkMode ? "text-slate-300" : "text-slate-600"}`}>
                   Programările & Mesajele Mele
                 </label>
                 <div className="space-y-3">
@@ -793,11 +883,11 @@ export function PatientPortal({
                               <p className={`text-xs font-black truncate ${darkMode ? "text-slate-100" : "text-slate-900"}`}>
                                 {isDateOk ? format(appStart, "dd.MM.yyyy • HH:mm") : "-"}
                               </p>
-                              <p className="text-[10px] font-semibold text-slate-500 truncate">
+                              <p className={`text-[11px] font-semibold truncate ${darkMode ? "text-slate-300" : "text-slate-600"}`}>
                                 {getDoctorName(app.doctorId)}
                               </p>
                             </div>
-                            <span className={`text-[9px] font-black uppercase tracking-wider px-2 py-1 rounded-lg border shrink-0 ${statusMeta.cls}`}>
+                            <span className={`text-[11px] font-black uppercase tracking-wider px-2 py-1 rounded-lg border shrink-0 ${statusMeta.cls}`}>
                               {statusMeta.label}
                             </span>
                           </div>
@@ -810,7 +900,7 @@ export function PatientPortal({
 
                           {isValidated && (
                             <div className={`flex items-start gap-2 text-[11px] font-bold leading-relaxed ${darkMode ? "text-emerald-300" : "text-emerald-700"}`}>
-                              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                               <span>
                                 Programare validată! Vă așteptăm la Clinica Oftalmologică Negreanu.
                               </span>
@@ -818,7 +908,11 @@ export function PatientPortal({
                           )}
 
                           {(isPending || isValidated) && index === 0 && (
-                            <ClinicLocationBox darkMode={darkMode} compact />
+                            <ClinicLocationBox
+                              darkMode={darkMode}
+                              compact
+                              mapsConsent={Boolean(cookieConsent?.externalMaps)}
+                            />
                           )}
                         </div>
                       );
@@ -851,7 +945,7 @@ export function PatientPortal({
                       onClick={() => setSelectedDate(day)}
                       className={`min-w-[70px] py-3.5 px-3.5 rounded-2xl border flex flex-col items-center justify-center gap-1 transition-all scroll-mx-4 snap-start cursor-pointer outline-none ${isCurSelected ? "bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-600/10" : darkMode ? "bg-slate-800/60 border-slate-800 text-slate-300 hover:border-slate-700" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"}`}
                     >
-                      <span className={`text-[9px] font-black uppercase tracking-wider ${isCurSelected ? "text-white/80" : "text-slate-400"}`}>
+                      <span className={`text-[11px] font-black uppercase tracking-wider ${isCurSelected ? "text-white/90" : darkMode ? "text-slate-300" : "text-slate-600"}`}>
                         {format(day, "eee")}
                       </span>
                       <span className="text-base font-black">
@@ -900,13 +994,13 @@ export function PatientPortal({
                         <div className="flex items-center gap-1 mt-0.5 justify-center">
                           {booked ? (
                             <>
-                              <Lock className="w-2.5 h-2.5 shrink-0" />
-                              <span className="text-[9px] font-black uppercase tracking-wider">Ocupat</span>
+                              <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span className="text-[11px] font-black uppercase tracking-wider">Ocupat</span>
                             </>
                           ) : (
                             <>
-                              <Check className="w-2.5 h-2.5 shrink-0" />
-                              <span className="text-[9px] font-black uppercase tracking-wider">Disponibil</span>
+                              <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span className="text-[11px] font-black uppercase tracking-wider">Disponibil</span>
                             </>
                           )}
                         </div>
@@ -925,6 +1019,9 @@ export function PatientPortal({
         {selectedSlotTime && (
           <motion.div
             key="booking-modal-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="booking-modal-title"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -934,18 +1031,20 @@ export function PatientPortal({
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className={`max-w-xl w-full p-6 rounded-3xl border shadow-2xl space-y-4 ${darkMode ? "bg-slate-900 border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-900"} max-h-[90vh] flex flex-col`}
+              className={`${bookingSuccess ? "max-w-4xl" : "max-w-xl"} w-full p-6 rounded-3xl border shadow-2xl space-y-4 ${darkMode ? "bg-slate-900 border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-900"} max-h-[92vh] flex flex-col`}
             >
               {bookingSuccess === null ? (
                 <>
                   <div className="flex items-center justify-between shrink-0">
                     <div>
-                      <span className="text-[9px] font-extrabold uppercase tracking-widest text-blue-500 bg-blue-500/10 px-2 py-0.5 rounded-md block w-max mb-1">Pasul Final</span>
-                      <h3 className="text-base font-black leading-none">Confirmare Programare</h3>
+                      <span className="text-[11px] font-extrabold uppercase tracking-widest text-blue-700 dark:text-blue-300 bg-blue-500/10 px-2 py-0.5 rounded-md block w-max mb-1">Pasul Final</span>
+                      <h3 id="booking-modal-title" className="text-base font-black leading-none">Confirmare Programare</h3>
                     </div>
                     <button
+                      type="button"
                       onClick={handleCloseBookingModal}
-                      className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all ${darkMode ? "hover:bg-slate-800 text-slate-400" : "hover:bg-slate-100 text-slate-500"}`}
+                      aria-label="Închide fereastra de programare"
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all cursor-pointer ${darkMode ? "hover:bg-slate-800 text-slate-300" : "hover:bg-slate-100 text-slate-700"}`}
                     >
                       ✕
                     </button>
@@ -1111,7 +1210,7 @@ export function PatientPortal({
                           />
                         </div>
 
-                        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl text-[10px] text-slate-600 dark:text-slate-400 max-h-32 overflow-y-auto space-y-2 border border-slate-200/60 dark:border-slate-800 leading-normal">
+                        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl text-[11px] text-slate-700 dark:text-slate-300 max-h-32 overflow-y-auto space-y-2 border border-slate-200/60 dark:border-slate-800 leading-normal">
                           <p><strong>Subsemnatul(a)</strong> {patientName || "_________________________"}, <strong>CNP</strong> {patientCnp || "_________________________"}, declar că am fost informat(ă) în mod clar, complet și inteligibil cu privire la prelucrarea datelor mele cu caracter personal de către cabinetul oftalmologic.</p>
                           <p>Înțeleg că datele mele personale (inclusiv date de identificare, date de contact și date medicale) vor fi colectate și prelucrate în scopul furnizării serviciilor medicale, stabilirii diagnosticului, efectuării tratamentului și îndeplinirii obligațiilor legale ale cabinetului.</p>
                           <p>Am fost informat(ă) că:</p>
@@ -1127,11 +1226,11 @@ export function PatientPortal({
 
                         <div className="space-y-2 text-left">
                           <div className="flex justify-between items-end">
-                            <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Semnătura dumneavoastră pe ecran *</label>
+                            <label className="text-[11px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 block">Semnătura dumneavoastră pe ecran *</label>
                             <button
                               type="button"
                               onClick={() => signaturePadRef.current?.clear()}
-                              className="text-[10px] text-red-500 hover:text-red-700 font-semibold transition-colors flex items-center gap-1 cursor-pointer"
+                              className="text-[11px] text-red-600 dark:text-red-400 hover:text-red-700 font-semibold transition-colors flex items-center gap-1 cursor-pointer"
                             >
                               Șterge semnătura
                             </button>
@@ -1139,6 +1238,7 @@ export function PatientPortal({
                           <div className="border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 overflow-hidden h-28 relative">
                             <canvas
                               ref={canvasRef}
+                              aria-label="Zonă pentru semnătura olografă a pacientului"
                               className="w-full h-full cursor-crosshair touch-none"
                             />
                           </div>
@@ -1151,7 +1251,7 @@ export function PatientPortal({
                             type="checkbox"
                             className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0 cursor-pointer"
                           />
-                          <label htmlFor="gdprAgreeCheckbox" className={`text-[10px] font-black leading-normal cursor-pointer select-none ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
+                          <label htmlFor="gdprAgreeCheckbox" className={`text-[11px] font-bold leading-normal cursor-pointer select-none ${darkMode ? "text-slate-300" : "text-slate-700"}`}>
                             Sunt de acord cu prelucrarea datelor cu caracter personal conform GDPR și declar că datele introduse sunt corecte și complete. *
                           </label>
                         </div>
@@ -1160,8 +1260,8 @@ export function PatientPortal({
                     </div>
 
                     {formError && (
-                      <div className="p-3 bg-rose-500/10 border border-rose-500/25 text-rose-500 text-xs font-bold rounded-xl text-left leading-relaxed flex items-start gap-2 shrink-0">
-                        <span className="shrink-0 mt-0.5">⚠️</span>
+                      <div role="alert" aria-live="assertive" className="p-3 bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold rounded-xl text-left leading-relaxed flex items-start gap-2 shrink-0">
+                        <span className="shrink-0 mt-0.5" aria-hidden="true">⚠️</span>
                         <span>{formError}</span>
                       </div>
                     )}
@@ -1183,47 +1283,51 @@ export function PatientPortal({
                   </form>
                 </>
               ) : bookingSuccess ? (
-                <div className="overflow-y-auto pr-1 text-center py-4 space-y-4">
-                  <div className="w-14 h-14 rounded-full flex items-center justify-center mx-auto bg-emerald-500">
-                    <Check className="w-8 h-8 text-white stroke-[3px]" />
+                <div role="status" aria-live="polite" className="overflow-y-auto pr-1 text-center py-4 space-y-5">
+                  <div className="w-20 h-20 rounded-full flex items-center justify-center mx-auto bg-emerald-500">
+                    <Check className="w-11 h-11 text-white stroke-[3px]" aria-hidden="true" />
                   </div>
                   
-                  <h3 className="text-lg font-black text-emerald-600 dark:text-emerald-400">
+                  <h3 id="booking-modal-title" className="text-4xl font-black text-emerald-700 dark:text-emerald-400 leading-tight">
                     Solicitare Înregistrată!
                   </h3>
 
-                  <p className={`text-xs font-bold leading-relaxed ${darkMode ? "text-slate-200" : "text-slate-700"}`}>
+                  <p className={`text-2xl font-bold leading-snug ${darkMode ? "text-slate-100" : "text-slate-800"}`}>
                     {bookingMessage}
                   </p>
 
                   {selectedSlotTime && (
-                    <div className={`p-3 rounded-2xl border text-xs flex flex-wrap items-center justify-center gap-x-4 gap-y-1 ${darkMode ? "bg-slate-950/50 border-slate-800 text-slate-300" : "bg-blue-50/70 border-blue-200 text-slate-700"}`}>
+                    <div className={`p-4 rounded-2xl border text-2xl leading-snug flex flex-wrap items-center justify-center gap-x-6 gap-y-2 ${darkMode ? "bg-slate-950/50 border-slate-800 text-slate-200" : "bg-blue-50/70 border-blue-200 text-slate-800"}`}>
                       <span><strong>Medic:</strong> {getDoctorName(selectedDoctorId)}</span>
                       <span><strong>Data:</strong> {format(selectedSlotTime, "dd.MM.yyyy")}</span>
                       <span><strong>Ora:</strong> {format(selectedSlotTime, "HH:mm")}</span>
                     </div>
                   )}
 
-                  <ClinicLocationBox darkMode={darkMode} />
+                  <ClinicLocationBox
+                    darkMode={darkMode}
+                    mapsConsent={Boolean(cookieConsent?.externalMaps)}
+                  />
 
                   <button
+                    type="button"
                     onClick={handleCloseBookingModal}
-                    className="mt-2 px-6 py-2.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-xl transition-all outline-none cursor-pointer"
+                    className="mt-2 px-8 py-3.5 bg-slate-800 hover:bg-slate-700 text-white text-2xl font-bold rounded-xl transition-all outline-none cursor-pointer"
                   >
                     Închide Fereastra
                   </button>
                 </div>
               ) : (
-                <div className="text-center py-6 space-y-4 shrink-0">
+                <div role="alert" aria-live="assertive" className="text-center py-6 space-y-4 shrink-0">
                   <div className="w-16 h-16 rounded-full flex items-center justify-center mx-auto bg-rose-500">
-                    <AlertTriangle className="w-9 h-9 text-white stroke-[2.5px]" />
+                    <AlertTriangle className="w-9 h-9 text-white stroke-[2.5px]" aria-hidden="true" />
                   </div>
 
-                  <h3 className="text-lg font-black text-rose-600 dark:text-rose-400">
+                  <h3 id="booking-modal-title" className="text-lg font-black text-rose-700 dark:text-rose-400">
                     Rezervare Nereușită
                   </h3>
 
-                  <p className={`text-xs leading-relaxed ${darkMode ? "text-slate-300" : "text-slate-600"}`}>
+                  <p className={`text-xs leading-relaxed ${darkMode ? "text-slate-200" : "text-slate-700"}`}>
                     {bookingMessage}
                   </p>
 
@@ -1253,16 +1357,93 @@ export function PatientPortal({
         )}
       </AnimatePresence>
 
-      {/* Corporate footer */}
-      <footer className={`border-t py-6 text-center text-[10px] font-bold ${darkMode ? "bg-slate-950 border-slate-900 text-slate-600" : "bg-slate-50 border-slate-100 text-slate-400"}`}>
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <p>Copyright © 2026 {clinicConfig?.clinicName || "Opticenter Style"}. Toate drepturile rezervate.</p>
-          <div className="flex items-center gap-1.5 justify-center">
-            <Shield className="w-3.5 h-3.5 text-blue-500/80 shrink-0" />
-            <span className="text-[9px] font-black uppercase tracking-wider">Conexiune criptată și securizată SSL</span>
+      {/* Legal & Compliance Footer */}
+      <footer className={`border-t py-6 text-xs ${darkMode ? "bg-slate-950 border-slate-800 text-slate-300" : "bg-slate-50 border-slate-200 text-slate-700"}`}>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-left">
+            <div className="space-y-0.5">
+              <p className="font-black">{INVOICE_SUPPLIERS.medical.name}</p>
+              <p>CIF: {INVOICE_SUPPLIERS.medical.cif} • Reg. Com.: {INVOICE_SUPPLIERS.medical.regCom}</p>
+              <p>Recepție / Programări: {CLINIC_ADDRESS} • Tel:{" "}
+                <a href={`tel:${CLINIC_PHONE}`} className="font-bold text-blue-700 dark:text-blue-400 underline hover:no-underline">
+                  {CLINIC_PHONE}
+                </a>
+              </p>
+            </div>
+            <div className="space-y-0.5 md:text-right">
+              <p className="font-black">{INVOICE_SUPPLIERS.optical.name}</p>
+              <p>CIF: {INVOICE_SUPPLIERS.optical.cif} • Reg. Com.: {INVOICE_SUPPLIERS.optical.regCom}</p>
+              <p>Email:{" "}
+                <a href={`mailto:${INVOICE_SUPPLIERS.optical.email}`} className="font-bold text-blue-700 dark:text-blue-400 underline hover:no-underline">
+                  {INVOICE_SUPPLIERS.optical.email}
+                </a>
+              </p>
+            </div>
           </div>
+
+          <nav aria-label="Informații legale și accesibilitate" className={`pt-3 border-t flex flex-wrap items-center justify-between gap-3 ${darkMode ? "border-slate-800" : "border-slate-200"}`}>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <button
+                type="button"
+                onClick={() => setActiveLegalModal("privacy")}
+                className="font-bold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Politică de confidențialitate (GDPR)
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveLegalModal("terms")}
+                className="font-bold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Termeni și condiții
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveLegalModal("cookies")}
+                className="font-bold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Cookie-uri și preferințe
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveLegalModal("accessibility")}
+                className="font-bold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Declarație de accesibilitate
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <Shield className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+              <span className="font-bold">Conexiune criptată SSL</span>
+            </div>
+          </nav>
+
+          <p className={`text-[11px] text-center ${darkMode ? "text-slate-400" : "text-slate-600"}`}>
+            © 2026 {clinicConfig?.clinicName || "Opticenter Style"}. Toate drepturile rezervate.
+          </p>
         </div>
       </footer>
+
+      {cookieConsent === null && (
+        <CookieConsentBanner
+          darkMode={darkMode}
+          onAcceptAll={() => handleUpdateCookieConsent(true)}
+          onAcceptEssential={() => handleUpdateCookieConsent(false)}
+          onCustomize={() => setActiveLegalModal("cookies")}
+        />
+      )}
+
+      <LegalComplianceModal
+        activeModal={activeLegalModal}
+        onClose={() => setActiveLegalModal(null)}
+        darkMode={darkMode}
+        clinicName={clinicConfig?.clinicName || "Opticenter Style"}
+        clinicPhone={CLINIC_PHONE}
+        clinicAddress={CLINIC_ADDRESS}
+        cookieConsent={cookieConsent}
+        onUpdateCookieConsent={handleUpdateCookieConsent}
+      />
     </div>
   );
 }

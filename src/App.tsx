@@ -106,6 +106,7 @@ import {
   VolumeX,
   GitMerge,
   Receipt,
+  MoreVertical,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import jsPDF from "jspdf";
@@ -794,11 +795,11 @@ const Clock = ({ darkMode }: { darkMode: boolean }) => {
   return (
     <div
       className={cn(
-        "flex items-center gap-1.5 text-[15px] sm:text-lg font-medium font-mono",
+        "flex items-center gap-1.5 text-[19.5px] sm:text-[23.5px] font-medium font-mono leading-none",
         darkMode ? "text-blue-400" : "text-blue-600",
       )}
     >
-      <ClockIcon className="w-4 h-4" />
+      <ClockIcon className="w-[21px] h-[21px] shrink-0" />
       {format(time, "HH:mm")}
     </div>
   );
@@ -1385,6 +1386,20 @@ const isMedicalRecordMatchForAppointment = (r: any, app: any): boolean => {
 export default function App() {
   const [dbError, setDbError] = useState<string | null>(null);
   const [showDocDropdown, setShowDocDropdown] = useState(false);
+  const [openAppointmentMenuId, setOpenAppointmentMenuId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!openAppointmentMenuId) return;
+    const handleOutside = () => setOpenAppointmentMenuId(null);
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenAppointmentMenuId(null);
+    };
+    window.addEventListener("click", handleOutside);
+    window.addEventListener("keydown", handleEsc);
+    return () => {
+      window.removeEventListener("click", handleOutside);
+      window.removeEventListener("keydown", handleEsc);
+    };
+  }, [openAppointmentMenuId]);
   const [offlinePendingCount, setOfflinePendingCount] = useState<number>(() =>
     getCachedOfflineQueueCount(),
   );
@@ -27845,7 +27860,11 @@ export default function App() {
         </div>
       )}
 
+      <a href="#main-content" className="skip-to-content">
+        Salt la conținutul principal
+      </a>
       <nav
+        aria-label="Navigare principală"
         className={cn(
           "border-b sticky top-0 z-30",
           darkMode
@@ -27907,24 +27926,24 @@ export default function App() {
           </div>
         )}
         <div className="max-w-[96vw] xl:max-w-[98vw] 2xl:max-w-[1620px] mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between h-16 items-center gap-2 lg:gap-3">
+          <div className="flex justify-between min-h-16 py-1 items-center gap-2 lg:gap-3">
             <div className="flex items-center gap-2.5 lg:gap-4 min-w-0 flex-1">
               <div className="flex items-center gap-2.5 shrink-0">
                 {clinicConfig.logoUrl ? (
                   <img
                     src={clinicConfig.logoUrl}
                     alt="Logo"
-                    className="h-10 w-auto object-contain"
+                    className="h-[52px] w-auto object-contain"
                     referrerPolicy="no-referrer"
                   />
                 ) : (
                   <div className="p-2 bg-blue-600 rounded-lg">
-                    <Stethoscope className="w-6 h-6 text-white" />
+                    <Stethoscope className="w-7 h-7 text-white" />
                   </div>
                 )}
                 <span
                   className={cn(
-                    "text-lg font-bold tracking-tight hidden 2xl:block whitespace-nowrap",
+                    "text-[23.5px] font-bold tracking-tight hidden 2xl:block whitespace-nowrap leading-none",
                     darkMode ? "text-slate-100" : "text-slate-900",
                   )}
                 >
@@ -27935,9 +27954,9 @@ export default function App() {
               {profile?.role !== "tv" && (
                 <div className="hidden md:flex items-center gap-1.5 lg:gap-2 min-w-0 flex-1">
                   {/* Omnibox / Spotlight Universal Search */}
-                  <div ref={omniboxRef} className="relative flex-1 min-w-[140px] max-w-[240px] lg:max-w-[280px] xl:max-w-[320px]">
+                  <div ref={omniboxRef} className="relative flex-1 min-w-[160px] max-w-[280px] lg:max-w-[340px] xl:max-w-[380px]">
                     <div className="relative flex items-center">
-                      <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-blue-500 pointer-events-none" />
+                      <Search className="w-[18px] h-[18px] absolute left-3 top-1/2 -translate-y-1/2 text-blue-500 pointer-events-none" />
                       <input
                         ref={universalSearchInputRef}
                         type="text"
@@ -27956,7 +27975,7 @@ export default function App() {
                         }}
                         placeholder="Căutare pacient (Nume, Tel, CNP)..."
                         className={cn(
-                          "pl-8.5 pr-12 py-1.5 border rounded-lg text-xs outline-none transition-all duration-200 w-full shadow-sm font-semibold",
+                          "pl-9 pr-14 py-1.5 border rounded-lg text-[15.5px] leading-tight outline-none transition-all duration-200 w-full shadow-sm font-semibold",
                           darkMode
                             ? "bg-slate-800 border-slate-700 text-slate-100 placeholder-slate-400 focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
                             : "bg-white border-slate-200 text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:ring-1 focus:ring-blue-500",
@@ -27973,7 +27992,7 @@ export default function App() {
                             className="p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                             title="Șterge"
                           >
-                            <X className="w-3 h-3" />
+                            <X className="w-4 h-4" />
                           </button>
                         ) : (
                           <kbd
@@ -27982,7 +28001,7 @@ export default function App() {
                               setIsOmniboxOpen(true);
                             }}
                             className={cn(
-                              "hidden sm:inline-flex items-center gap-0.5 text-[9px] font-mono font-bold px-1.5 py-0.5 rounded border select-none cursor-pointer",
+                              "hidden sm:inline-flex items-center gap-0.5 text-[11.5px] font-mono font-bold px-1.5 py-0.5 rounded border select-none cursor-pointer leading-none",
                               darkMode
                                 ? "bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-600"
                                 : "bg-slate-50 border-slate-200 text-slate-500 hover:border-slate-300"
@@ -28565,11 +28584,11 @@ export default function App() {
                   {/* Quick Pacient Nou button */}
                   <button
                     onClick={() => openNewPatientModal(universalSearchQuery)}
-                    className="px-2.5 py-1.5 rounded-lg border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
+                    className="px-2.5 py-1.5 rounded-lg border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-[15.5px] leading-none font-bold uppercase tracking-wider flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
                     title="Adaugă Pacient Nou"
                   >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    <span className="hidden 2xl:inline text-[10px] tracking-tight">
+                    <UserPlus className="w-[18px] h-[18px] shrink-0" />
+                    <span className="hidden 2xl:inline text-[13px] tracking-tight whitespace-nowrap">
                       Pacient Nou
                     </span>
                   </button>
@@ -28587,8 +28606,9 @@ export default function App() {
                           : "bg-blue-50 border-blue-200 text-blue-600 hover:bg-blue-100",
                       )}
                       title="Istoric Programări"
+                      aria-label="Istoric Programări"
                     >
-                      <CalendarClock className="w-3.5 h-3.5" />
+                      <CalendarClock className="w-[18px] h-[18px]" aria-hidden="true" />
                     </button>
                   )}
 
@@ -28597,15 +28617,15 @@ export default function App() {
                       type="button"
                       onClick={() => setIsUnfinishedConsultsModalOpen(true)}
                       className={cn(
-                        "px-2.5 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer",
+                        "px-2.5 py-1.5 rounded-lg border text-[15.5px] leading-none font-bold flex items-center gap-1.5 shrink-0 cursor-pointer",
                         darkMode
                           ? "bg-amber-950/50 border-amber-800/70 text-amber-300 hover:bg-amber-900/50"
                           : "bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100",
                       )}
                       title="Consulturi de astăzi fără fișă salvată"
                     >
-                      <ClipboardList className="w-3.5 h-3.5" />
-                      <span className="text-[10px] tracking-tight whitespace-nowrap">
+                      <ClipboardList className="w-[18px] h-[18px] shrink-0" />
+                      <span className="text-[13px] tracking-tight whitespace-nowrap">
                         {unfinishedTodayConsultations.length} fără fișă
                       </span>
                     </button>
@@ -28617,15 +28637,15 @@ export default function App() {
                     <button
                       onClick={() => setIsOrdersModalOpen(true)}
                       className={cn(
-                        "px-2.5 py-1.5 rounded-lg border text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 shrink-0 relative cursor-pointer",
+                        "px-2.5 py-1.5 rounded-lg border text-[15.5px] leading-none font-bold uppercase tracking-wider flex items-center gap-1.5 shrink-0 relative cursor-pointer",
                         darkMode
                           ? "bg-emerald-950/40 border-emerald-800/60 text-emerald-400 hover:bg-emerald-900/50"
                           : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100",
                       )}
                       title="Prescripție ochelari"
                     >
-                      <Glasses className="w-3.5 h-3.5 shrink-0" />
-                      <span className="hidden xl:inline text-[10px] tracking-tight whitespace-nowrap">
+                      <Glasses className="w-[18px] h-[18px] shrink-0" />
+                      <span className="hidden xl:inline text-[13px] tracking-tight whitespace-nowrap">
                         Prescripție ochelari
                       </span>
                       {hasOverdueOrders && (
@@ -28649,8 +28669,9 @@ export default function App() {
                           : "bg-indigo-50 border-indigo-200 text-indigo-600 hover:bg-indigo-100",
                       )}
                       title="Exportă PDF"
+                      aria-label="Exportă PDF"
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      <Download className="w-[18px] h-[18px]" aria-hidden="true" />
                     </button>
                   )}
 
@@ -28659,7 +28680,7 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-              <div className="hidden lg:block h-6 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />
+              <div className="hidden lg:block h-7 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />
               {profile?.role !== "tv" && (
                 <button
                   onClick={() => {
@@ -28677,8 +28698,9 @@ export default function App() {
                       : "bg-indigo-50 border-indigo-200 text-indigo-600 hover:bg-indigo-100",
                   )}
                   title="Exportă PDF"
+                  aria-label="Exportă PDF"
                 >
-                  <Download className="w-4 h-4" />
+                  <Download className="w-[21px] h-[21px]" aria-hidden="true" />
                 </button>
               )}
 
@@ -28691,20 +28713,21 @@ export default function App() {
                     : "bg-amber-50 border-amber-200 text-amber-600 hover:bg-amber-100",
                 )}
                 title={darkMode ? "Mod Luminos" : "Mod Întunecat"}
+                aria-label={darkMode ? "Activează modul luminos" : "Activează modul întunecat"}
               >
                 {darkMode ? (
-                  <Eye className="w-4 h-4" />
+                  <Eye className="w-[21px] h-[21px]" aria-hidden="true" />
                 ) : (
-                  <EyeOff className="w-4 h-4" />
+                  <EyeOff className="w-[21px] h-[21px]" aria-hidden="true" />
                 )}
               </button>
 
-              <div className="text-right hidden sm:block max-w-[140px] xl:max-w-[180px]">
+              <div className="text-right hidden sm:block max-w-[190px] xl:max-w-[235px] min-w-0">
                 <div className="flex items-center justify-end gap-2">
-                  <div className={cn("w-2 h-2 rounded-full shrink-0", profile.color)} />
+                  <div className={cn("w-2.5 h-2.5 rounded-full shrink-0", profile.color)} />
                   <p
                     className={cn(
-                      "text-sm font-bold truncate",
+                      "text-[18px] leading-tight font-bold truncate",
                       darkMode ? "text-slate-100" : "text-slate-900",
                     )}
                   >
@@ -28714,7 +28737,7 @@ export default function App() {
                 {profile.displayName !== getRoleLabel(profile.role) && (
                   <p
                     className={cn(
-                      "text-[10px] font-bold uppercase tracking-wider truncate",
+                      "text-[13px] leading-tight font-bold uppercase tracking-wider truncate",
                       darkMode ? "text-slate-400" : "text-slate-600",
                     )}
                   >
@@ -28725,21 +28748,22 @@ export default function App() {
               <button
                 onClick={logout}
                 className={cn(
-                  "p-2 rounded-lg border cursor-pointer",
+                  "p-2 rounded-lg border cursor-pointer shrink-0",
                   darkMode
                     ? "bg-rose-950/30 border-rose-900/50 text-rose-400 hover:bg-rose-950/50"
                     : "bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100",
                 )}
                 title="Ieșire"
+                aria-label="Ieșire din cont"
               >
-                <LogOut className="w-4 h-4" />
+                <LogOut className="w-[21px] h-[21px]" aria-hidden="true" />
               </button>
             </div>
           </div>
         </div>
       </nav>
 
-      <main className="max-w-[96vw] xl:max-w-[98vw] 2xl:max-w-[1620px] mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-8">
+      <main id="main-content" className="max-w-[96vw] xl:max-w-[98vw] 2xl:max-w-[1620px] mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-8">
         {/* Reception & TV Alerts Popups */}
         {activeAlerts.length > 0 && (
           <ReceptionAlertsBanner
@@ -28972,7 +28996,7 @@ export default function App() {
                     )}
                     title="Activează Screen Saver"
                   >
-                    <Monitor className="w-4 h-4" />
+                    <Monitor className="w-[21px] h-[21px]" />
                   </button>
                 )}
               </div>
@@ -28982,7 +29006,7 @@ export default function App() {
           <div className="flex-1 flex flex-row items-center justify-between gap-3 lg:gap-5 min-w-0 flex-wrap xl:flex-nowrap">
             <h2
               className={cn(
-                "text-2xl sm:text-3xl font-black uppercase tracking-tighter flex-1 text-center min-w-[180px] truncate",
+                "text-[31px] sm:text-[39px] leading-tight font-black uppercase tracking-tighter flex-1 text-center min-w-[200px] truncate",
                 darkMode ? "text-slate-100" : "text-slate-900",
               )}
             >
@@ -29010,43 +29034,43 @@ export default function App() {
                     <div className="flex flex-col items-center">
                       <WeatherIcon
                         code={weather.current.weatherCode}
-                        className="w-5 h-5 text-amber-500"
+                        className="w-[26px] h-[26px] text-amber-500"
                       />
                     </div>
                     <div className="flex flex-col items-start leading-none">
                       <div className="flex items-center gap-1">
                         <span
                           className={cn(
-                            "text-lg font-black leading-none",
+                            "text-[23.5px] font-black leading-none",
                             darkMode ? "text-slate-100" : "text-slate-900",
                           )}
                         >
                           {Math.round(weather.current.temp)}°C
                         </span>
                       </div>
-                      <span className="text-[9.5px] font-black uppercase tracking-widest opacity-65 leading-none mt-0.5">
+                      <span className="text-[12.5px] font-black uppercase tracking-widest opacity-65 leading-none mt-0.5">
                         Pitești
                       </span>
                     </div>
                   </>
                 ) : weatherLoading ? (
                   <div className="flex items-center gap-1.5 py-0.5">
-                    <RefreshCw className="w-3.5 h-3.5 text-blue-500 animate-spin" />
-                    <span className="text-[11.5px] font-bold uppercase tracking-wider opacity-75">
+                    <RefreshCw className="w-[18px] h-[18px] text-blue-500 animate-spin" />
+                    <span className="text-[15px] leading-none font-bold uppercase tracking-wider opacity-75">
                       Vremea...
                     </span>
                   </div>
                 ) : weatherError ? (
                   <div className="flex items-center gap-1.5 py-0.5 text-rose-500">
-                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <AlertTriangle className="w-[18px] h-[18px]" />
                     <div className="flex flex-col items-start leading-none">
-                      <span className="text-[11.5px] font-black uppercase">Vremea ?</span>
+                      <span className="text-[15px] leading-none font-black uppercase">Vremea ?</span>
                     </div>
                   </div>
                 ) : (
                   <div className="flex items-center gap-1.5 py-0.5">
-                    <Cloud className="w-4 h-4 text-slate-400" />
-                    <span className="text-[11.5px] font-bold uppercase tracking-wider opacity-75">
+                    <Cloud className="w-[21px] h-[21px] text-slate-400" />
+                    <span className="text-[15px] leading-none font-bold uppercase tracking-wider opacity-75">
                       Vremea
                     </span>
                   </div>
@@ -29111,10 +29135,10 @@ export default function App() {
                 </button>
               )}
 
-              {(profile?.role === "admin" ||
-                profile?.role === "frontdesk" ||
-                profile?.role === "seller" ||
-                profile?.role?.startsWith("doctor")) && (
+              {!isDoctor &&
+                (profile?.role === "admin" ||
+                  profile?.role === "frontdesk" ||
+                  profile?.role === "seller") && (
                 <button
                   type="button"
                   onClick={() => openInvoiceModal(null)}
@@ -29184,7 +29208,7 @@ export default function App() {
                 setShowDatePickerDropdown(!showDatePickerDropdown);
               }}
               className={cn(
-                "relative flex items-center justify-center gap-2 h-9 px-3.5 rounded-xl cursor-pointer border select-none text-[13.5px] font-bold whitespace-nowrap",
+                "relative flex items-center justify-center gap-2 py-1.5 px-3.5 rounded-xl cursor-pointer border select-none text-[17.5px] leading-none font-bold whitespace-nowrap",
                 darkMode
                   ? "bg-slate-900 border-slate-800 text-slate-200 hover:bg-slate-800"
                   : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50",
@@ -29192,7 +29216,7 @@ export default function App() {
               title="Alege săptămâna din calendar"
             >
               <span>Calendar</span>
-              <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <Calendar className="w-[21px] h-[21px] text-blue-600 dark:text-blue-400 shrink-0" />
             </button>
 
             {showDatePickerDropdown && (
@@ -29462,7 +29486,7 @@ export default function App() {
                     : "hover:bg-slate-100 text-slate-500 hover:text-slate-900",
                 )}
               >
-                <ChevronLeft className="w-4.5 h-4.5" />
+                <ChevronLeft className="w-6 h-6" />
               </button>
               <button
                 onClick={() => {
@@ -29472,7 +29496,7 @@ export default function App() {
                 }}
                 title="Salt la ziua de astăzi (Alt+T)"
                 className={cn(
-                  "px-3 py-1 font-bold text-[13.5px] transition-colors whitespace-nowrap",
+                  "px-3 py-1 font-bold text-[17.5px] leading-none transition-colors whitespace-nowrap",
                   darkMode
                     ? "text-slate-300 hover:text-blue-400"
                     : "text-slate-600 hover:text-blue-600",
@@ -29490,7 +29514,7 @@ export default function App() {
                     : "hover:bg-slate-100 text-slate-500 hover:text-slate-900",
                 )}
               >
-                <ChevronRight className="w-4.5 h-4.5" />
+                <ChevronRight className="w-6 h-6" />
               </button>
             </div>
           </div>
@@ -29562,7 +29586,7 @@ export default function App() {
                 >
                   <div
                     className={cn(
-                      "p-2 text-center relative sticky top-0 z-20",
+                      "px-2 py-1 text-center relative sticky top-0 z-20",
                       profile?.role !== "tv" && "border-b",
                       isToday
                         ? darkMode
@@ -29573,10 +29597,10 @@ export default function App() {
                           : "bg-slate-50/60 border-slate-200",
                     )}
                   >
-                    <div className="flex items-center justify-center gap-1.5 mb-0.5">
+                    <div className="flex items-center justify-center gap-1.5 flex-wrap leading-none">
                       <p
                         className={cn(
-                          "text-[15px] font-black uppercase tracking-widest",
+                          "text-[19.5px] leading-none font-black uppercase tracking-widest",
                           isToday
                             ? (darkMode ? "text-blue-400 font-black" : "text-blue-600 font-black")
                             : (darkMode ? "text-slate-400" : "text-slate-600"),
@@ -29585,20 +29609,20 @@ export default function App() {
                         {format(day, "EEEE", { locale: ro })}
                       </p>
                       {isToday && (
-                        <span className="text-[10.5px] font-black uppercase px-1.5 py-0.2 rounded-full bg-blue-600 text-white tracking-wider">
+                        <span className="text-[13.5px] leading-none font-black uppercase px-1.5 py-px rounded-full bg-blue-600 text-white tracking-wider">
                           Azi
                         </span>
                       )}
                     </div>
 
-                    <div className="flex justify-center items-center min-h-[22px] my-0.5">
+                    <div className="flex justify-center items-center leading-none mt-0.5">
                       {appointmentsForDay.length === 0 ? (
-                        <div className="text-[11px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider whitespace-nowrap">
+                        <div className="text-[11px] leading-tight text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider whitespace-nowrap">
                           Fără programări
                         </div>
                       ) : (
                         <div className={cn(
-                          "text-[11.5px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border whitespace-nowrap",
+                          "text-[11.5px] leading-tight font-bold uppercase tracking-wider px-2.5 py-px rounded-full border whitespace-nowrap",
                           darkMode
                             ? "bg-blue-950/40 border-blue-800/60 text-blue-300"
                             : "bg-blue-50 border-blue-200 text-blue-700"
@@ -29610,8 +29634,7 @@ export default function App() {
 
                     <div
                       className={cn(
-                        "inline-flex items-baseline justify-center gap-1.5 px-3.5 py-1 mx-auto rounded-xl border",
-                        workingDoctors.length > 1 ? "mb-1" : "mb-1.5",
+                        "inline-flex items-baseline justify-center gap-1.5 px-3 py-0.5 mt-0.5 mx-auto rounded-xl border leading-none",
                         isToday
                           ? "bg-blue-600 border-blue-600 text-white shadow-sm"
                           : darkMode
@@ -29622,21 +29645,14 @@ export default function App() {
                       <span className="text-[26px] font-black leading-none">
                         {format(day, "d", { locale: ro })}
                       </span>
-                      <span className="text-[15px] font-bold uppercase tracking-wider opacity-90">
+                      <span className="text-[15px] font-bold uppercase tracking-wider opacity-90 leading-none">
                         {format(day, "MMM", { locale: ro })}
                       </span>
                     </div>
 
                     {/* Doctors on duty */}
                     {workingDoctors.length > 0 && (
-                      <div
-                        className={cn(
-                          "flex flex-col items-center mt-1 w-full px-1.5",
-                          workingDoctors.length > 1
-                            ? "mb-0 gap-1.5"
-                            : "mb-1 gap-1",
-                        )}
-                      >
+                      <div className="flex flex-col items-center mt-0.5 mb-0 gap-0.5 w-full px-1.5">
                         {workingDoctors.map((role) => {
                           const config = getDoctorConfig(role);
                           const dayOfWeek = getDay(day);
@@ -29663,19 +29679,19 @@ export default function App() {
                             <div
                               key={role}
                               className={cn(
-                                "flex flex-col items-center justify-center w-full transition-all py-0.5",
-                                isTv && "bg-slate-50/70 dark:bg-slate-950/40 py-1.5 px-2 rounded-xl border border-slate-100 dark:border-slate-800 shadow-sm"
+                                "flex flex-col items-center justify-center w-full transition-all py-0",
+                                isTv && "bg-slate-50/70 dark:bg-slate-950/40 py-0.5 px-2 rounded-xl border border-slate-100 dark:border-slate-800 shadow-sm"
                               )}
                             >
-                              <div className="flex flex-col items-center justify-center gap-1 w-full min-w-0">
+                              <div className="flex flex-col items-center justify-center gap-0.5 w-full min-w-0">
                                 <span
                                   className={cn(
-                                    "font-black uppercase tracking-tight leading-tight transition-all text-center max-w-full truncate",
+                                    "font-black uppercase tracking-tight leading-none transition-all text-center max-w-full truncate",
                                     isTv
-                                      ? "text-[18px] font-black tracking-tight"
+                                      ? "text-[23.5px] font-black tracking-tight"
                                       : workingDoctors.length > 1
-                                        ? "text-[17.5px]"
-                                        : "text-[20px]",
+                                        ? "text-[22.5px]"
+                                        : "text-[26px]",
                                     ROLE_TEXT_COLORS[role],
                                   )}
                                 >
@@ -29683,10 +29699,10 @@ export default function App() {
                                 </span>
 
                                 {/* Badges C, R, G */}
-                                <div className="flex items-center justify-center gap-1 flex-wrap shrink-0">
+                                <div className="flex items-center justify-center gap-0.5 flex-wrap shrink-0">
                                   <div
                                     className={cn(
-                                      "flex items-center gap-0.5 px-2 py-0.5 rounded-full border text-[12px] font-bold",
+                                      "flex items-center gap-0.5 px-2 py-px rounded-full border text-[15.5px] leading-none font-bold",
                                       darkMode
                                         ? "bg-blue-950/50 border-blue-800/70 text-blue-300"
                                         : "bg-blue-50 border-blue-200 text-blue-700",
@@ -29699,7 +29715,7 @@ export default function App() {
 
                                   <div
                                     className={cn(
-                                      "flex items-center gap-0.5 px-2 py-0.5 rounded-full border text-[12px] font-bold",
+                                      "flex items-center gap-0.5 px-2 py-px rounded-full border text-[15.5px] leading-none font-bold",
                                       darkMode
                                         ? "bg-amber-950/50 border-amber-800/70 text-amber-300"
                                         : "bg-amber-50 border-amber-200 text-amber-700",
@@ -29712,7 +29728,7 @@ export default function App() {
 
                                   <div
                                     className={cn(
-                                      "flex items-center gap-0.5 px-2 py-0.5 rounded-full border text-[12px] font-bold",
+                                      "flex items-center gap-0.5 px-2 py-px rounded-full border text-[15.5px] leading-none font-bold",
                                       darkMode
                                         ? "bg-emerald-950/50 border-emerald-800/70 text-emerald-300"
                                         : "bg-emerald-50 border-emerald-200 text-emerald-700",
@@ -29725,7 +29741,7 @@ export default function App() {
                                 </div>
                               </div>
                               {role === "admin" && isTv && (
-                                <span className="font-extrabold uppercase text-[11px] tracking-tight text-emerald-500 dark:text-emerald-400 mt-1 leading-none text-center">
+                                <span className="font-extrabold uppercase text-[11px] tracking-tight text-emerald-500 dark:text-emerald-400 mt-0.5 leading-none text-center">
                                   ing. optometrist Negreanu Ovidiu
                                 </span>
                               )}
@@ -29734,7 +29750,7 @@ export default function App() {
                                   className={cn(
                                     "font-black uppercase tracking-tighter leading-none transition-all text-emerald-500 dark:text-emerald-400",
                                     workingDoctors.length > 1
-                                      ? "text-[8.5px] py-px"
+                                      ? "text-[8.5px]"
                                       : "text-[10px]",
                                   )}
                                 >
@@ -29742,7 +29758,7 @@ export default function App() {
                                 </span>
                               )}
                               {isTv && (
-                                <span className="text-[12.5px] font-bold text-slate-500 dark:text-slate-400 mt-1 leading-none">
+                                <span className="text-[12.5px] font-bold text-slate-500 dark:text-slate-400 mt-0.5 leading-none">
                                   Orar: {programStr}
                                 </span>
                               )}
@@ -29753,19 +29769,19 @@ export default function App() {
                     )}
 
                     {blockedDoctors.length > 0 && (
-                      <div className="mt-2 flex flex-col gap-1">
+                      <div className="mt-0.5 flex flex-col gap-0.5">
                         {blockedDoctors.map((role) => (
-                          <div key={role} className="space-y-1">
-                            <div className="flex items-center justify-center gap-1 px-2 py-0.5 bg-red-900/40 border border-red-900/50 rounded-md">
+                          <div key={role} className="space-y-0.5">
+                            <div className="flex items-center justify-center gap-1 px-2 py-px bg-red-900/40 border border-red-900/50 rounded-md leading-none">
                               <EyeOff className="w-2.5 h-2.5 text-red-400 shrink-0" />
-                              <span className="text-[10px] font-bold text-red-400 uppercase tracking-tighter truncate">
+                              <span className="text-[10px] font-bold text-red-400 uppercase tracking-tighter truncate leading-none">
                                 Absență: {getRoleLabel(role).split(" ")[1]}
                               </span>
                             </div>
                             {workingDoctors.length > 0 && (
-                              <div className="flex items-center justify-center gap-1 px-2 py-0.5 bg-emerald-900/40 border border-emerald-900/50 rounded-md">
+                              <div className="flex items-center justify-center gap-1 px-2 py-px bg-emerald-900/40 border border-emerald-900/50 rounded-md leading-none">
                                 <Check className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
-                                <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-tighter truncate">
+                                <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-tighter truncate leading-none">
                                   Înlocuit:{" "}
                                   {workingDoctors
                                     .map(
@@ -29965,6 +29981,7 @@ export default function App() {
                                 }}
                                 className={cn(
                                   "w-full rounded-xl text-left border flex flex-col group relative cursor-pointer",
+                                  appointment && openAppointmentMenuId === appointment.id && "z-40",
                                   appointment
                                     ? cn(
                                         "p-2 gap-1",
@@ -30040,14 +30057,17 @@ export default function App() {
                                     ),
                                 )}
                               >
-                                <div className="flex flex-wrap justify-between items-center gap-1 min-w-0">
-                                  <div className="flex items-center gap-1 min-w-0">
+                                <div
+                                  className={cn(
+                                    "flex justify-between items-center gap-1.5 min-w-0",
+                                    appointment ? "flex-nowrap" : "flex-wrap",
+                                  )}
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
                                     <span
                                       className={cn(
                                         "text-[14.5px] font-bold shrink-0",
-                                        appointment
-                                          ? (darkMode ? "text-slate-100" : "text-slate-900")
-                                          : (darkMode ? "text-slate-300" : "text-slate-600"),
+                                        darkMode ? "text-fuchsia-400" : "text-fuchsia-800",
                                       )}
                                     >
                                       {format(time, "HH:mm")}
@@ -30065,6 +30085,23 @@ export default function App() {
                                           </span>
                                         )}
                                     </span>
+
+                                    {appointment && (() => {
+                                      const ageStr =
+                                        calculateDetailedAge(appointment.patientBirthDate || "") ||
+                                        (appointment.patientAge ? `${appointment.patientAge}ani` : "");
+                                      return ageStr ? (
+                                        <span
+                                          className={cn(
+                                            "text-[14.5px] leading-tight font-semibold opacity-80 whitespace-nowrap truncate min-w-0",
+                                            darkMode ? "text-slate-300" : "text-slate-600",
+                                          )}
+                                          title={`Vârstă: ${ageStr}`}
+                                        >
+                                          {ageStr}
+                                        </span>
+                                      ) : null;
+                                    })()}
 
                                     {!appointment && (
                                       <span
@@ -30153,54 +30190,97 @@ export default function App() {
                                                 <Glasses className="w-3.5 h-3.5" />
                                               </button>
                                             )}
-                                          <button
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              openBookingModal(
-                                                { doctorId: role, time },
-                                                appointment,
-                                              );
-                                            }}
-                                            className={cn(
-                                              "p-1 rounded-md",
-                                              darkMode
-                                                ? "text-slate-400 hover:text-amber-400 hover:bg-slate-700"
-                                                : "text-slate-500 hover:text-amber-600 hover:bg-slate-100",
+                                          <div className="relative">
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setOpenAppointmentMenuId((prev) =>
+                                                  prev === appointment.id ? null : appointment.id,
+                                                );
+                                              }}
+                                              className={cn(
+                                                "p-1 rounded-md transition-colors cursor-pointer",
+                                                openAppointmentMenuId === appointment.id
+                                                  ? darkMode
+                                                    ? "bg-slate-700 text-white"
+                                                    : "bg-slate-200 text-slate-900"
+                                                  : darkMode
+                                                    ? "text-slate-300 hover:text-white hover:bg-slate-700"
+                                                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-200/80",
+                                              )}
+                                              title="Opțiuni programare"
+                                              aria-label={`Opțiuni programare pentru ${appointment.patientName}`}
+                                            >
+                                              <MoreVertical className="w-4 h-4" aria-hidden="true" />
+                                            </button>
+                                            {openAppointmentMenuId === appointment.id && (
+                                              <div
+                                                onClick={(e) => e.stopPropagation()}
+                                                className={cn(
+                                                  "absolute right-0 top-full mt-1 z-50 min-w-[190px] rounded-xl border shadow-2xl p-1.5 flex flex-col gap-0.5",
+                                                  darkMode
+                                                    ? "bg-slate-900 border-slate-700 text-slate-100"
+                                                    : "bg-white border-slate-200 text-slate-800",
+                                                )}
+                                              >
+                                                <button
+                                                  type="button"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setOpenAppointmentMenuId(null);
+                                                    openBookingModal(
+                                                      { doctorId: role, time },
+                                                      appointment,
+                                                    );
+                                                  }}
+                                                  className={cn(
+                                                    "w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-bold text-left transition-colors cursor-pointer",
+                                                    darkMode
+                                                      ? "hover:bg-slate-800 text-amber-300"
+                                                      : "hover:bg-amber-50 text-amber-700",
+                                                  )}
+                                                >
+                                                  <Pencil className="w-3.5 h-3.5 shrink-0" />
+                                                  <span>Modifică date</span>
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setOpenAppointmentMenuId(null);
+                                                    startRescheduling(appointment);
+                                                  }}
+                                                  className={cn(
+                                                    "w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-bold text-left transition-colors cursor-pointer",
+                                                    darkMode
+                                                      ? "hover:bg-slate-800 text-blue-300"
+                                                      : "hover:bg-blue-50 text-blue-700",
+                                                  )}
+                                                >
+                                                  <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                                                  <span>Reprogramare</span>
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setOpenAppointmentMenuId(null);
+                                                    confirmDeleteDirectly(appointment.id);
+                                                  }}
+                                                  className={cn(
+                                                    "w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-bold text-left transition-colors cursor-pointer",
+                                                    darkMode
+                                                      ? "hover:bg-rose-950/60 text-rose-400"
+                                                      : "hover:bg-rose-50 text-rose-600",
+                                                  )}
+                                                >
+                                                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                                  <span>Ștergere programare</span>
+                                                </button>
+                                              </div>
                                             )}
-                                            title="Modifică date pacient"
-                                          >
-                                            <Pencil className="w-3.5 h-3.5" />
-                                          </button>
-                                          <button
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              startRescheduling(appointment);
-                                            }}
-                                            className={cn(
-                                              "p-1 rounded-md",
-                                              darkMode
-                                                ? "text-slate-400 hover:text-blue-400 hover:bg-slate-700"
-                                                : "text-slate-500 hover:text-blue-600 hover:bg-slate-100",
-                                            )}
-                                            title="Reprogramare"
-                                          >
-                                            <CalendarClock className="w-3.5 h-3.5" />
-                                          </button>
-                                          <button
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              confirmDeleteDirectly(appointment.id);
-                                            }}
-                                            className={cn(
-                                              "p-1 rounded-md",
-                                              darkMode
-                                                ? "text-slate-400 hover:text-rose-400 hover:bg-slate-700"
-                                                : "text-slate-500 hover:text-rose-600 hover:bg-rose-50",
-                                            )}
-                                            title="Șterge"
-                                          >
-                                            <Trash2 className="w-3.5 h-3.5" />
-                                          </button>
+                                          </div>
                                         </div>
                                       )}
                                     </div>
@@ -30211,74 +30291,105 @@ export default function App() {
                                 </div>
                                  {appointment && (
                                    <div className="text-[13.5px] w-full min-w-0 flex flex-col gap-0.5">
-                                     <p
-                                       className={cn(
-                                         "font-bold truncate w-full leading-snug",
-                                         darkMode
-                                           ? "text-slate-100"
-                                           : "text-slate-900",
-                                       )}
-                                     >
-                                       {appointment.isOnline && (
-                                         <span
-                                           className="inline-flex items-center gap-0.5 bg-blue-500/10 border border-blue-500/25 text-blue-600 dark:text-blue-400 font-bold text-[10.5px] px-1 py-px rounded mr-1"
-                                           title="Programare Online"
+                                     {(() => {
+                                       const fullPatientName = (appointment.patientName || "").trim();
+                                       const showPhone = !isDoctor && Boolean(appointment.patientPhone);
+                                       const appNgMatch = profile?.role === "tv" ? null : findNonGrataMatch(nonGrataPatients, {
+                                         patientName: appointment.patientName,
+                                         patientPhone: appointment.patientPhone,
+                                         patientCnp: (appointment as any).patientCnp,
+                                       });
+                                       const noShowCount = getPatientNoShowCount(appointment.patientName, appointment.patientPhone);
+                                       const hasLineContent = Boolean(
+                                         appointment.isOnline ||
+                                         fullPatientName ||
+                                         showPhone ||
+                                         appNgMatch ||
+                                         noShowCount >= 2 ||
+                                         hasSlotOverlap,
+                                       );
+                                       if (!hasLineContent) return null;
+                                       return (
+                                         <div
+                                           className={cn(
+                                             "flex items-center flex-wrap gap-x-1.5 gap-y-0.5 w-full min-w-0 leading-tight",
+                                             darkMode
+                                               ? "text-slate-100"
+                                               : "text-slate-900",
+                                           )}
+                                           title={appointment.patientName}
                                          >
-                                           Online
-                                         </span>
-                                       )}
-                                       {appointment.patientName}
-                                       {(() => {
-                                         const ageStr = calculateDetailedAge(appointment.patientBirthDate || "") || (appointment.patientAge ? appointment.patientAge + "ani" : "");
-                                         return ageStr ? (
-                                           <span className="text-[11.5px] font-medium opacity-75 ml-1 whitespace-nowrap">
-                                             {ageStr}
-                                           </span>
-                                         ) : null;
-                                       })()}
-                                       {(() => {
-                                         if (profile?.role === "tv") return null;
-                                         const appNgMatch = findNonGrataMatch(nonGrataPatients, {
-                                           patientName: appointment.patientName,
-                                           patientPhone: appointment.patientPhone,
-                                           patientCnp: (appointment as any).patientCnp,
-                                         });
-                                         if (!appNgMatch) return null;
-                                         return (
-                                           <span
-                                             className="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[10px] font-black uppercase tracking-wider bg-rose-600 text-white align-middle shrink-0"
-                                             title={`PERSOANĂ NON GRATA: ${appNgMatch.reason}`}
-                                           >
-                                             <Ban className="w-2.5 h-2.5 shrink-0" />
-                                             <span>NON GRATA</span>
-                                           </span>
-                                         );
-                                       })()}
-                                       {(() => {
-                                         const noShowCount = getPatientNoShowCount(appointment.patientName, appointment.patientPhone);
-                                         if (noShowCount >= 2) {
-                                           return (
+                                           {appointment.isOnline && (
                                              <span
-                                               className="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[10px] font-bold uppercase tracking-wider bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 align-middle shrink-0"
+                                               className="inline-flex items-center gap-0.5 bg-blue-500/10 border border-blue-500/25 text-blue-600 dark:text-blue-400 font-bold text-[10.5px] px-1 py-px rounded shrink-0"
+                                               title="Programare Online"
+                                             >
+                                               Online
+                                             </span>
+                                           )}
+                                           {fullPatientName && (
+                                             <span className="text-[17.5px] font-bold leading-tight truncate min-w-0">
+                                               {fullPatientName}
+                                             </span>
+                                           )}
+                                           {showPhone && (
+                                             <span className="inline-flex items-center gap-1 min-w-0 shrink-0">
+                                               <span className={cn(
+                                                 "font-medium text-[14.5px] leading-tight whitespace-nowrap",
+                                                 darkMode ? "text-slate-400" : "text-slate-500"
+                                               )}>
+                                                 {appointment.patientPhone}
+                                               </span>
+                                               {(profile?.role === "admin" ||
+                                                 profile?.role === "frontdesk") && (
+                                                 <button
+                                                   type="button"
+                                                   onClick={(e) => {
+                                                     e.stopPropagation();
+                                                     handleOpenWhatsAppModal(
+                                                       appointment.patientName,
+                                                       appointment.patientPhone,
+                                                       appointment,
+                                                     );
+                                                   }}
+                                                   className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#25D366] text-white hover:bg-[#20ba5a] shrink-0"
+                                                   title="Trimite mesaj WhatsApp"
+                                                 >
+                                                   <MessageSquare className="w-2.5 h-2.5 fill-current" />
+                                                 </button>
+                                               )}
+                                             </span>
+                                           )}
+                                           {appNgMatch && (
+                                             <span
+                                               className="inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[10px] font-black uppercase tracking-wider bg-rose-600 text-white shrink-0"
+                                               title={`PERSOANĂ NON GRATA: ${appNgMatch.reason}`}
+                                             >
+                                               <Ban className="w-2.5 h-2.5 shrink-0" />
+                                               <span>NON GRATA</span>
+                                             </span>
+                                           )}
+                                           {noShowCount >= 2 && (
+                                             <span
+                                               className="inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[10px] font-bold uppercase tracking-wider bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 shrink-0"
                                                title={`ATENȚIE RECEPȚIE: Pacientul are ${noShowCount} programări anulate sau neprezentate în istoric. Confirmați telefonic cu prioritate!`}
                                              >
                                                <UserX className="w-2.5 h-2.5 shrink-0" />
                                                <span>{noShowCount} No-Show</span>
                                              </span>
-                                           );
-                                         }
-                                         return null;
-                                       })()}
-                                       {hasSlotOverlap && (
-                                         <span
-                                           className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-200 text-[11px] font-bold w-full overflow-hidden"
-                                           title={`Atenție: ${allSlotAppointments.length} pacienți programați simultan în acest interval: ${allSlotAppointments.map(a => a.patientName).join(", ")}. Reprogramați unul dintre ei pentru a evita aglomerația.`}
-                                         >
-                                           <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                                           <span className="truncate">Suprapunere: {allSlotAppointments.map(a => a.patientName).join(" + ")}</span>
-                                         </span>
-                                       )}
-                                     </p>
+                                           )}
+                                           {hasSlotOverlap && (
+                                             <span
+                                               className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-200 text-[11px] font-bold w-full overflow-hidden"
+                                               title={`Atenție: ${allSlotAppointments.length} pacienți programați simultan în acest interval: ${allSlotAppointments.map(a => a.patientName).join(", ")}. Reprogramați unul dintre ei pentru a evita aglomerația.`}
+                                             >
+                                               <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                                               <span className="truncate">Suprapunere: {allSlotAppointments.map(a => a.patientName).join(" + ")}</span>
+                                             </span>
+                                           )}
+                                         </div>
+                                       );
+                                     })()}
                                      {(() => {
                                        if (profile?.role === "tv") return null;
                                        const appNgMatch = findNonGrataMatch(nonGrataPatients, {
@@ -30296,35 +30407,7 @@ export default function App() {
                                          </div>
                                        );
                                      })()}
-                                     {!isDoctor && appointment.patientPhone && (
-                                       <div className="flex items-center justify-between gap-1.5 min-w-0">
-                                         <span className={cn(
-                                           "font-medium text-[12px] truncate min-w-0",
-                                           darkMode ? "text-slate-400" : "text-slate-500"
-                                         )}>
-                                           {appointment.patientPhone}
-                                         </span>
-                                         {(profile?.role === "admin" ||
-                                           profile?.role === "frontdesk") && (
-                                           <button
-                                             type="button"
-                                             onClick={(e) => {
-                                               e.stopPropagation();
-                                               handleOpenWhatsAppModal(
-                                                 appointment.patientName,
-                                                 appointment.patientPhone,
-                                                 appointment,
-                                               );
-                                             }}
-                                             className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#25D366] text-white hover:bg-[#20ba5a] shrink-0"
-                                             title="Trimite mesaj WhatsApp"
-                                           >
-                                             <MessageSquare className="w-2.5 h-2.5 fill-current" />
-                                           </button>
-                                         )}
-                                       </div>
-                                     )}
-                                   </div>
+                                    </div>
                                  )}
                               </div>
                             );
@@ -30349,6 +30432,9 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Rezultate Căutare"
             className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50"
           >
             <div
@@ -31338,6 +31424,9 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pacient nou din căutare"
             className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-[60]"
           >
             <motion.div
@@ -31731,6 +31820,9 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirmare programare nouă"
             className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-[80]"
           >
             <motion.div
@@ -31913,6 +32005,9 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pacient nou pentru comandă ochelari"
             className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-[70]"
           >
             <motion.div
@@ -32238,23 +32333,27 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/85 backdrop-blur-sm flex items-start justify-center p-4 py-8 md:py-16 z-50 overflow-y-auto"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Programare pacient"
+            className="fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 z-50 overflow-y-auto"
           >
             {/* Elegant Floating Red Close Button outside the modal box, fixed in the viewport */}
             <button
                onClick={closeBookingModal}
-               className="fixed top-4 right-4 md:top-8 md:right-8 z-[60] p-3 rounded-full shadow-[0_8px_30px_rgb(239,68,68,0.4)] transition-all hover:scale-115 active:scale-95 bg-red-600 hover:bg-red-700 text-white border border-red-500"
+               className="fixed top-4 right-4 md:top-6 md:right-6 z-[60] p-3 rounded-full shadow-[0_8px_30px_rgb(239,68,68,0.4)] transition-all hover:scale-115 active:scale-95 bg-red-600 hover:bg-red-700 text-white border border-red-500"
                title="Închide fereastra (Mereu vizibil)"
+               aria-label="Închide fereastra de programare"
              >
-               <X className="w-6.5 h-6.5" />
+               <X className="w-6.5 h-6.5" aria-hidden="true" />
              </button>
 
              <motion.div
-               initial={{ scale: 0.9, opacity: 0 }}
+               initial={{ scale: 0.92, opacity: 0 }}
                animate={{ scale: 1, opacity: 1 }}
-               exit={{ scale: 0.9, opacity: 0 }}
+               exit={{ scale: 0.92, opacity: 0 }}
                className={cn(
-                 "rounded-3xl p-8 w-full max-w-md shadow-2xl border transition-all my-auto",
+                 "rounded-3xl p-7 sm:p-10 w-full max-w-[94vw] lg:max-w-[896px] max-h-[94vh] overflow-y-auto shadow-2xl border transition-all my-auto flex flex-col justify-between",
                  darkMode
                    ? "bg-slate-900 border-slate-800"
                    : "bg-white border-slate-200",
@@ -32263,7 +32362,7 @@ export default function App() {
                <div className="flex justify-between items-center mb-6">
                  <h2
                    className={cn(
-                     "text-2xl font-bold",
+                     "text-3xl sm:text-[34px] font-bold leading-tight",
                      darkMode ? "text-slate-100" : "text-slate-900",
                    )}
                  >
@@ -32275,29 +32374,29 @@ export default function App() {
                    type="button"
                    onClick={closeBookingModal}
                    className={cn(
-                     "p-2 rounded-full transition-colors",
+                     "p-2.5 rounded-full transition-colors cursor-pointer",
                      darkMode
                        ? "hover:bg-slate-800 text-slate-400"
                        : "hover:bg-slate-100 text-slate-500",
                    )}
                  >
-                   <X className="w-6 h-6" />
+                   <X className="w-7 h-7" />
                  </button>
                </div>
 
               {/* Search Existing Patient */}
               {!editingAppointment && (
-                <div className="mb-6">
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+                <div className="mb-6 relative">
+                  <label className="block text-sm sm:text-[15px] font-bold text-slate-500 uppercase tracking-wider mb-2">
                     Caută Pacient Existent
                   </label>
                   <div className="relative">
-                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <Search className="w-5 h-5 absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"
                       placeholder="Nume sau telefon..."
                       className={cn(
-                        "w-full pl-10 pr-4 py-3 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm",
+                        "w-full pl-12 pr-5 py-4 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-base sm:text-lg font-medium",
                         darkMode
                           ? "bg-slate-800 border-slate-700 text-slate-100"
                           : "bg-slate-50 border-slate-200 text-slate-900",
@@ -32311,7 +32410,7 @@ export default function App() {
                   {modalSearchResults.length > 0 && (
                     <div
                       className={cn(
-                        "mt-2 border rounded-xl overflow-hidden shadow-xl max-h-48 overflow-y-auto z-[60] absolute w-[calc(100%-4rem)]",
+                        "mt-2 border rounded-xl overflow-hidden shadow-xl max-h-60 overflow-y-auto z-[60] absolute left-0 right-0",
                         darkMode
                           ? "bg-slate-800 border-slate-700"
                           : "bg-white border-slate-200",
@@ -32331,21 +32430,21 @@ export default function App() {
                             key={patient.id}
                             onClick={() => selectPatientFromSearch(patient)}
                             className={cn(
-                              "w-full p-3 text-left hover:bg-blue-600 hover:text-white transition-colors border-b last:border-0",
+                              "w-full p-4 text-left hover:bg-blue-600 hover:text-white transition-colors border-b last:border-0 cursor-pointer",
                               darkMode
                                 ? "border-slate-700 text-slate-200"
                                 : "border-slate-100 text-slate-700",
                             )}
                           >
-                            <div className="font-bold text-sm flex items-center justify-between gap-2">
+                            <div className="font-bold text-base sm:text-lg flex items-center justify-between gap-2">
                               <span>{patient.patientName}</span>
                               {rowNgMatch && (
-                                <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black uppercase tracking-wider shrink-0">
+                                <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-black uppercase tracking-wider shrink-0">
                                   NON GRATA
                                 </span>
                               )}
                             </div>
-                            <div className="text-xs opacity-70">
+                            <div className="text-sm opacity-75">
                               {!isDoctor && `${patient.patientPhone} • `}
                               {calculateDetailedAge(
                                 patient.patientBirthDate || "",
@@ -32361,7 +32460,7 @@ export default function App() {
 
               <div
                 className={cn(
-                  "mb-6 p-4 rounded-2xl flex items-center gap-4 border transition-all",
+                  "mb-7 p-5 sm:p-6 rounded-2xl flex items-center gap-5 border transition-all",
                   darkMode
                     ? "bg-blue-900/20 border-blue-900/30"
                     : "bg-blue-50 border-blue-100",
@@ -32369,18 +32468,18 @@ export default function App() {
               >
                 <div
                   className={cn(
-                    "p-4 rounded-xl",
+                    "p-4 sm:p-5 rounded-xl",
                     selectedSlot
                       ? ROLE_COLORS[selectedSlot.doctorId as Role]
                       : "bg-blue-600",
                   )}
                 >
-                  <Calendar className="w-8 h-8 text-white" />
+                  <Calendar className="w-10 h-10 text-white" />
                 </div>
                 <div>
                   <p
                     className={cn(
-                      "text-xl font-bold font-mono",
+                      "text-2xl sm:text-[26px] font-bold font-mono",
                       darkMode ? "text-blue-300" : "text-blue-700",
                     )}
                   >
@@ -32391,7 +32490,7 @@ export default function App() {
                   </p>
                   <p
                     className={cn(
-                      "text-base font-medium",
+                      "text-lg sm:text-xl font-medium",
                       darkMode ? "text-blue-400" : "text-blue-600",
                     )}
                   >
@@ -32402,10 +32501,10 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="space-y-4">
-                <div className="flex gap-4">
+              <div className="space-y-5">
+                <div className="flex flex-col sm:flex-row gap-5">
                   <div className="flex-[3]">
-                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">
+                    <label className="block text-sm sm:text-[15px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
                       Nume Pacient
                     </label>
                     <input
@@ -32418,7 +32517,7 @@ export default function App() {
                         setIsPatientSelectedFromSearch(false);
                       }}
                       className={cn(
-                        "w-full p-4 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all",
+                        "w-full px-5 py-4 sm:py-5 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-base sm:text-lg font-medium",
                         darkMode
                           ? "bg-slate-800 border-slate-700 text-slate-100"
                           : "bg-white border-slate-200 text-slate-900",
@@ -32426,18 +32525,18 @@ export default function App() {
                       placeholder="Ex: Ion Popescu"
                     />
                   </div>
-                  <div className="flex-1">
-                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">
+                  <div className="flex-1 min-w-[140px]">
+                    <label className="block text-sm sm:text-[15px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
                       Sex
                     </label>
-                    <div className="flex gap-2">
+                    <div className="flex gap-2.5">
                       {["M", "F"].map((s) => (
                         <button
                           key={s}
                           type="button"
                           onClick={() => setPatientSex(s as "M" | "F")}
                           className={cn(
-                            "flex-1 py-4 rounded-xl font-bold transition-all border",
+                            "flex-1 py-4 sm:py-5 rounded-xl font-bold text-lg transition-all border cursor-pointer",
                             patientSex === s
                               ? "bg-blue-600 border-blue-600 text-white"
                               : darkMode
@@ -32451,9 +32550,9 @@ export default function App() {
                     </div>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                   <div>
-                    <label className="block text-[15px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                    <label className="block text-base sm:text-[17px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
                       Data Nașterii
                     </label>
                     <input
@@ -32484,7 +32583,7 @@ export default function App() {
                         }
                       }}
                       className={cn(
-                        "w-full p-4 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all",
+                        "w-full px-5 py-4 sm:py-5 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-base sm:text-lg font-medium",
                         darkMode
                           ? "bg-slate-800 border-slate-700 text-slate-100"
                           : "bg-white border-slate-200 text-slate-900",
@@ -32492,12 +32591,12 @@ export default function App() {
                     />
                   </div>
                   <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-sm sm:text-[15px] font-bold text-slate-500 uppercase tracking-wider">
                         Telefon
                       </label>
                       <label
-                        className="flex items-center gap-1.5 text-xs font-medium cursor-pointer select-none"
+                        className="flex items-center gap-2 text-sm sm:text-base font-semibold cursor-pointer select-none"
                       >
                         <input
                           type="checkbox"
@@ -32509,11 +32608,11 @@ export default function App() {
                               setPatientPhone("");
                             }
                           }}
-                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 w-3.5 h-3.5 cursor-pointer"
+                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 w-5 h-5 cursor-pointer"
                         />
                         <span
                           className={
-                            darkMode ? "text-slate-400" : "text-slate-500"
+                            darkMode ? "text-slate-300" : "text-slate-600"
                           }
                         >
                           Fără telefon
@@ -32530,7 +32629,7 @@ export default function App() {
                         setPatientPhone(raw);
                       }}
                       className={cn(
-                        "w-full p-4 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all",
+                        "w-full px-5 py-4 sm:py-5 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-base sm:text-lg font-medium",
                         faraTelefon
                           ? "opacity-50 cursor-not-allowed bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-400"
                           : darkMode
@@ -32586,8 +32685,8 @@ export default function App() {
                       });
                     if (!dupRecord) return null;
                     return (
-                      <p className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400 -mt-1 px-1">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <p className="flex items-center gap-2 text-sm font-semibold text-amber-600 dark:text-amber-400 -mt-1 px-1">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
                         <span className="truncate">
                           Atenție: Telefon/CNP înregistrat deja pe numele „{dupRecord.patientName}” — verificați să nu creați un duplicat.
                         </span>
@@ -32595,9 +32694,9 @@ export default function App() {
                     );
                   })()}
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1 flex items-center justify-between">
+                  <label className="block text-sm sm:text-[15px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 flex items-center justify-between">
                     <span>CNP Pacient</span>
-                    <span className="text-[10px] font-normal text-slate-400 lowercase tracking-normal">
+                    <span className="text-xs font-normal text-slate-400 lowercase tracking-normal">
                       (opțional)
                     </span>
                   </label>
@@ -32619,7 +32718,7 @@ export default function App() {
                     }}
                     placeholder="13 cifre (opțional)..."
                     className={cn(
-                      "w-full p-4 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all font-mono",
+                      "w-full px-5 py-4 sm:py-5 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all font-mono text-base sm:text-lg font-medium",
                       darkMode
                         ? "bg-slate-800 border-slate-700 text-slate-100"
                         : "bg-white border-slate-200 text-slate-900",
@@ -32627,14 +32726,14 @@ export default function App() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">
+                  <label className="block text-sm sm:text-[15px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
                     Motivele prezentării (Simptome)
                   </label>
                   <select
                     value={symptomSelect}
                     onChange={(e) => setSymptomSelect(e.target.value)}
                     className={cn(
-                      "w-full p-4 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-medium text-sm mb-2 transition-all",
+                      "w-full px-5 py-4 sm:py-5 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-medium text-base sm:text-lg mb-2.5 transition-all",
                       darkMode
                         ? "bg-slate-800 border-slate-700 text-slate-100"
                         : "bg-white border-slate-200 text-slate-900",
@@ -32653,7 +32752,7 @@ export default function App() {
                     onChange={setSymptomText}
                     placeholder="Specificați simptomul ca text (motive suplimentare/personalizate)..."
                     className={cn(
-                      "w-full p-3 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-xs sm:text-sm font-medium transition-all",
+                      "w-full px-5 py-4 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-base sm:text-lg font-medium transition-all",
                       darkMode
                         ? "bg-slate-800 border-slate-700 text-slate-100"
                         : "bg-white border-slate-200 text-slate-900",
@@ -32664,19 +32763,19 @@ export default function App() {
                 {/* Tip Programare: Consult / Revenire / Gratis (Opțional) */}
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider">
+                    <label className="block text-sm sm:text-[15px] font-bold text-slate-500 uppercase tracking-wider">
                       Tip Consultație (Opțional)
                     </label>
-                    <span className="text-[10px] text-slate-400 font-normal">
+                    <span className="text-xs sm:text-sm text-slate-400 font-normal">
                       Poate fi ales ulterior în fișă
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-3 gap-3">
                     <button
                       type="button"
                       onClick={() => setBookingConsultType((prev) => (prev === "consult" ? null : "consult"))}
                       className={cn(
-                        "flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all border shadow-xs cursor-pointer",
+                        "flex items-center justify-center gap-2 py-3.5 sm:py-4 px-3 rounded-xl text-sm sm:text-base font-black uppercase tracking-wider transition-all border shadow-xs cursor-pointer",
                         bookingConsultType === "consult"
                           ? "bg-blue-600 border-blue-700 text-white shadow-blue-500/25 ring-2 ring-blue-500/30 font-black"
                           : darkMode
@@ -32685,7 +32784,7 @@ export default function App() {
                       )}
                     >
                       <span className={cn(
-                        "w-2 h-2 rounded-full",
+                        "w-2.5 h-2.5 rounded-full",
                         bookingConsultType === "consult" ? "bg-white" : "bg-blue-500"
                       )} />
                       <span>Consult</span>
@@ -32695,7 +32794,7 @@ export default function App() {
                       type="button"
                       onClick={() => setBookingConsultType((prev) => (prev === "control" ? null : "control"))}
                       className={cn(
-                        "flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all border shadow-xs cursor-pointer",
+                        "flex items-center justify-center gap-2 py-3.5 sm:py-4 px-3 rounded-xl text-sm sm:text-base font-black uppercase tracking-wider transition-all border shadow-xs cursor-pointer",
                         bookingConsultType === "control"
                           ? "bg-amber-500 border-amber-600 text-white shadow-amber-500/25 ring-2 ring-amber-500/30 font-black"
                           : darkMode
@@ -32704,7 +32803,7 @@ export default function App() {
                       )}
                     >
                       <span className={cn(
-                        "w-2 h-2 rounded-full",
+                        "w-2.5 h-2.5 rounded-full",
                         bookingConsultType === "control" ? "bg-white" : "bg-amber-500"
                       )} />
                       <span>Revenire</span>
@@ -32714,7 +32813,7 @@ export default function App() {
                       type="button"
                       onClick={() => setBookingConsultType((prev) => (prev === "gratis" ? null : "gratis"))}
                       className={cn(
-                        "flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all border shadow-xs cursor-pointer",
+                        "flex items-center justify-center gap-2 py-3.5 sm:py-4 px-3 rounded-xl text-sm sm:text-base font-black uppercase tracking-wider transition-all border shadow-xs cursor-pointer",
                         bookingConsultType === "gratis"
                           ? "bg-emerald-600 border-emerald-700 text-white shadow-emerald-500/25 ring-2 ring-emerald-500/30 font-black"
                           : darkMode
@@ -32723,7 +32822,7 @@ export default function App() {
                       )}
                     >
                       <span className={cn(
-                        "w-2 h-2 rounded-full",
+                        "w-2.5 h-2.5 rounded-full",
                         bookingConsultType === "gratis" ? "bg-white" : "bg-emerald-500"
                       )} />
                       <span>Gratis</span>
@@ -32732,14 +32831,14 @@ export default function App() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">
+                  <label className="block text-sm sm:text-[15px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
                     Note / Detalii
                   </label>
                   <BufferedTextarea
                     value={patientNotes}
                     onChange={setPatientNotes}
                     className={cn(
-                      "w-full p-4 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none h-24 resize-none transition-all",
+                      "w-full p-5 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none h-32 sm:h-36 resize-none transition-all text-base sm:text-lg",
                       darkMode
                         ? "bg-white border-slate-700 text-black"
                         : "bg-white border-slate-200 text-slate-900",
@@ -32759,9 +32858,9 @@ export default function App() {
                 );
                 if (conflictApp) {
                   return (
-                    <div className="mt-4 bg-amber-500/15 border-2 border-amber-500/40 p-3.5 rounded-2xl flex items-start gap-2.5 text-amber-700 dark:text-amber-300 animate-pulse">
-                      <AlertTriangle className="w-5 h-5 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
-                      <div className="text-xs leading-relaxed">
+                    <div className="mt-4 bg-amber-500/15 border-2 border-amber-500/40 p-4 rounded-2xl flex items-start gap-3 text-amber-700 dark:text-amber-300 animate-pulse">
+                      <AlertTriangle className="w-6 h-6 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
+                      <div className="text-sm leading-relaxed">
                         <p className="font-black uppercase tracking-wide">
                           Avertizare Programare Suprapusă!
                         </p>
@@ -32780,9 +32879,9 @@ export default function App() {
                 const noShowCount = getPatientNoShowCount(patientName, patientPhone);
                 if (noShowCount >= 2) {
                   return (
-                    <div className="mt-4 bg-rose-500/15 border-2 border-rose-500/30 p-3.5 rounded-2xl flex items-start gap-2.5 text-rose-700 dark:text-rose-300">
-                      <UserX className="w-5 h-5 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
-                      <div className="text-xs leading-relaxed">
+                    <div className="mt-4 bg-rose-500/15 border-2 border-rose-500/30 p-4 rounded-2xl flex items-start gap-3 text-rose-700 dark:text-rose-300">
+                      <UserX className="w-6 h-6 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
+                      <div className="text-sm leading-relaxed">
                         <p className="font-black uppercase tracking-wide flex items-center gap-1.5">
                           <span>Pacient cu risc No-Show ({noShowCount} programări anulate/neprezentate)</span>
                         </p>
@@ -32806,17 +32905,17 @@ export default function App() {
                 });
                 if (!bookingNgMatch) return null;
                 return (
-                  <div className="mt-4 bg-rose-600/15 border-2 border-rose-500/60 p-3.5 rounded-2xl flex items-start justify-between gap-2.5 text-rose-800 dark:text-rose-200">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <Ban className="w-5 h-5 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
-                      <div className="text-xs leading-relaxed min-w-0">
+                  <div className="mt-4 bg-rose-600/15 border-2 border-rose-500/60 p-4 rounded-2xl flex items-start justify-between gap-3 text-rose-800 dark:text-rose-200">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <Ban className="w-6 h-6 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
+                      <div className="text-sm leading-relaxed min-w-0">
                         <p className="font-black uppercase tracking-wide text-rose-700 dark:text-rose-300">
                           ATENȚIE: PERSOANĂ NON GRATA ({bookingNgMatch.patientName})
                         </p>
                         <p className="font-semibold mt-0.5">
                           Motiv: {bookingNgMatch.reason}
                         </p>
-                        <p className="text-[11px] opacity-80 mt-0.5">
+                        <p className="text-xs opacity-80 mt-0.5">
                           Programarea nu este blocată — puteți continua dacă doriți.
                         </p>
                       </div>
@@ -32830,7 +32929,7 @@ export default function App() {
                           patientCnp: bookingNgMatch.patientCnp,
                         })
                       }
-                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black uppercase shrink-0 cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-black uppercase shrink-0 cursor-pointer"
                     >
                       Vezi
                     </button>
@@ -32839,9 +32938,9 @@ export default function App() {
               })()}
 
               {bookingError && (
-                <div className="mt-4 bg-red-900/20 border border-red-900/30 p-3 rounded-xl flex items-center gap-2 text-red-400">
-                  <AlertCircle className="w-5 h-5 shrink-0" />
-                  <p className="text-xs font-bold">{bookingError}</p>
+                <div className="mt-4 bg-red-900/20 border border-red-900/30 p-4 rounded-xl flex items-center gap-2.5 text-red-400">
+                  <AlertCircle className="w-6 h-6 shrink-0" />
+                  <p className="text-sm font-bold">{bookingError}</p>
                 </div>
               )}
 
@@ -32850,7 +32949,7 @@ export default function App() {
                   type="button"
                   onClick={() => setIsGdprModalOpen(true)}
                   className={cn(
-                    "px-4 py-4 rounded-xl font-bold flex items-center justify-center gap-2 border transition-colors",
+                    "px-6 py-5 rounded-xl font-bold text-base sm:text-lg flex items-center justify-center gap-2.5 border transition-colors cursor-pointer",
                     getGdprStatus(patientName, patientPhone, patientCnp).signed
                       ? "border-emerald-500 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"
                       : (darkMode
@@ -32860,9 +32959,9 @@ export default function App() {
                   title="Formular Consimțământ GDPR"
                 >
                   {getGdprStatus(patientName, patientPhone, patientCnp).signed ? (
-                    <Check className="w-5 h-5" />
+                    <Check className="w-6 h-6" />
                   ) : (
-                    <Shield className="w-5 h-5" />
+                    <Shield className="w-6 h-6" />
                   )}
                   GDPR
                 </button>
@@ -32871,7 +32970,7 @@ export default function App() {
                   onClick={() => handleBooking(false, false)}
                   disabled={isBookingSubmitting}
                   className={cn(
-                    "w-full flex-1 font-bold py-4 rounded-xl transition-all shadow-lg flex items-center justify-center gap-2",
+                    "w-full flex-1 font-bold text-base sm:text-lg py-5 rounded-xl transition-all shadow-lg flex items-center justify-center gap-2.5",
                     isBookingSubmitting
                       ? "bg-blue-500 text-white cursor-wait opacity-80"
                       : "bg-blue-600 hover:bg-blue-700 text-white shadow-blue-900/20 cursor-pointer active:scale-[0.99]"
@@ -32879,7 +32978,7 @@ export default function App() {
                 >
                   {isBookingSubmitting ? (
                     <>
-                      <Loader2 className="w-5 h-5 animate-spin" />
+                      <Loader2 className="w-6 h-6 animate-spin" />
                       <span>Se procesează...</span>
                     </>
                   ) : editingAppointment ? (
@@ -32896,7 +32995,7 @@ export default function App() {
                     cancelAppointment(editingAppointment.id);
                   }}
                   className={cn(
-                    "w-full mt-4 py-3 rounded-xl text-xs font-bold transition-all border",
+                    "w-full mt-4 py-4 rounded-xl text-sm sm:text-base font-bold transition-all border cursor-pointer",
                     darkMode
                       ? "bg-red-900/20 border-red-900/30 text-red-400 hover:bg-red-900/30"
                       : "bg-red-50 border-red-200 text-red-600 hover:bg-red-100",
@@ -32906,7 +33005,7 @@ export default function App() {
                 </button>
               )}
 
-              <p className="mt-6 text-[10px] leading-relaxed text-red-500 font-medium text-center italic">
+              <p className="mt-6 text-xs leading-relaxed text-red-500 font-medium text-center italic">
                 Datele personale sunt utilizate exclusiv în scop medical și
                 administrativ, astfel că pacientul declară că a fost informat
                 despre drepturile sale GDPR și își exprimă acordul pentru
@@ -33554,6 +33653,9 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Configurare"
             className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4 pr-16 sm:pr-20 z-50 overflow-hidden"
           >
             {/* Single Viewport Floating Fixed Close Button permanently outside the modal window */}
