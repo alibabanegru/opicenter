@@ -1699,8 +1699,16 @@ export default function App() {
     }
   }, [receptionAlerts]);
 
+  const receptionAuthUser = auth.currentUser;
+  const isVerifiedClinicStaffForAlerts = Boolean(
+    googleUser &&
+      receptionAuthUser &&
+      receptionAuthUser.uid === googleUser.uid &&
+      receptionAuthUser.emailVerified &&
+      isAuthorizedClinicStaffEmail(receptionAuthUser.email),
+  );
   const receptionAlertsScope =
-    (!googleUser && !auth.currentUser) || !profile
+    !isVerifiedClinicStaffForAlerts || !profile
       ? "none"
       : profile.role === "tv"
         ? "tv"
@@ -1738,12 +1746,13 @@ export default function App() {
         setReceptionAlerts(alertsData);
       },
       (err) => {
+        if (err?.code === "permission-denied" && !auth.currentUser) return;
         handleFirestoreError(err, OperationType.GET, "reception_alerts");
       }
     );
 
     return () => unsubscribe();
-  }, [receptionAlertsScope, googleUser?.uid]);
+  }, [receptionAlertsScope, googleUser?.uid, googleUser?.emailVerified]);
 
   const isGoogleUserBanned = useMemo(() => {
     if (!googleUser || !googleUser.email) return false;
@@ -1806,8 +1815,9 @@ export default function App() {
   const lastBannedEmailsFetchRef = useRef<{ email: string; fetchedAt: number } | null>(null);
 
   const fetchBannedEmailsOnce = useCallback(async (force = false) => {
-    const currentEmail = (auth.currentUser?.email || "").trim().toLowerCase();
-    if (!currentEmail) return;
+    const authUser = auth.currentUser;
+    const currentEmail = (authUser?.email || "").trim().toLowerCase();
+    if (!authUser || !authUser.emailVerified || !currentEmail) return;
     const now = Date.now();
     if (
       !force &&
@@ -9979,8 +9989,17 @@ export default function App() {
     setIsBookingSubmitting(false);
   }, [releaseSlotLock, reschedulingAppointment]);
 
+  const slotLocksAuthUser = auth.currentUser;
   const isSlotLocksActive = Boolean(
-    profile && profile.role !== "tv" && profile.role !== "patient",
+    googleUser &&
+      slotLocksAuthUser &&
+      slotLocksAuthUser.uid === googleUser.uid &&
+      slotLocksAuthUser.emailVerified &&
+      isAuthorizedClinicStaffEmail(slotLocksAuthUser.email) &&
+      profile &&
+      profile.role !== "tv" &&
+      profile.role !== "patient" &&
+      profile.role !== "contabil",
   );
 
   useEffect(() => {
@@ -10043,24 +10062,34 @@ export default function App() {
 
   // Încărcare unică cache-first (fără listener permanent și fără citiri redundante la schimbare de profil)
   useEffect(() => {
-    const activeEmail = googleUser?.email || auth.currentUser?.email;
+    const activeAuthUser = auth.currentUser;
     if (
-      (!googleUser && !auth.currentUser) ||
-      !isAuthorizedClinicStaffEmail(activeEmail) ||
+      !googleUser ||
+      !activeAuthUser ||
+      activeAuthUser.uid !== googleUser.uid ||
+      !activeAuthUser.emailVerified ||
+      !isAuthorizedClinicStaffEmail(activeAuthUser.email) ||
       profile?.role === "tv" ||
+      profile?.role === "contabil" ||
       usersLoadedFromDb
     ) {
       return;
     }
     refreshUsersFromFirestore(false);
-  }, [googleUser?.uid, googleUser?.email, profile?.role, usersLoadedFromDb, refreshUsersFromFirestore]);
+  }, [googleUser?.uid, googleUser?.email, googleUser?.emailVerified, profile?.role, usersLoadedFromDb, refreshUsersFromFirestore]);
 
   const frameStockLoadedOnceRef = useRef<boolean>(false);
   const nonGrataCacheRef = useRef<{ ts: number; data: NonGrataPatient[] } | null>(null);
 
   const ensureFrameStockLoaded = useCallback(async (force = false) => {
-    const activeEmail = googleUser?.email || auth.currentUser?.email;
-    if (!isAuthorizedClinicStaffEmail(activeEmail)) return;
+    const activeAuthUser = auth.currentUser;
+    if (
+      !activeAuthUser ||
+      !activeAuthUser.emailVerified ||
+      !isAuthorizedClinicStaffEmail(activeAuthUser.email)
+    ) {
+      return;
+    }
     try {
       const now = Date.now();
       if (!force) {
@@ -10080,7 +10109,16 @@ export default function App() {
         }
         if (frameStockLoadedOnceRef.current) return;
       }
-      const snap = await getDocs(collection(db, "frame_stock"));
+      let snap;
+      try {
+        snap = await getDocs(collection(db, "frame_stock"));
+      } catch (firstErr: any) {
+        if (firstErr?.code !== "permission-denied" || !auth.currentUser) throw firstErr;
+        await auth.currentUser.getIdToken(true).catch(() => null);
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        if (!auth.currentUser) return;
+        snap = await getDocs(collection(db, "frame_stock"));
+      }
       const fresh = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as FrameStockItem);
       frameStockLoadedOnceRef.current = true;
       setFrameStockList(fresh);
@@ -10088,14 +10126,21 @@ export default function App() {
         localStorage.setItem("clinic_frame_stock_cache_v1", JSON.stringify(fresh));
         localStorage.setItem("clinic_frame_stock_last_sync", String(Date.now()));
       } catch {}
-    } catch (error) {
+    } catch (error: any) {
+      if (error?.code === "permission-denied" && !auth.currentUser) return;
       handleFirestoreError(error, OperationType.GET, "frame_stock");
     }
   }, [googleUser?.email]);
 
   const ensureNonGrataLoaded = useCallback(async (force = false) => {
-    const activeEmail = googleUser?.email || auth.currentUser?.email;
-    if (!isAuthorizedClinicStaffEmail(activeEmail)) return;
+    const activeAuthUser = auth.currentUser;
+    if (
+      !activeAuthUser ||
+      !activeAuthUser.emailVerified ||
+      !isAuthorizedClinicStaffEmail(activeAuthUser.email)
+    ) {
+      return;
+    }
     const now = Date.now();
     const NON_GRATA_TTL_MS = 60 * 60 * 1000;
     if (
@@ -10121,7 +10166,16 @@ export default function App() {
       } catch {}
     }
     try {
-      const snap = await getDocs(collection(db, "non_grata_patients"));
+      let snap;
+      try {
+        snap = await getDocs(collection(db, "non_grata_patients"));
+      } catch (firstErr: any) {
+        if (firstErr?.code !== "permission-denied" || !auth.currentUser) throw firstErr;
+        await auth.currentUser.getIdToken(true).catch(() => null);
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        if (!auth.currentUser) return;
+        snap = await getDocs(collection(db, "non_grata_patients"));
+      }
       const fresh = snap.docs.map(
         (docSnap) => ({ id: docSnap.id, ...docSnap.data() }) as NonGrataPatient,
       );
@@ -10131,7 +10185,8 @@ export default function App() {
         localStorage.setItem("clinic_non_grata_cache_v1", JSON.stringify(fresh));
         localStorage.setItem("clinic_non_grata_last_sync", String(Date.now()));
       } catch {}
-    } catch (error) {
+    } catch (error: any) {
+      if (error?.code === "permission-denied" && !auth.currentUser) return;
       handleFirestoreError(error, OperationType.GET, "non_grata_patients");
     }
   }, [googleUser?.email]);
@@ -10152,7 +10207,28 @@ export default function App() {
           // Corrupted cache: fall through to fresh Firestore read
         }
       }
-      const snapshot = await getDocs(collection(db, "configs"));
+      const activeAuthUser = auth.currentUser;
+      if (!activeAuthUser || !activeAuthUser.emailVerified) {
+        if (cachedRaw) {
+          try {
+            const parsedCached = JSON.parse(cachedRaw);
+            if (Array.isArray(parsedCached) && parsedCached.length > 0) {
+              setConfigs(parsedCached);
+            }
+          } catch {}
+        }
+        return;
+      }
+      let snapshot;
+      try {
+        snapshot = await getDocs(collection(db, "configs"));
+      } catch (firstErr: any) {
+        if (firstErr?.code !== "permission-denied" || !auth.currentUser) throw firstErr;
+        await auth.currentUser.getIdToken(true).catch(() => null);
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        if (!auth.currentUser) return;
+        snapshot = await getDocs(collection(db, "configs"));
+      }
       const rawDocs = snapshot.docs.map(
         (docSnap) => ({ id: docSnap.id, ...docSnap.data() }) as ScheduleConfig,
       );
@@ -10174,22 +10250,30 @@ export default function App() {
         localStorage.setItem("clinic_doctor_configs", JSON.stringify(deduplicated));
         localStorage.setItem("clinic_doctor_configs_last_sync", String(Date.now()));
       } catch {}
-    } catch (error) {
+    } catch (error: any) {
+      if (error?.code === "permission-denied" && !auth.currentUser) return;
       handleFirestoreError(error, OperationType.GET, "configs");
     }
   }, []);
 
   // Cheie stabilă pe sesiune Google: schimbarea profilului intern (Admin <-> Medic <-> Recepție) NU mai repornește ascultătorii Firestore!
-  const listenerGoogleUid = googleUser?.uid || auth.currentUser?.uid || "";
-  const listenerGoogleEmail = googleUser?.email || auth.currentUser?.email || "";
-  const isAuthorizedStaffEmailActive = isAuthorizedClinicStaffEmail(listenerGoogleEmail);
-  const listenerSessionKey = !listenerGoogleUid
-    ? "none"
-    : !isAuthorizedStaffEmailActive || standalonePortalBypass || profile?.role === "patient"
-      ? `patient_${listenerGoogleUid}`
-      : profile?.role === "tv"
-        ? `tv_${listenerGoogleUid}`
-        : `staff_${listenerGoogleUid}`;
+  const activeListenerAuthUser = auth.currentUser;
+  const listenerGoogleUid =
+    googleUser?.uid && activeListenerAuthUser?.uid === googleUser.uid
+      ? activeListenerAuthUser.uid
+      : "";
+  const listenerGoogleEmail = activeListenerAuthUser?.email || "";
+  const isListenerEmailVerified = Boolean(activeListenerAuthUser?.emailVerified);
+  const isAuthorizedStaffEmailActive =
+    isListenerEmailVerified && isAuthorizedClinicStaffEmail(listenerGoogleEmail);
+  const listenerSessionKey =
+    !listenerGoogleUid || !isListenerEmailVerified || profile?.role === "contabil"
+      ? "none"
+      : !isAuthorizedStaffEmailActive || standalonePortalBypass || profile?.role === "patient"
+        ? `patient_${listenerGoogleUid}`
+        : profile?.role === "tv"
+          ? `tv_${listenerGoogleUid}`
+          : `staff_${listenerGoogleUid}`;
 
   // Hydrate unsynced offline records from IndexedDB immediately so page reloads never hide local work
   useEffect(() => {
@@ -10287,7 +10371,8 @@ export default function App() {
             snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as any) })),
           );
         },
-        (error) => {
+        (error: any) => {
+          if (error?.code === "permission-denied" && !auth.currentUser) return;
           handleFirestoreError(error, OperationType.GET, "slot_availability");
         },
       );
@@ -10306,7 +10391,8 @@ export default function App() {
               ),
             );
           },
-          (error) => {
+          (error: any) => {
+            if (error?.code === "permission-denied" && !auth.currentUser) return;
             handleFirestoreError(error, OperationType.GET, "appointments");
           },
         );
@@ -10463,7 +10549,8 @@ export default function App() {
             }
           }
         },
-        (error) => {
+        (error: any) => {
+          if (error?.code === "permission-denied" && !auth.currentUser) return;
           handleFirestoreError(error, OperationType.GET, "appointments");
         }
       );
@@ -10521,7 +10608,8 @@ export default function App() {
             },
           );
         },
-        (error) => {
+        (error: any) => {
+          if (error?.code === "permission-denied" && !auth.currentUser) return;
           handleFirestoreError(error, OperationType.GET, "medicalRecords");
         }
       );
@@ -10550,7 +10638,8 @@ export default function App() {
             },
           );
         },
-        (error) => {
+        (error: any) => {
+          if (error?.code === "permission-denied" && !auth.currentUser) return;
           handleFirestoreError(error, OperationType.GET, "medicalDocuments");
         }
       );
@@ -10599,7 +10688,14 @@ export default function App() {
 
   // Lazy-load frame_stock (cu cache local 30 min) pentru personalul clinicii doar când deschide ferestrele care folosesc stocul de rame
   useEffect(() => {
-    if (!profile || profile.role === "tv" || profile.role === "patient") return;
+    if (
+      !profile ||
+      profile.role === "tv" ||
+      profile.role === "patient" ||
+      profile.role === "contabil"
+    ) {
+      return;
+    }
     if (
       isOrdersModalOpen ||
       isGlassesOrderModalOpen ||
@@ -10623,7 +10719,14 @@ export default function App() {
     if (profile) {
       return;
     }
-    if (!googleUser || !googleUser.email || !isAuthorizedClinicStaffEmail(googleUser.email)) {
+    const activeAuthUser = auth.currentUser;
+    if (
+      !googleUser ||
+      !activeAuthUser ||
+      activeAuthUser.uid !== googleUser.uid ||
+      !activeAuthUser.emailVerified ||
+      !isAuthorizedClinicStaffEmail(activeAuthUser.email)
+    ) {
       setLoginLockData({ failedAttempts: 0, blockedUntil: 0 });
       return;
     }
@@ -10695,8 +10798,11 @@ export default function App() {
       } catch {}
     };
 
-    const activeStaffEmail = googleUser?.email || auth.currentUser?.email;
-    const isStaff = isAuthorizedClinicStaffEmail(activeStaffEmail);
+    const activeStaffUser = auth.currentUser;
+    const isStaff = Boolean(
+      activeStaffUser?.emailVerified &&
+        isAuthorizedClinicStaffEmail(activeStaffUser.email),
+    );
     const now = Date.now();
     const TTL_MS = 30 * 60 * 1000;
     const hasLocalConfigCache = Boolean(localStorage.getItem("clinic_config_cache"));
@@ -10791,14 +10897,21 @@ export default function App() {
   // La deschiderea modalului de configurare folosim cache-first ca să nu consumăm citiri redundante
   useEffect(() => {
     if (!isConfigModalOpen) return;
-    const activeEmail = googleUser?.email || auth.currentUser?.email;
-    if (!isAuthorizedClinicStaffEmail(activeEmail)) return;
+    const activeAuthUser = auth.currentUser;
+    if (
+      !activeAuthUser ||
+      !activeAuthUser.emailVerified ||
+      !isAuthorizedClinicStaffEmail(activeAuthUser.email)
+    ) {
+      return;
+    }
     syncDoctorConfigsFromFirebase(false);
     syncClinicBrandingAndPrefsFromFirebase(false);
     refreshUsersFromFirestore(false);
   }, [
     isConfigModalOpen,
     googleUser?.email,
+    googleUser?.emailVerified,
     syncDoctorConfigsFromFirebase,
     syncClinicBrandingAndPrefsFromFirebase,
     refreshUsersFromFirestore,
@@ -10829,6 +10942,14 @@ export default function App() {
   }, [roleLabelsState, profile?.uid, profile?.role]);
 
   const fetchActivityLogs = useCallback(async () => {
+    const activeAuthUser = auth.currentUser;
+    if (
+      !activeAuthUser ||
+      !activeAuthUser.emailVerified ||
+      !isAuthorizedClinicStaffEmail(activeAuthUser.email)
+    ) {
+      return;
+    }
     try {
       const q = query(
         collection(db, "activityLogs"),
@@ -10838,7 +10959,8 @@ export default function App() {
       const snapshot = await getDocs(q);
       const logs: any[] = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
       setActivityLogs(logs);
-    } catch (error) {
+    } catch (error: any) {
+      if (error?.code === "permission-denied" && !auth.currentUser) return;
       handleFirestoreError(error, OperationType.GET, "activityLogs");
     }
   }, []);
@@ -10849,6 +10971,14 @@ export default function App() {
   }, [isConfigModalOpen, configActiveTab, fetchActivityLogs]);
 
   const fetchConnectionLogs = useCallback(async () => {
+    const activeAuthUser = auth.currentUser;
+    if (
+      !activeAuthUser ||
+      !activeAuthUser.emailVerified ||
+      !isAuthorizedClinicStaffEmail(activeAuthUser.email)
+    ) {
+      return;
+    }
     try {
       const q = query(
         collection(db, "connection_logs"),
@@ -10862,7 +10992,10 @@ export default function App() {
       })) as any[];
       setConnectionLogs(logs);
     } catch (error: any) {
-      if (!error?.message?.toLowerCase().includes("quota")) {
+      if (
+        !error?.message?.toLowerCase().includes("quota") &&
+        !(error?.code === "permission-denied" && !auth.currentUser)
+      ) {
         console.error("Error fetching connection logs:", error);
       }
     }

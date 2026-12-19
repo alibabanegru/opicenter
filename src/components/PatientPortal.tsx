@@ -554,7 +554,13 @@ export function PatientPortal({
     setIsSubmitting(true);
 
     try {
-      const currentUid = auth.currentUser?.uid || profile?.uid || "patient_portal";
+      const authUser = auth.currentUser;
+      if (!authUser?.uid || !authUser.emailVerified) {
+        setFormError("Sesiunea dvs. nu este validă sau adresa de email nu este verificată. Vă rugăm să vă reconectați cu Google și să reîncercați.");
+        setIsSubmitting(false);
+        return;
+      }
+      const currentUid = authUser.uid;
       // 1. Check 1-hour cooldown condition using live patient bookings synced via onSnapshot (0 extra reads)
       const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
       const hasRecentBooking = appointments.some((app) => {
@@ -1031,164 +1037,158 @@ export function PatientPortal({
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className={`${bookingSuccess ? "max-w-4xl" : "max-w-xl"} w-full p-6 rounded-3xl border shadow-2xl space-y-4 ${darkMode ? "bg-slate-900 border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-900"} max-h-[92vh] flex flex-col`}
+              className={`${bookingSuccess ? "max-w-4xl w-full p-6 space-y-4 max-h-[92vh]" : bookingSuccess === null ? "max-w-6xl w-[96vw] p-4 sm:p-5 space-y-3 max-h-[96vh]" : "max-w-xl w-full p-6 space-y-4 max-h-[90vh]"} rounded-3xl border shadow-2xl ${darkMode ? "bg-slate-900 border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-900"} flex flex-col`}
             >
               {bookingSuccess === null ? (
                 <>
-                  <div className="flex items-center justify-between shrink-0">
-                    <div>
-                      <span className="text-[11px] font-extrabold uppercase tracking-widest text-blue-700 dark:text-blue-300 bg-blue-500/10 px-2 py-0.5 rounded-md block w-max mb-1">Pasul Final</span>
-                      <h3 id="booking-modal-title" className="text-base font-black leading-none">Confirmare Programare</h3>
+                  <div className="flex items-center justify-between gap-4 shrink-0">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <span className="text-[16px] font-extrabold uppercase tracking-widest text-blue-700 dark:text-blue-300 bg-blue-500/10 px-2.5 py-0.5 rounded-md">Pasul Final</span>
+                      <h3 id="booking-modal-title" className="text-2xl font-black leading-none">Confirmare Programare</h3>
                     </div>
                     <button
                       type="button"
                       onClick={handleCloseBookingModal}
                       aria-label="Închide fereastra de programare"
-                      className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all cursor-pointer ${darkMode ? "hover:bg-slate-800 text-slate-300" : "hover:bg-slate-100 text-slate-700"}`}
+                      className={`w-10 h-10 rounded-xl text-xl font-bold flex items-center justify-center transition-all cursor-pointer shrink-0 ${darkMode ? "hover:bg-slate-800 text-slate-300" : "hover:bg-slate-100 text-slate-700"}`}
                     >
                       ✕
                     </button>
                   </div>
 
-                  <form onSubmit={handleConfirmBooking} className="flex-1 flex flex-col min-h-0 space-y-4">
-                    <div className="overflow-y-auto flex-1 pr-1.5 space-y-4 scrollbar-thin">
-                      <div className={`p-4 rounded-2xl space-y-2 border ${darkMode ? "bg-slate-950/40 border-slate-800/60" : "bg-slate-50 border-slate-200"} shrink-0`}>
-                        <div className="flex items-center justify-between text-xs font-bold">
-                          <span className={darkMode ? "text-slate-400" : "text-slate-500"}>Medic Specialist:</span>
-                          <span className="font-extrabold">{getDoctorName(selectedDoctorId)}</span>
+                  <form onSubmit={handleConfirmBooking} className="flex-1 flex flex-col min-h-0 space-y-3">
+                    <div className="overflow-y-auto flex-1 pr-1 space-y-3 scrollbar-thin">
+                      {/* Summary bar — single row */}
+                      <div className={`px-4 py-2.5 rounded-2xl border grid grid-cols-1 md:grid-cols-3 gap-2 md:gap-4 text-[18px] leading-tight shrink-0 ${darkMode ? "bg-slate-950/40 border-slate-800/60" : "bg-slate-50 border-slate-200"}`}>
+                        <div className="flex items-center justify-between md:justify-start gap-2 font-bold min-w-0">
+                          <span className={darkMode ? "text-slate-400" : "text-slate-600"}>Medic:</span>
+                          <span className="font-extrabold truncate">{getDoctorName(selectedDoctorId)}</span>
                         </div>
-                        <div className="flex items-center justify-between text-xs font-bold">
-                          <span className={darkMode ? "text-slate-400" : "text-slate-500"}>Data Programării:</span>
-                          <span className="font-extrabold">{format(selectedSlotTime, "d  MMMM  yyyy")}</span>
+                        <div className="flex items-center justify-between md:justify-center gap-2 font-bold">
+                          <span className={darkMode ? "text-slate-400" : "text-slate-600"}>Data:</span>
+                          <span className="font-extrabold">{format(selectedSlotTime, "d MMMM yyyy")}</span>
                         </div>
-                        <div className="flex items-center justify-between text-xs font-bold">
-                          <span className={darkMode ? "text-slate-400" : "text-slate-500"}>Ora Consultației:</span>
-                          <span className="font-extrabold text-blue-500">{format(selectedSlotTime, "HH:mm")}</span>
+                        <div className="flex items-center justify-between md:justify-end gap-2 font-bold">
+                          <span className={darkMode ? "text-slate-400" : "text-slate-600"}>Ora:</span>
+                          <span className="font-extrabold text-blue-600 dark:text-blue-400">{format(selectedSlotTime, "HH:mm")}</span>
                         </div>
                       </div>
 
-                      <div className="space-y-1 text-left">
-                        <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Nume complet pacient *</label>
-                        <input
-                          required
-                          type="text"
-                          placeholder="Numele dumneavoastră"
-                          value={patientName}
-                          onChange={(e) => setPatientName(e.target.value)}
-                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-800" : "bg-white border-slate-200"}`}
-                        />
-                      </div>
-
-                      <div className="space-y-1 text-left">
-                        <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Număr telefon de contact *</label>
-                        <input
-                          required
-                          type="tel"
-                          placeholder="Ex: 0722 123 456"
-                          value={formatPhoneNumber(patientPhone)}
-                          onChange={(e) => setPatientPhone(e.target.value.replace(/\D/g, ""))}
-                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-800" : "bg-white border-slate-200"}`}
-                        />
-                      </div>
-
-                      <div className="space-y-1 text-left">
-                        <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Adresă de Email de contact *</label>
-                        <input
-                          required
-                          type="email"
-                          placeholder="nume@exemplu.com"
-                          value={patientConfirmEmail}
-                          onChange={(e) => setPatientConfirmEmail(e.target.value)}
-                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-800" : "bg-white border-slate-200"}`}
-                        />
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-3 text-left">
+                      {/* Side-by-side form fields (1.5x larger text & boxes) */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-left">
                         <div className="space-y-1">
-                          <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Data Nașterii</label>
+                          <label className="text-[15px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 block leading-tight">Nume complet pacient *</label>
                           <input
-                            type="date"
-                            value={patientBirthDate}
-                            onChange={(e) => setPatientBirthDate(e.target.value)}
-                            className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-800 text-slate-300" : "bg-white border-slate-200"}`}
+                            required
+                            type="text"
+                            placeholder="Numele dumneavoastră"
+                            value={patientName}
+                            onChange={(e) => setPatientName(e.target.value)}
+                            className={`w-full px-3.5 py-2.5 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-[18px] font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-900"}`}
                           />
                         </div>
 
                         <div className="space-y-1">
-                          <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Sex (Opțional)</label>
+                          <label className="text-[15px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 block leading-tight">Număr telefon de contact *</label>
+                          <input
+                            required
+                            type="tel"
+                            placeholder="Ex: 0722 123 456"
+                            value={formatPhoneNumber(patientPhone)}
+                            onChange={(e) => setPatientPhone(e.target.value.replace(/\D/g, ""))}
+                            className={`w-full px-3.5 py-2.5 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-[18px] font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-900"}`}
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[15px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 block leading-tight">Adresă de Email *</label>
+                          <input
+                            required
+                            type="email"
+                            placeholder="nume@exemplu.com"
+                            value={patientConfirmEmail}
+                            onChange={(e) => setPatientConfirmEmail(e.target.value)}
+                            className={`w-full px-3.5 py-2.5 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-[18px] font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-900"}`}
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[15px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 block leading-tight">Data Nașterii</label>
+                          <input
+                            type="date"
+                            value={patientBirthDate}
+                            onChange={(e) => setPatientBirthDate(e.target.value)}
+                            className={`w-full px-3.5 py-2.5 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-[18px] font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-700 text-slate-200" : "bg-white border-slate-300 text-slate-900"}`}
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[15px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 block leading-tight">Sex (Opțional)</label>
                           <select
                             value={patientSex}
                             onChange={(e) => setPatientSex(e.target.value)}
-                            className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-800 text-slate-300" : "bg-white border-slate-200"}`}
+                            className={`w-full px-3.5 py-2.5 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-[18px] font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-700 text-slate-200" : "bg-white border-slate-300 text-slate-900"}`}
                           >
                             <option value="">Alegeți...</option>
                             <option value="M">Masculin</option>
                             <option value="F">Feminin</option>
                           </select>
                         </div>
-                      </div>
 
-                      <div className="space-y-1 text-left">
-                        <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Simptome / Motiv vizită (Opțional)</label>
-                        <select
-                          value={patientSymptomSelect}
-                          onChange={(e) => setPatientSymptomSelect(e.target.value)}
-                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-800 text-slate-300" : "bg-white border-slate-200"}`}
-                        >
-                          <option value="">Alegeți un motiv din listă...</option>
-                          {(symptomOptions || [
-                            "Schimbarea de ochelari",
-                            "Prescriptie Lentile de contact",
-                            "Vedere incetosata",
-                            "Scaderea acuitatii vizuale la aproape",
-                            "Scaderea acuitatii vizuale la distanta",
-                            "Durere de cap (cefalee)",
-                            "Durere oculara",
-                            "Senzatie de corp strain in ochi",
-                            "Ochi rosii",
-                            "Lacrimare excesiva",
-                            "Mancarime oculara",
-                            "Secretii oculare",
-                            "Uscaciune oculara",
-                            "Umflarea ploapei/lor",
-                            "Cadetea ploapei (ptoza)",
-                            "Aparitia unor pete negre plutitoare (musculite zburătoare)",
-                            "Fulgeratii luminoase (fotopsii)",
-                            "Dificultati de focalizare",
-                            "Oboseala oculara(astenopie)",
-                            "Halouri in jurul luminilor",
-                            "Dificultati la diferentierea culorilor",
-                            "Traumatisme oculare sau suspiciune de corp strain cornean",
-                            "Necesitatea apropierii excesive de obiecte (carti, ecrane)",
-                            "Clipit excesiv (blefarospasm)",
-                          ]).map((opt) => (
-                            <option key={opt} value={opt}>
-                              {opt}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div className="space-y-1 text-left">
-                        <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Alte Observații sau detalii (Opțional)</label>
-                        <textarea
-                          rows={2}
-                          placeholder="Ex: Consult periodic ochelari sau trimitere medicală"
-                          value={patientNotes}
-                          onChange={(e) => setPatientNotes(e.target.value)}
-                          className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all resize-none ${darkMode ? "bg-slate-950 border-slate-800" : "bg-white border-slate-200"}`}
-                        />
-                      </div>
-
-                      {/* GDPR Module */}
-                      <div className={`p-4 rounded-2xl border space-y-4 ${darkMode ? "bg-slate-950/50 border-slate-800" : "bg-slate-50 border-slate-200"}`}>
-                        <div className="flex items-center gap-2 pb-2 border-b border-slate-200/40">
-                          <Shield className="w-4 h-4 text-emerald-500" />
-                          <h4 className="text-xs font-extrabold uppercase tracking-wide">Acord de Confidențialitate (GDPR) *</h4>
+                        <div className="space-y-1">
+                          <label className="text-[15px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 block leading-tight">Simptome / Motiv (Opțional)</label>
+                          <select
+                            value={patientSymptomSelect}
+                            onChange={(e) => setPatientSymptomSelect(e.target.value)}
+                            className={`w-full px-3.5 py-2.5 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-[18px] font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-700 text-slate-200" : "bg-white border-slate-300 text-slate-900"}`}
+                          >
+                            <option value="">Alegeți un motiv din listă...</option>
+                            {(symptomOptions || [
+                              "Schimbarea de ochelari",
+                              "Prescriptie Lentile de contact",
+                              "Vedere incetosata",
+                              "Scaderea acuitatii vizuale la aproape",
+                              "Scaderea acuitatii vizuale la distanta",
+                              "Durere de cap (cefalee)",
+                              "Durere oculara",
+                              "Senzatie de corp strain in ochi",
+                              "Ochi rosii",
+                              "Lacrimare excesiva",
+                              "Mancarime oculara",
+                              "Secretii oculare",
+                              "Uscaciune oculara",
+                              "Umflarea ploapei/lor",
+                              "Cadetea ploapei (ptoza)",
+                              "Aparitia unor pete negre plutitoare (musculite zburătoare)",
+                              "Fulgeratii luminoase (fotopsii)",
+                              "Dificultati de focalizare",
+                              "Oboseala oculara(astenopie)",
+                              "Halouri in jurul luminilor",
+                              "Dificultati la diferentierea culorilor",
+                              "Traumatisme oculare sau suspiciune de corp strain cornean",
+                              "Necesitatea apropierii excesive de obiecte (carti, ecrane)",
+                              "Clipit excesiv (blefarospasm)",
+                            ]).map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
                         </div>
 
-                        <div className="space-y-1 text-left">
-                          <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">CNP Pacient (opțional)</label>
+                        <div className="space-y-1 md:col-span-2 lg:col-span-2">
+                          <label className="text-[15px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 block leading-tight">Alte Observații sau detalii (Opțional)</label>
+                          <textarea
+                            rows={1}
+                            placeholder="Ex: Consult periodic ochelari sau trimitere medicală"
+                            value={patientNotes}
+                            onChange={(e) => setPatientNotes(e.target.value)}
+                            className={`w-full px-3.5 py-2.5 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-[18px] font-bold transition-all resize-none ${darkMode ? "bg-slate-950 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-900"}`}
+                          />
+                        </div>
+
+                        <div className="space-y-1 lg:col-span-1">
+                          <label className="text-[15px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 block leading-tight">CNP Pacient (opțional)</label>
                           <input
                             type="text"
                             placeholder="Introduceți CNP de 13 cifre"
@@ -1206,61 +1206,65 @@ export function PatientPortal({
                               }
                             }}
                             maxLength={13}
-                            className={`w-full p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs font-bold transition-all ${darkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-300"}`}
+                            className={`w-full px-3.5 py-2.5 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-[18px] font-bold transition-all ${darkMode ? "bg-slate-950 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-900"}`}
                           />
                         </div>
+                      </div>
 
-                        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl text-[11px] text-slate-700 dark:text-slate-300 max-h-32 overflow-y-auto space-y-2 border border-slate-200/60 dark:border-slate-800 leading-normal">
-                          <p><strong>Subsemnatul(a)</strong> {patientName || "_________________________"}, <strong>CNP</strong> {patientCnp || "_________________________"}, declar că am fost informat(ă) în mod clar, complet și inteligibil cu privire la prelucrarea datelor mele cu caracter personal de către cabinetul oftalmologic.</p>
-                          <p>Înțeleg că datele mele personale (inclusiv date de identificare, date de contact și date medicale) vor fi colectate și prelucrate în scopul furnizării serviciilor medicale, stabilirii diagnosticului, efectuării tratamentului și îndeplinirii obligațiilor legale ale cabinetului.</p>
-                          <p>Am fost informat(ă) că:</p>
-                          <ul className="list-disc pl-4 space-y-0.5">
-                            <li>datele mele vor fi stocate în condiții de siguranță și confidențialitate;</li>
-                            <li>datele pot fi comunicate către instituții publice sau alte entități autorizate, doar în condițiile legii;</li>
-                            <li>am dreptul de acces, rectificare, ștergere, restricționare a prelucrării, opoziție și portabilitate a datelor;</li>
-                            <li>am dreptul de a-mi retrage consimțământul în orice moment, fără a afecta legalitatea prelucrării efectuate anterior;</li>
-                            <li>am dreptul de a depune o plângere la autoritatea competentă privind protecția datelor.</li>
-                          </ul>
-                          <p>Prin semnarea prezentului document, îmi exprim consimțământul liber, specific, informat și neechivoc pentru prelucrarea datelor mele cu caracter personal în scopurile menționate mai sus.</p>
+                      {/* Full-width GDPR Module at bottom */}
+                      <div className={`w-full p-3.5 rounded-2xl border space-y-2.5 ${darkMode ? "bg-slate-950/50 border-slate-800" : "bg-slate-50 border-slate-200"}`}>
+                        <div className="flex items-center gap-2 pb-1.5 border-b border-slate-200/60 dark:border-slate-800">
+                          <Shield className="w-5 h-5 text-emerald-500 shrink-0" aria-hidden="true" />
+                          <h4 className="text-[18px] font-extrabold uppercase tracking-wide">Acord de Confidențialitate (GDPR) *</h4>
                         </div>
 
-                        <div className="space-y-2 text-left">
-                          <div className="flex justify-between items-end">
-                            <label className="text-[11px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 block">Semnătura dumneavoastră pe ecran *</label>
-                            <button
-                              type="button"
-                              onClick={() => signaturePadRef.current?.clear()}
-                              className="text-[11px] text-red-600 dark:text-red-400 hover:text-red-700 font-semibold transition-colors flex items-center gap-1 cursor-pointer"
-                            >
-                              Șterge semnătura
-                            </button>
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+                          <div className="lg:col-span-8 bg-white dark:bg-slate-900 p-3 rounded-xl text-[15.5px] text-slate-700 dark:text-slate-200 space-y-1.5 border border-slate-200 dark:border-slate-800 leading-snug text-left">
+                            <p><strong>Subsemnatul(a)</strong> {patientName || "_________________"}, <strong>CNP</strong> {patientCnp || "_________________"}, declar că am fost informat(ă) clar și complet cu privire la prelucrarea datelor personale de către cabinetul oftalmologic (identificare, contact și date medicale) pentru servicii medicale, diagnostic, tratament și obligații legale.</p>
+                            <ul className="list-disc pl-5 space-y-0.5">
+                              <li>datele sunt stocate în siguranță și confidențialitate, fiind comunicate terților autorizați doar în condițiile legii;</li>
+                              <li>am dreptul de acces, rectificare, ștergere, restricționare, opoziție, portabilitate, retragere a consimțământului și plângere la autoritatea competentă (ANSPDCP).</li>
+                            </ul>
+                            <p>Prin semnare, îmi exprim consimțământul liber, specific, informat și neechivoc pentru prelucrarea datelor personale.</p>
                           </div>
-                          <div className="border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 overflow-hidden h-28 relative">
-                            <canvas
-                              ref={canvasRef}
-                              aria-label="Zonă pentru semnătura olografă a pacientului"
-                              className="w-full h-full cursor-crosshair touch-none"
-                            />
+
+                          <div className="lg:col-span-4 flex flex-col gap-1.5 text-left">
+                            <div className="flex justify-between items-center gap-2">
+                              <label className="text-[15px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 leading-tight">Semnătura pe ecran *</label>
+                              <button
+                                type="button"
+                                onClick={() => signaturePadRef.current?.clear()}
+                                className="text-[15px] text-red-600 dark:text-red-400 hover:text-red-700 font-bold transition-colors cursor-pointer shrink-0"
+                              >
+                                Șterge
+                              </button>
+                            </div>
+                            <div className="border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 overflow-hidden flex-1 min-h-[130px] relative">
+                              <canvas
+                                ref={canvasRef}
+                                aria-label="Zonă pentru semnătura olografă a pacientului"
+                                className="w-full h-full cursor-crosshair touch-none"
+                              />
+                            </div>
                           </div>
                         </div>
 
-                        <div className="flex items-start gap-2 text-left">
+                        <div className="flex items-start gap-2.5 text-left pt-0.5">
                           <input
                             id="gdprAgreeCheckbox"
                             required
                             type="checkbox"
-                            className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0 cursor-pointer"
+                            className="mt-0.5 w-5 h-5 rounded border-slate-400 text-blue-600 focus:ring-blue-500 shrink-0 cursor-pointer"
                           />
-                          <label htmlFor="gdprAgreeCheckbox" className={`text-[11px] font-bold leading-normal cursor-pointer select-none ${darkMode ? "text-slate-300" : "text-slate-700"}`}>
+                          <label htmlFor="gdprAgreeCheckbox" className={`text-[16.5px] font-bold leading-snug cursor-pointer select-none ${darkMode ? "text-slate-200" : "text-slate-800"}`}>
                             Sunt de acord cu prelucrarea datelor cu caracter personal conform GDPR și declar că datele introduse sunt corecte și complete. *
                           </label>
                         </div>
                       </div>
-
                     </div>
 
                     {formError && (
-                      <div role="alert" aria-live="assertive" className="p-3 bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold rounded-xl text-left leading-relaxed flex items-start gap-2 shrink-0">
+                      <div role="alert" aria-live="assertive" className="p-3 bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[18px] font-bold rounded-xl text-left leading-snug flex items-start gap-2 shrink-0">
                         <span className="shrink-0 mt-0.5" aria-hidden="true">⚠️</span>
                         <span>{formError}</span>
                       </div>
@@ -1269,13 +1273,13 @@ export function PatientPortal({
                     <button
                       type="submit"
                       disabled={isSubmitting}
-                      className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 px-4 rounded-xl transition-all shadow-lg shadow-blue-900/10 disabled:opacity-50 flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+                      className="w-full bg-blue-600 hover:bg-blue-700 text-white text-2xl font-bold py-3 px-5 rounded-xl transition-all shadow-lg shadow-blue-900/10 disabled:opacity-50 flex items-center justify-center gap-2.5 shrink-0 cursor-pointer"
                     >
                       {isSubmitting ? (
-                        <span className="w-4 h-4 rounded-full border-2 border-white/20 border-b-white animate-spin"></span>
+                        <span className="w-6 h-6 rounded-full border-2 border-white/20 border-b-white animate-spin"></span>
                       ) : (
                         <>
-                          <Check className="w-4 h-4 shrink-0" />
+                          <Check className="w-6 h-6 shrink-0" aria-hidden="true" />
                           <span>Confirmați Rezervarea</span>
                         </>
                       )}
