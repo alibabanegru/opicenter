@@ -126,9 +126,8 @@ export function handleFirestoreError(
     console.warn("Firestore Notice: ", JSON.stringify(errInfo));
   }
 
-  // Only trigger global modal/banner for actual non-rate-limit operational errors
-  // Quota and rate-limit are handled transparently by Firestore localCache (IndexedDB)
-  if (globalDbErrorHandler && !isQuotaOrRateLimit) {
+  // Trigger global banner/local-mode handler for both operational errors and quota/rate-limit
+  if (globalDbErrorHandler) {
     globalDbErrorHandler(errInfo.error);
   }
 

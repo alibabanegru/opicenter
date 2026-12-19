@@ -17,6 +17,19 @@ import { PhoneEditModal } from "./components/PhoneEditModal";
 import { BufferedPhoneInput } from "./components/BufferedPhoneInput";
 import { compressSignatureDataUrl } from "./lib/signatureUtils";
 import { doesMedicalDocumentBelongToPatient } from "./lib/medicalDocumentUtils";
+import {
+  allocateOfflineTempDocNumber,
+  enqueueOfflineOp,
+  flushOfflineSyncQueue,
+  getCachedOfflineQueueCount,
+  getOfflineQueueCount,
+  getOfflineQuotaFlag,
+  getOfflineSnapshotsByCollection,
+  isQuotaOrOfflineError,
+  isQuotaOrRateLimitError,
+  setOfflineQuotaFlag,
+  subscribeOfflineQueue,
+} from "./utils/offlineSyncQueue";
 import React, {
   useState,
   useEffect,
@@ -1372,28 +1385,127 @@ const isMedicalRecordMatchForAppointment = (r: any, app: any): boolean => {
 export default function App() {
   const [dbError, setDbError] = useState<string | null>(null);
   const [showDocDropdown, setShowDocDropdown] = useState(false);
+  const [offlinePendingCount, setOfflinePendingCount] = useState<number>(() =>
+    getCachedOfflineQueueCount(),
+  );
+  const [isQuotaExceededMode, setIsQuotaExceededMode] = useState<boolean>(() =>
+    getOfflineQuotaFlag(),
+  );
+  const [isSyncingOfflineQueue, setIsSyncingOfflineQueue] = useState(false);
+  const [offlineSyncStatusMsg, setOfflineSyncStatusMsg] = useState<string | null>(null);
+  const isQuotaExceededModeRef = useRef(isQuotaExceededMode);
+  useEffect(() => {
+    isQuotaExceededModeRef.current = isQuotaExceededMode;
+  }, [isQuotaExceededMode]);
+
+  const shouldUseOfflineLocalQueue = useCallback(() => {
+    return (
+      isQuotaExceededModeRef.current ||
+      getOfflineQuotaFlag() ||
+      (typeof navigator !== "undefined" && navigator.onLine === false)
+    );
+  }, []);
+
+  const mergeWithOfflineSnapshots = useCallback(
+    async <T extends { id: string }>(
+      collectionName: "appointments" | "medicalRecords" | "medicalDocuments",
+      items: T[],
+    ): Promise<T[]> => {
+      try {
+        const { upserts, deletedIds } = await getOfflineSnapshotsByCollection<T>(collectionName);
+        if (upserts.length === 0 && deletedIds.size === 0) return items;
+        const map = new Map<string, T>();
+        items.forEach((item) => {
+          if (!deletedIds.has(String(item.id))) {
+            map.set(String(item.id), item);
+          }
+        });
+        upserts.forEach((item) => {
+          if (!deletedIds.has(String(item.id))) {
+            const existing = map.get(String(item.id));
+            map.set(String(item.id), existing ? { ...existing, ...item } : item);
+          }
+        });
+        return Array.from(map.values());
+      } catch {
+        return items;
+      }
+    },
+    [],
+  );
+
+  const handleSyncOfflineQueue = useCallback(async () => {
+    if (isSyncingOfflineQueue) return;
+    setIsSyncingOfflineQueue(true);
+    setOfflineSyncStatusMsg("Se verifică și se sincronizează modificările locale...");
+    try {
+      const result = await flushOfflineSyncQueue(db, (done, total) => {
+        setOfflineSyncStatusMsg(`Se sincronizează: ${done}/${total}...`);
+      });
+      setOfflinePendingCount(result.remainingCount);
+      if (result.stoppedByQuota) {
+        setIsQuotaExceededMode(true);
+        setOfflineQuotaFlag(true);
+        setDbError("Limita zilnică Firebase (quota-exceeded) este încă activă.");
+        setOfflineSyncStatusMsg(
+          `S-au sincronizat ${result.syncedCount} modificări, dar cota zilnică Firebase este încă depășită. Au rămas ${result.remainingCount} salvate în siguranță local.`,
+        );
+      } else if (result.stoppedByNetwork) {
+        setOfflineSyncStatusMsg(
+          `Conexiunea s-a întrerupt după ${result.syncedCount} sincronizări. Au rămas ${result.remainingCount} salvate local.`,
+        );
+      } else if (result.remainingCount === 0) {
+        setIsQuotaExceededMode(false);
+        setOfflineQuotaFlag(false);
+        setDbError(null);
+        if (result.syncedCount > 0) {
+          setOfflineSyncStatusMsg(
+            `Sincronizare completă! ${result.syncedCount} modificări trimise în Firebase și șterse din coada locală.`,
+          );
+          setTimeout(() => setOfflineSyncStatusMsg(null), 6000);
+        } else {
+          setOfflineSyncStatusMsg(null);
+        }
+      } else {
+        setOfflineSyncStatusMsg(
+          `Sincronizate: ${result.syncedCount}. Au rămas ${result.remainingCount} elemente local (verificați conexiunea sau reîncercați).`,
+        );
+      }
+    } catch (syncErr: any) {
+      setOfflineSyncStatusMsg(
+        `Sincronizarea nu a putut fi finalizată: ${syncErr?.message || syncErr}. Datele rămân salvate local.`,
+      );
+    } finally {
+      setIsSyncingOfflineQueue(false);
+    }
+  }, [isSyncingOfflineQueue]);
 
   useEffect(() => {
-    let dismissTimer: any = null;
+    void getOfflineQueueCount().then((c) => setOfflinePendingCount(c));
+    return subscribeOfflineQueue((count) => {
+      setOfflinePendingCount(count);
+    });
+  }, []);
+
+  useEffect(() => {
     setGlobalDbErrorHandler((err) => {
+      const lower = err.toLowerCase();
       const isQuota =
-        err.toLowerCase().includes("quota") ||
-        err.toLowerCase().includes("rate") ||
-        err.toLowerCase().includes("limit") ||
-        err.toLowerCase().includes("exhausted") ||
-        err.toLowerCase().includes("exceeded");
+        lower.includes("quota") ||
+        lower.includes("rate") ||
+        lower.includes("limit") ||
+        lower.includes("exhausted") ||
+        lower.includes("exceeded") ||
+        lower.includes("429");
       if (isQuota) {
+        setIsQuotaExceededMode(true);
+        setOfflineQuotaFlag(true);
         setDbError(err);
-        clearTimeout(dismissTimer);
-        dismissTimer = setTimeout(() => {
-          setDbError(null);
-        }, 6000);
       } else {
         setDbError(err);
       }
     });
     return () => {
-      clearTimeout(dismissTimer);
       setGlobalDbErrorHandler(null);
     };
   }, []);
@@ -1572,15 +1684,19 @@ export default function App() {
     }
   }, [receptionAlerts]);
 
+  const receptionAlertsScope =
+    (!googleUser && !auth.currentUser) || !profile
+      ? "none"
+      : profile.role === "tv"
+        ? "tv"
+        : profile.role === "admin" ||
+            profile.role === "frontdesk" ||
+            profile.role === "seller"
+          ? "staff"
+          : "none";
+
   useEffect(() => {
-    if (
-      (!googleUser && !auth.currentUser) ||
-      !profile ||
-      (profile.role !== "admin" &&
-        profile.role !== "frontdesk" &&
-        profile.role !== "seller" &&
-        profile.role !== "tv")
-    ) {
+    if (receptionAlertsScope === "none") {
       setReceptionAlerts([]);
       return;
     }
@@ -1599,7 +1715,7 @@ export default function App() {
         const alertsData: any[] = [];
         snapshot.forEach((docSnap) => {
           const data = docSnap.data();
-          if (profile.role === "tv" && data?.alertType !== "custom_alert") {
+          if (receptionAlertsScope === "tv" && data?.alertType !== "custom_alert") {
             return;
           }
           alertsData.push({ id: docSnap.id, ...data });
@@ -1612,7 +1728,7 @@ export default function App() {
     );
 
     return () => unsubscribe();
-  }, [profile?.uid, profile?.role, googleUser?.uid]);
+  }, [receptionAlertsScope, googleUser?.uid]);
 
   const isGoogleUserBanned = useMemo(() => {
     if (!googleUser || !googleUser.email) return false;
@@ -3813,7 +3929,11 @@ export default function App() {
       return;
     }
     const sevenDaysAgoDate = subDays(startOfDay(new Date()), 7);
-    if (isBefore(selectedDate, sevenDaysAgoDate)) {
+    const fortyFiveDaysAheadDate = addDays(startOfDay(new Date()), 45);
+    if (
+      isBefore(selectedDate, sevenDaysAgoDate) ||
+      isAfter(selectedDate, fortyFiveDaysAheadDate)
+    ) {
       const monthKey = `${selectedDate.getFullYear()}_${selectedDate.getMonth()}`;
       if (loadedArchiveMonthsRef.current.has(monthKey)) return;
       loadedArchiveMonthsRef.current.add(monthKey);
@@ -3838,11 +3958,11 @@ export default function App() {
             });
           }
         } catch (e) {
-          console.warn("Could not load past appointments for month:", e);
+          console.warn("Could not load appointments for month:", e);
         }
       })();
     }
-  }, [selectedDate, profile, googleUser?.email]);
+  }, [selectedDate, profile?.role, googleUser?.email]);
 
   const handleLoadFullArchive = async () => {
     if (isLoadingAllHistory || hasLoadedAllHistory) {
@@ -5942,37 +6062,64 @@ export default function App() {
     return `Eroare la citirea utilizatorilor din Firestore (${code || "unknown"}). Reîncercați sau verificați consola browserului (F12).`;
   }, []);
 
-  const refreshUsersFromFirestore = useCallback(async () => {
+  const refreshUsersFromFirestore = useCallback(async (force = false) => {
     if (!auth.currentUser || !isAuthorizedClinicStaffEmail(auth.currentUser.email)) return null;
     setUsersLoadError(null);
 
-    const fetchUsersOnce = async (forceRefreshToken: boolean) => {
-      if (auth.currentUser) {
-        await auth.currentUser.getIdToken(forceRefreshToken).catch(() => null);
-      }
+    const USERS_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
+    const readCachedUsers = () => {
       try {
-        return await getDocsFromServer(collection(db, "users"));
-      } catch (serverErr: any) {
-        const serverCode = String(serverErr?.code || "").toLowerCase();
-        // If offline/unavailable, fall back to local Firestore cache
-        if (serverCode === "unavailable" || serverCode === "failed-precondition") {
-          const cachedSnap = await getDocs(collection(db, "users")).catch(() => null);
-          if (cachedSnap && cachedSnap.docs.length > 0) {
-            return cachedSnap;
-          }
+        const raw = localStorage.getItem("clinic_cached_users_v1");
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      } catch {}
+      return null;
+    };
+
+    if (!force) {
+      try {
+        const lastSync = Number(localStorage.getItem("clinic_cached_users_last_sync") || 0);
+        const cached = readCachedUsers();
+        if (cached && lastSync > 0 && Date.now() - lastSync < USERS_CACHE_TTL_MS) {
+          updateUsersStateAndCache(cached);
+          setUsersLoadedFromDb(true);
+          return cached;
         }
-        throw serverErr;
+      } catch {}
+    }
+
+    // If quota/offline mode is active, immediately fall back to cached users without burning reads
+    if (!force && shouldUseOfflineLocalQueue()) {
+      const cached = readCachedUsers();
+      if (cached) {
+        updateUsersStateAndCache(cached);
+        setUsersLoadedFromDb(true);
+        return cached;
       }
+    }
+
+    const fetchUsersOnce = async (forceServer: boolean, forceRefreshToken: boolean) => {
+      if (auth.currentUser && forceRefreshToken) {
+        await auth.currentUser.getIdToken(true).catch(() => null);
+      }
+      if (forceServer) {
+        return await getDocsFromServer(collection(db, "users"));
+      }
+      return await getDocs(collection(db, "users"));
     };
 
     try {
       let snap = null;
       try {
-        snap = await fetchUsersOnce(false);
-      } catch {
+        snap = await fetchUsersOnce(force, false);
+      } catch (firstErr: any) {
+        if (isQuotaOrOfflineError(firstErr)) {
+          throw firstErr;
+        }
         // Retry once after force-refreshing the Google Firebase Auth token (handles post-popup race)
         await new Promise((resolve) => setTimeout(resolve, 600));
-        snap = await fetchUsersOnce(true);
+        snap = await fetchUsersOnce(force, true);
       }
 
       if (snap) {
@@ -5993,17 +6140,33 @@ export default function App() {
             },
           ]);
         }
+        try {
+          localStorage.setItem("clinic_cached_users_last_sync", String(Date.now()));
+        } catch {}
         setUsersLoadError(null);
         setUsersLoadedFromDb(true);
         return cleanUsers;
       }
     } catch (error: any) {
+      if (isQuotaOrOfflineError(error)) {
+        if (isQuotaOrRateLimitError(error)) {
+          setIsQuotaExceededMode(true);
+          setOfflineQuotaFlag(true);
+        }
+        const cached = readCachedUsers();
+        if (cached) {
+          updateUsersStateAndCache(cached);
+          setUsersLoadedFromDb(true);
+          setUsersLoadError(null);
+          return cached;
+        }
+      }
       console.error("Error loading staff users from Firestore:", error);
       setUsersLoadError(formatFirestoreLoginError(error));
       handleFirestoreError(error, OperationType.GET, "users");
     }
     return null;
-  }, [updateUsersStateAndCache, formatFirestoreLoginError]);
+  }, [updateUsersStateAndCache, formatFirestoreLoginError, shouldUseOfflineLocalQueue]);
 
   const currentUserAvatar = useMemo(() => {
     if (!profile) return null;
@@ -7767,13 +7930,26 @@ export default function App() {
     setIsCheckingDbConnection(true);
     try {
       await getDocFromServer(doc(db, "settings", "clinic"));
+      setIsQuotaExceededMode(false);
+      setOfflineQuotaFlag(false);
       setDbError(null);
-      setSuccessMessage("Conexiunea directă cu serverul Firebase este activă și funcțională!");
+      if (offlinePendingCount > 0) {
+        await handleSyncOfflineQueue();
+      } else {
+        setSuccessMessage("Conexiunea directă cu serverul Firebase este activă și funcțională!");
+      }
     } catch (err: any) {
-      // Offline / Quota fallback: verify local storage cache
-      setDbError(null);
-      setSuccessMessage(
-        "Modul local (cache securizat) este activ și funcțional! Aplicația rulează normal.",
+      if (isQuotaOrRateLimitError(err)) {
+        setIsQuotaExceededMode(true);
+        setOfflineQuotaFlag(true);
+        setDbError("Limita zilnică Firebase este încă depășită. Aplicația continuă să salveze local.");
+      } else {
+        setDbError("Conexiunea cu serverul nu este disponibilă încă. Aplicația continuă să salveze local.");
+      }
+      setOfflineSyncStatusMsg(
+        offlinePendingCount > 0
+          ? `Serverul nu răspunde încă. Cele ${offlinePendingCount} modificări rămân salvate în siguranță local.`
+          : "Modul local rămâne activ până la restabilirea conexiunii / cotei zilnice Firebase.",
       );
     } finally {
       setIsCheckingDbConnection(false);
@@ -9788,8 +9964,12 @@ export default function App() {
     setIsBookingSubmitting(false);
   }, [releaseSlotLock, reschedulingAppointment]);
 
+  const isSlotLocksActive = Boolean(
+    profile && profile.role !== "tv" && profile.role !== "patient",
+  );
+
   useEffect(() => {
-    if (!profile || profile.role === "tv" || profile.role === "patient") {
+    if (!isSlotLocksActive) {
       setActiveSlotLocks({});
       return;
     }
@@ -9809,7 +9989,7 @@ export default function App() {
               locks[d.id] = { ...data, id: d.id };
             } else if (
               currentSlotLockRef.current === d.id ||
-              (profile?.role === "admin" && age > 10 * 60 * 1000)
+              (profileRef.current?.role === "admin" && age > 10 * 60 * 1000)
             ) {
               deleteDoc(d.ref).catch(() => {});
             }
@@ -9834,7 +10014,7 @@ export default function App() {
       unsubSlotLocks();
       window.removeEventListener("beforeunload", handleBeforeUnload);
     };
-  }, [profile?.uid, profile?.role]);
+  }, [isSlotLocksActive]);
 
   useEffect(() => {
     if (isBookingModalOpen || isNewPatientFromSearchModalOpen) {
@@ -9846,21 +10026,19 @@ export default function App() {
   }, [isBookingModalOpen, isNewPatientFromSearchModalOpen]);
 
 
-  // Încărcare unică (fără listener permanent) pentru lista de utilizatori pe ecranul de autentificare / la inițializare
+  // Încărcare unică cache-first (fără listener permanent și fără citiri redundante la schimbare de profil)
   useEffect(() => {
     const activeEmail = googleUser?.email || auth.currentUser?.email;
     if (
       (!googleUser && !auth.currentUser) ||
       !isAuthorizedClinicStaffEmail(activeEmail) ||
-      profile?.role === "tv"
+      profile?.role === "tv" ||
+      usersLoadedFromDb
     ) {
       return;
     }
-    if (profile && usersLoadedFromDb) {
-      return;
-    }
-    refreshUsersFromFirestore();
-  }, [googleUser?.uid, googleUser?.email, profile?.uid, profile?.role, usersLoadedFromDb, refreshUsersFromFirestore]);
+    refreshUsersFromFirestore(false);
+  }, [googleUser?.uid, googleUser?.email, profile?.role, usersLoadedFromDb, refreshUsersFromFirestore]);
 
   const frameStockLoadedOnceRef = useRef<boolean>(false);
   const nonGrataCacheRef = useRef<{ ts: number; data: NonGrataPatient[] } | null>(null);
@@ -9904,13 +10082,28 @@ export default function App() {
     const activeEmail = googleUser?.email || auth.currentUser?.email;
     if (!isAuthorizedClinicStaffEmail(activeEmail)) return;
     const now = Date.now();
+    const NON_GRATA_TTL_MS = 60 * 60 * 1000;
     if (
       !force &&
       nonGrataCacheRef.current &&
-      now - nonGrataCacheRef.current.ts < 30 * 60 * 1000
+      now - nonGrataCacheRef.current.ts < NON_GRATA_TTL_MS
     ) {
       setNonGrataPatients(nonGrataCacheRef.current.data);
       return;
+    }
+    if (!force) {
+      try {
+        const lastSync = Number(localStorage.getItem("clinic_non_grata_last_sync") || 0);
+        const cachedRaw = localStorage.getItem("clinic_non_grata_cache_v1");
+        if (cachedRaw && lastSync > 0 && now - lastSync < NON_GRATA_TTL_MS) {
+          const parsed = JSON.parse(cachedRaw);
+          if (Array.isArray(parsed)) {
+            nonGrataCacheRef.current = { ts: lastSync, data: parsed };
+            setNonGrataPatients(parsed);
+            return;
+          }
+        }
+      } catch {}
     }
     try {
       const snap = await getDocs(collection(db, "non_grata_patients"));
@@ -9919,6 +10112,10 @@ export default function App() {
       );
       nonGrataCacheRef.current = { ts: Date.now(), data: fresh };
       setNonGrataPatients(fresh);
+      try {
+        localStorage.setItem("clinic_non_grata_cache_v1", JSON.stringify(fresh));
+        localStorage.setItem("clinic_non_grata_last_sync", String(Date.now()));
+      } catch {}
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, "non_grata_patients");
     }
@@ -9929,7 +10126,7 @@ export default function App() {
       const lastSync = Number(localStorage.getItem("clinic_doctor_configs_last_sync") || 0);
       const cachedRaw = localStorage.getItem("clinic_doctor_configs");
       const now = Date.now();
-      if (!force && cachedRaw && now - lastSync < 30 * 60 * 1000) {
+      if (!force && cachedRaw && now - lastSync < 2 * 60 * 60 * 1000) {
         try {
           const parsedCached = JSON.parse(cachedRaw);
           if (Array.isArray(parsedCached) && parsedCached.length > 0) {
@@ -9967,9 +10164,83 @@ export default function App() {
     }
   }, []);
 
-  // Sincronizare în timp real (real-time push synchronization) a datelor din Firebase
+  // Cheie stabilă pe sesiune Google: schimbarea profilului intern (Admin <-> Medic <-> Recepție) NU mai repornește ascultătorii Firestore!
+  const listenerGoogleUid = googleUser?.uid || auth.currentUser?.uid || "";
+  const listenerGoogleEmail = googleUser?.email || auth.currentUser?.email || "";
+  const isAuthorizedStaffEmailActive = isAuthorizedClinicStaffEmail(listenerGoogleEmail);
+  const listenerSessionKey = !listenerGoogleUid
+    ? "none"
+    : !isAuthorizedStaffEmailActive || standalonePortalBypass || profile?.role === "patient"
+      ? `patient_${listenerGoogleUid}`
+      : profile?.role === "tv"
+        ? `tv_${listenerGoogleUid}`
+        : `staff_${listenerGoogleUid}`;
+
+  // Hydrate unsynced offline records from IndexedDB immediately so page reloads never hide local work
   useEffect(() => {
-    if ((!profile && !(standalonePortalBypass && (googleUser || auth.currentUser))) || (!googleUser && !auth.currentUser)) {
+    if (!listenerSessionKey.startsWith("staff_")) return;
+    let cancelled = false;
+    (async () => {
+      const [appOff, mrOff, mdOff] = await Promise.all([
+        getOfflineSnapshotsByCollection<Appointment>("appointments"),
+        getOfflineSnapshotsByCollection<MedicalRecord>("medicalRecords"),
+        getOfflineSnapshotsByCollection<any>("medicalDocuments"),
+      ]);
+      if (cancelled) return;
+      if (appOff.upserts.length > 0 || appOff.deletedIds.size > 0) {
+        setAppointments((prev) => {
+          const map = new Map<string, Appointment>();
+          prev.forEach((a) => {
+            if (!appOff.deletedIds.has(a.id)) map.set(a.id, a);
+          });
+          appOff.upserts.forEach((a) => {
+            if (!appOff.deletedIds.has(a.id)) {
+              const ex = map.get(a.id);
+              map.set(a.id, ex ? { ...ex, ...a } : a);
+            }
+          });
+          return Array.from(map.values());
+        });
+      }
+      if (mrOff.upserts.length > 0 || mrOff.deletedIds.size > 0) {
+        setMedicalRecords((prev) => {
+          const map = new Map<string, MedicalRecord>();
+          prev.forEach((r) => {
+            if (!mrOff.deletedIds.has(r.id)) map.set(r.id, r);
+          });
+          mrOff.upserts.forEach((r) => {
+            if (!mrOff.deletedIds.has(r.id)) {
+              const ex = map.get(r.id);
+              map.set(r.id, ex ? { ...ex, ...r } : r);
+            }
+          });
+          return Array.from(map.values());
+        });
+      }
+      if (mdOff.upserts.length > 0 || mdOff.deletedIds.size > 0) {
+        setMedicalDocuments((prev) => {
+          const map = new Map<string, any>();
+          prev.forEach((d: any) => {
+            if (!mdOff.deletedIds.has(d.id)) map.set(d.id, d);
+          });
+          mdOff.upserts.forEach((d: any) => {
+            if (!mdOff.deletedIds.has(d.id) && !d.isDeleted) {
+              const ex = map.get(d.id);
+              map.set(d.id, ex ? { ...ex, ...d } : d);
+            }
+          });
+          return Array.from(map.values());
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [listenerSessionKey]);
+
+  // Sincronizare în timp real (optimizată: persistentă pe întreaga sesiune Google pentru personal)
+  useEffect(() => {
+    if (listenerSessionKey === "none") {
       setAppointments([]);
       setSlotAvailability([]);
       setConfigs([]);
@@ -9979,12 +10250,9 @@ export default function App() {
       return;
     }
 
-    const activeEmailForListeners = googleUser?.email || auth.currentUser?.email;
-    const activeUidForListeners = googleUser?.uid || auth.currentUser?.uid || "";
     const isClinicStaffSession =
-      isAuthorizedClinicStaffEmail(activeEmailForListeners) &&
-      profile?.role !== "patient" &&
-      !(standalonePortalBypass && !profile);
+      listenerSessionKey.startsWith("staff_") || listenerSessionKey.startsWith("tv_");
+    const isTvSession = listenerSessionKey.startsWith("tv_");
 
     // 2. Appointments / Slot Availability (PII isolated from Patient Portal)
     let unsubAppointments: () => void = () => {};
@@ -9993,7 +10261,6 @@ export default function App() {
     if (!isClinicStaffSession) {
       hasReconciledAvailabilityRef.current = false;
       syncedSlotAvailabilityRef.current = {};
-      // Patient Portal: read strictly anonymized slot availability + ONLY own bookedByUid appointments
       const todayStartISO = startOfDay(new Date()).toISOString();
       unsubSlotAvailability = onSnapshot(
         query(
@@ -10010,11 +10277,11 @@ export default function App() {
         },
       );
 
-      if (activeUidForListeners) {
+      if (listenerGoogleUid) {
         unsubAppointments = onSnapshot(
           query(
             collection(db, "appointments"),
-            where("bookedByUid", "==", activeUidForListeners),
+            where("bookedByUid", "==", listenerGoogleUid),
             limit(10),
           ),
           (snapshot) => {
@@ -10032,30 +10299,39 @@ export default function App() {
         setAppointments([]);
       }
     } else {
-      // Clinic Staff / TV: load appointments (TV starting today, staff last 7 days + future; older months load on-demand)
+      // Bounded window (-7 zile .. +45 zile pentru personal; azi .. +45 zile pentru TV); restul lunilor se încarcă lazy la navigare
       const todayStartISO = startOfDay(new Date()).toISOString();
       const sevenDaysAgoISO = subDays(startOfDay(new Date()), 7).toISOString();
-      const appointmentsStartISO =
-        profile?.role === "tv" ? todayStartISO : sevenDaysAgoISO;
+      const fortyFiveDaysAheadISO = addDays(endOfDay(new Date()), 45).toISOString();
+      const appointmentsStartISO = isTvSession ? todayStartISO : sevenDaysAgoISO;
       unsubAppointments = onSnapshot(
         query(
           collection(db, "appointments"),
           where("startTime", ">=", appointmentsStartISO),
+          where("startTime", "<=", fortyFiveDaysAheadISO),
         ),
         (snapshot) => {
-          setAppointments((prev) => {
-            const fresh = snapshot.docs.map(
-              (doc) => ({ id: doc.id, ...doc.data() }) as Appointment,
-            );
-            const freshIds = new Set(fresh.map((a) => a.id));
-            const preservedOlder = prev.filter(
-              (a) => !freshIds.has(a.id) && a.startTime < appointmentsStartISO,
-            );
-            return [...fresh, ...preservedOlder];
-          });
+          const fresh = snapshot.docs.map(
+            (doc) => ({ id: doc.id, ...doc.data() }) as Appointment,
+          );
+          void mergeWithOfflineSnapshots<Appointment>("appointments", fresh).then(
+            (mergedFresh) => {
+              setAppointments((prev) => {
+                const freshIds = new Set(mergedFresh.map((a) => a.id));
+                const preservedOutsideWindow = prev.filter(
+                  (a) =>
+                    !freshIds.has(a.id) &&
+                    (a.startTime < appointmentsStartISO ||
+                      a.startTime > fortyFiveDaysAheadISO),
+                );
+                return [...mergedFresh, ...preservedOutsideWindow];
+              });
+            },
+          );
 
           // Sincronizare anonymizată slot_availability pentru Portal Pacienți exclusiv pe Admin / Recepție
-          if (profile?.role === "admin" || profile?.role === "frontdesk") {
+          const activeRole = profileRef.current?.role;
+          if (activeRole === "admin" || activeRole === "frontdesk") {
             const buildAvailPayload = (data: any) => {
               if (
                 !data ||
@@ -10104,6 +10380,7 @@ export default function App() {
                   query(
                     collection(db, "slot_availability"),
                     where("startTime", ">=", todayStartISO),
+                    where("startTime", "<=", fortyFiveDaysAheadISO),
                   ),
                 )
                   .then(async (availSnap) => {
@@ -10177,31 +10454,17 @@ export default function App() {
       );
     }
 
-    // 3. Configs (Cache-First 30 min în loc de listener permanent)
+    // 3. Configs (Cache-First 2 ore în loc de listener permanent)
     syncDoctorConfigsFromFirebase(false);
-
-    if (!profile) {
-      setMedicalRecords([]);
-      setMedicalDocuments([]);
-      setNonGrataPatients([]);
-      return () => {
-        unsubAppointments();
-        unsubSlotAvailability();
-      };
-    }
 
     // 4 & 5. Medical Records + Medical Documents: exclusiv pentru personalul clinicii autorizat (nu TV și nu Portal Pacienți)
     let unsubMedicalRecords: () => void = () => {};
     let unsubMedicalDocuments: () => void = () => {};
-    const activeAuthEmail = googleUser?.email || auth.currentUser?.email;
 
-    if (
-      profile.role === "tv" ||
-      profile.role === "patient" ||
-      !isAuthorizedClinicStaffEmail(activeAuthEmail)
-    ) {
+    if (!listenerSessionKey.startsWith("staff_")) {
       setMedicalRecords([]);
       setMedicalDocuments([]);
+      setNonGrataPatients([]);
     } else {
       // 4. Medical Records (Smart / Lazy Loading - ultimele 15 fișe recente; restul se încarcă la căutare/deschidere)
       const medicalRecordsQuery = query(
@@ -10212,87 +10475,103 @@ export default function App() {
       unsubMedicalRecords = onSnapshot(
         medicalRecordsQuery,
         (snapshot) => {
-          setMedicalRecords((prev) => {
-            const fresh = snapshot.docs.map(
-              (doc) => ({ id: doc.id, ...doc.data() }) as MedicalRecord,
-            );
-            const freshIds = new Set(fresh.map((r) => r.id));
-            const preservedOlder = prev.filter((r) => !freshIds.has(r.id));
-            const merged = [...fresh, ...preservedOlder];
+          const fresh = snapshot.docs.map(
+            (doc) => ({ id: doc.id, ...doc.data() }) as MedicalRecord,
+          );
+          void mergeWithOfflineSnapshots<MedicalRecord>("medicalRecords", fresh).then(
+            (mergedFresh) => {
+              setMedicalRecords((prev) => {
+                const freshIds = new Set(mergedFresh.map((r) => r.id));
+                const preservedOlder = prev.filter((r) => !freshIds.has(r.id));
+                const merged = [...mergedFresh, ...preservedOlder];
 
-            setCurrentMedicalRecord((curr) => {
-              if (!curr) return null;
-              const updatedCurr = fresh.find((r) => r.id === curr.id);
-              if (updatedCurr) {
-                return {
-                  ...curr,
-                  gdprSigned: updatedCurr.gdprSigned ?? curr.gdprSigned,
-                  gdprSignature: updatedCurr.gdprSignature ?? curr.gdprSignature,
-                  gdprSignedAt: updatedCurr.gdprSignedAt ?? curr.gdprSignedAt,
-                  orderHistory: updatedCurr.orderHistory ?? curr.orderHistory,
-                  glassesOrder: updatedCurr.glassesOrder ?? curr.glassesOrder,
-                };
-              }
-              return curr;
-            });
+                setCurrentMedicalRecord((curr) => {
+                  if (!curr) return null;
+                  const updatedCurr = mergedFresh.find((r) => r.id === curr.id);
+                  if (updatedCurr) {
+                    return {
+                      ...curr,
+                      gdprSigned: updatedCurr.gdprSigned ?? curr.gdprSigned,
+                      gdprSignature: updatedCurr.gdprSignature ?? curr.gdprSignature,
+                      gdprSignedAt: updatedCurr.gdprSignedAt ?? curr.gdprSignedAt,
+                      orderHistory: updatedCurr.orderHistory ?? curr.orderHistory,
+                      glassesOrder: updatedCurr.glassesOrder ?? curr.glassesOrder,
+                    };
+                  }
+                  return curr;
+                });
 
-            return merged;
-          });
+                return merged;
+              });
+            },
+          );
         },
         (error) => {
           handleFirestoreError(error, OperationType.GET, "medicalRecords");
         }
       );
 
-      // 5. Medical Documents (Smart / Lazy Loading - doar documentele de azi live; istoricul se încarcă per pacient la cerere)
+      // 5. Medical Documents (doar documentele de azi live, limitat la 150)
       const todayDocsStartISO = startOfDay(new Date()).toISOString();
       unsubMedicalDocuments = onSnapshot(
         query(
           collection(db, "medicalDocuments"),
           where("date", ">=", todayDocsStartISO),
+          limit(150),
         ),
         (snapshot) => {
-          setMedicalDocuments((prev) => {
-            const fresh = snapshot.docs
-              .map((doc) => ({ id: doc.id, ...doc.data() }))
-              .filter((d: any) => !d.isDeleted);
-            const freshIds = new Set(fresh.map((d: any) => d.id));
-            const preservedOlder = prev.filter(
-              (d: any) => !freshIds.has(d.id)
-            );
-            return [...fresh, ...preservedOlder];
-          });
+          const fresh = snapshot.docs
+            .map((doc) => ({ id: doc.id, ...doc.data() }))
+            .filter((d: any) => !d.isDeleted);
+          void mergeWithOfflineSnapshots<any>("medicalDocuments", fresh).then(
+            (mergedFresh) => {
+              setMedicalDocuments((prev) => {
+                const freshIds = new Set(mergedFresh.map((d: any) => d.id));
+                const preservedOlder = prev.filter(
+                  (d: any) => !freshIds.has(d.id)
+                );
+                return [...mergedFresh, ...preservedOlder];
+              });
+            },
+          );
         },
         (error) => {
           handleFirestoreError(error, OperationType.GET, "medicalDocuments");
         }
       );
 
-      // Citește contorul global de documente medicale pentru numerotare monotonă chiar și în modul Smart Loading 30 zile
-      getDoc(doc(db, "clinic_config", "document_counter"))
-        .then((counterSnap) => {
-          if (counterSnap.exists()) {
-            const lastNum = counterSnap.data()?.lastNumber;
-            if (typeof lastNum === "number" && lastNum > 0) {
-              setKnownGlobalDocCount((prev) => Math.max(prev, lastNum));
+      // Citește contorul global de documente cu cache local (TTL 60 min) ca să nu consume citiri la fiecare schimbare de profil
+      const DOC_COUNTER_TTL_MS = 60 * 60 * 1000;
+      let shouldFetchCounter = true;
+      try {
+        const lastCounterSync = Number(localStorage.getItem("clinic_doc_counter_last_sync") || 0);
+        const cachedCounter = Number(localStorage.getItem("clinic_doc_counter_value") || 0);
+        if (cachedCounter > 0) {
+          setKnownGlobalDocCount((prev) => Math.max(prev, cachedCounter));
+        }
+        if (lastCounterSync > 0 && Date.now() - lastCounterSync < DOC_COUNTER_TTL_MS) {
+          shouldFetchCounter = false;
+        }
+      } catch {}
+      if (shouldFetchCounter) {
+        getDoc(doc(db, "clinic_config", "document_counter"))
+          .then((counterSnap) => {
+            if (counterSnap.exists()) {
+              const lastNum = counterSnap.data()?.lastNumber;
+              if (typeof lastNum === "number" && lastNum > 0) {
+                setKnownGlobalDocCount((prev) => Math.max(prev, lastNum));
+                try {
+                  localStorage.setItem("clinic_doc_counter_value", String(lastNum));
+                  localStorage.setItem("clinic_doc_counter_last_sync", String(Date.now()));
+                } catch {}
+              }
             }
-          }
-        })
-        .catch(() => {});
-    }
+          })
+          .catch(() => {});
+      }
 
-    // 6. Frame Stock: eliminat onSnapshot permanent -> încărcat la cerere (lazy getDocs + cache 30 min)
-
-    // 7. Persoană Non Grata (cache-first 30 min getDocs în loc de onSnapshot permanent; exclusiv personal clinică)
-    if (
-      profile?.role &&
-      profile.role !== "tv" &&
-      profile.role !== "patient" &&
-      !standalonePortalBypass
-    ) {
+      // 7. Persoană Non Grata (cache localStorage 60 min + memorie)
       void ensureNonGrataLoaded(false);
-    } else {
-      setNonGrataPatients([]);
     }
 
     return () => {
@@ -10301,7 +10580,7 @@ export default function App() {
       unsubMedicalRecords();
       unsubMedicalDocuments();
     };
-  }, [profile?.uid, profile?.role, standalonePortalBypass, googleUser?.uid, syncDoctorConfigsFromFirebase, ensureNonGrataLoaded]);
+  }, [listenerSessionKey, listenerGoogleUid, syncDoctorConfigsFromFirebase, ensureNonGrataLoaded, mergeWithOfflineSnapshots]);
 
   // Lazy-load frame_stock (cu cache local 30 min) pentru personalul clinicii doar când deschide ferestrele care folosesc stocul de rame
   useEffect(() => {
@@ -10379,7 +10658,7 @@ export default function App() {
       }
     );
     return () => unsubLock();
-  }, [googleUser, profile?.uid]);
+  }, [googleUser?.email, Boolean(profile)]);
 
   const hasCheckedLegacyClinicConfigRef = useRef(false);
   const publicClinicCfgRef = useRef<Partial<ClinicConfig>>({});
@@ -10494,14 +10773,14 @@ export default function App() {
     syncClinicBrandingAndPrefsFromFirebase(false);
   }, [syncClinicBrandingAndPrefsFromFirebase]);
 
-  // La deschiderea modalului de configurare de către personal, reîmprospătăm orarele, brandingul și lista de utilizatori
+  // La deschiderea modalului de configurare folosim cache-first ca să nu consumăm citiri redundante
   useEffect(() => {
     if (!isConfigModalOpen) return;
     const activeEmail = googleUser?.email || auth.currentUser?.email;
     if (!isAuthorizedClinicStaffEmail(activeEmail)) return;
-    syncDoctorConfigsFromFirebase(true);
-    syncClinicBrandingAndPrefsFromFirebase(true);
-    refreshUsersFromFirestore();
+    syncDoctorConfigsFromFirebase(false);
+    syncClinicBrandingAndPrefsFromFirebase(false);
+    refreshUsersFromFirestore(false);
   }, [
     isConfigModalOpen,
     googleUser?.email,
@@ -14630,7 +14909,23 @@ export default function App() {
         });
 
         try {
-          if (oldRecordId !== newRecordId && isSamePatientAsOld && !isIsolatedRecord) {
+          if (shouldUseOfflineLocalQueue()) {
+            await enqueueOfflineOp({
+              collection: "medicalRecords",
+              docId: newRecordId,
+              op: "merge",
+              data: updatedRecord,
+              label: `Fișă: ${newPatientName}`,
+            });
+            if (oldRecordId !== newRecordId && isSamePatientAsOld && !isIsolatedRecord) {
+              await enqueueOfflineOp({
+                collection: "medicalRecords",
+                docId: oldRecordId,
+                op: "delete",
+                label: `Transfer fișă veche: ${oldRecordId}`,
+              });
+            }
+          } else if (oldRecordId !== newRecordId && isSamePatientAsOld && !isIsolatedRecord) {
             // Same patient added/updated phone: transfer record to standardized doc ID
             await setDoc(doc(db, "medicalRecords", newRecordId), updatedRecord, { merge: true });
             try {
@@ -14645,16 +14940,37 @@ export default function App() {
             } catch (delErr) {
               console.warn("Could not delete old medicalRecord doc:", delErr);
             }
+            setLastServerSavedAt(new Date());
           } else {
             // Target existing doc: use updateDoc to preserve reception edits (orders, contacts, GDPR)
             try {
               await updateDoc(doc(db, "medicalRecords", newRecordId), granularMedicalPayload);
+              setLastServerSavedAt(new Date());
             } catch (upErr: any) {
+              if (isQuotaOrOfflineError(upErr)) {
+                throw upErr;
+              }
               // If document does not exist yet, fallback to setDoc with merge
               await setDoc(doc(db, "medicalRecords", newRecordId), updatedRecord, { merge: true });
+              setLastServerSavedAt(new Date());
             }
           }
-          setLastServerSavedAt(new Date());
+        } catch (writeErr: any) {
+          if (isQuotaOrOfflineError(writeErr)) {
+            if (isQuotaOrRateLimitError(writeErr)) {
+              setIsQuotaExceededMode(true);
+              setOfflineQuotaFlag(true);
+            }
+            await enqueueOfflineOp({
+              collection: "medicalRecords",
+              docId: newRecordId,
+              op: "merge",
+              data: updatedRecord,
+              label: `Fișă: ${newPatientName}`,
+            });
+          } else {
+            throw writeErr;
+          }
         } finally {
           setIsServerSaving(false);
         }
@@ -19010,6 +19326,8 @@ export default function App() {
       return;
     }
 
+    const offlineActiveNow = shouldUseOfflineLocalQueue();
+    let offlineSavedSuccessfully = false;
     try {
       if (reschedulingAppointment) {
         const oldId = reschedulingAppointment.id;
@@ -19037,19 +19355,39 @@ export default function App() {
           gdprSignedAt: (reschedulingAppointment as any).gdprSignedAt || undefined,
           createdAt: new Date().toISOString(),
         };
-        const newAppRef = await addDoc(collection(db, "appointments"), removeUndefined(appData));
-        setDoc(doc(db, "slot_availability", newAppRef.id), {
-          doctorId: appData.doctorId,
-          startTime: appData.startTime,
-          endTime: appData.endTime,
-          status: "scheduled",
-        }).catch(() => {});
-        if (!rescheduleAsControl) {
-          // Mutare completa: sterge programarea din ziua veche
-          await deleteDoc(doc(db, "appointments", oldId));
-          deleteDoc(doc(db, "slot_availability", oldId)).catch(() => {});
+        if (offlineActiveNow) {
+          const localAppId = `off_app_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          await enqueueOfflineOp({
+            collection: "appointments",
+            docId: localAppId,
+            op: "set",
+            data: removeUndefined(appData),
+            label: `Programare: ${patientName}`,
+          });
+          setAppointments((prev) => [...prev, { id: localAppId, ...appData }]);
+          if (!rescheduleAsControl) {
+            await enqueueOfflineOp({
+              collection: "appointments",
+              docId: oldId,
+              op: "delete",
+              label: `Ștergere programare veche: ${oldId}`,
+            });
+            setAppointments((prev) => prev.filter((a) => a.id !== oldId));
+          }
+          offlineSavedSuccessfully = true;
         } else {
-          // Programare revenire: programarea initiala ramane neatinsa la locul ei in calendar!
+          const newAppRef = await addDoc(collection(db, "appointments"), removeUndefined(appData));
+          setDoc(doc(db, "slot_availability", newAppRef.id), {
+            doctorId: appData.doctorId,
+            startTime: appData.startTime,
+            endTime: appData.endTime,
+            status: "scheduled",
+          }).catch(() => {});
+          if (!rescheduleAsControl) {
+            // Mutare completa: sterge programarea din ziua veche
+            await deleteDoc(doc(db, "appointments", oldId));
+            deleteDoc(doc(db, "slot_availability", oldId)).catch(() => {});
+          }
         }
         setReschedulingAppointment(null);
         setRescheduleAsControl(false);
@@ -19061,40 +19399,42 @@ export default function App() {
         const sameBirthOrMissing =
           !oldCalendarBirth || !newCalendarBirth || areBirthDatesMatching(oldCalendarBirth, newCalendarBirth);
 
-        if (
-          !rescheduleAsControl &&
-          oldCalendarName &&
-          newCalendarName &&
-          oldCalendarName !== newCalendarName &&
-          sameBirthOrMissing
-        ) {
-          await renamePatientEverywhere(
-            oldCalendarName,
-            newCalendarName,
-            valPhone,
-            reschedulingAppointment?.patientCnp,
-            reschedulingAppointment?.medicalRecordId,
-            newCalendarBirth || oldCalendarBirth,
-          );
-        } else if (rescheduleAsControl || (oldCalendarName && newCalendarName && arePatientNamesMatching(oldCalendarName, newCalendarName) && sameBirthOrMissing)) {
-          await syncPatientUniversal(
-            {
-              patientName: reschedulingAppointment?.patientName || patientName,
-              patientPhone: reschedulingAppointment?.patientPhone || valPhone,
-              patientCnp: reschedulingAppointment?.patientCnp || patientCnp.trim() || undefined,
-              patientBirthDate: oldCalendarBirth || newCalendarBirth,
-              recordId: reschedulingAppointment?.medicalRecordId,
-              appointmentId: reschedulingAppointment?.id,
-            },
-            {
-              patientName,
-              patientPhone: valPhone,
-              patientCnp: patientCnp.trim() || undefined,
-              patientBirthDate,
-              patientSex,
-              patientAge: calculatedAge,
-            },
-          );
+        if (!offlineActiveNow) {
+          if (
+            !rescheduleAsControl &&
+            oldCalendarName &&
+            newCalendarName &&
+            oldCalendarName !== newCalendarName &&
+            sameBirthOrMissing
+          ) {
+            await renamePatientEverywhere(
+              oldCalendarName,
+              newCalendarName,
+              valPhone,
+              reschedulingAppointment?.patientCnp,
+              reschedulingAppointment?.medicalRecordId,
+              newCalendarBirth || oldCalendarBirth,
+            );
+          } else if (rescheduleAsControl || (oldCalendarName && newCalendarName && arePatientNamesMatching(oldCalendarName, newCalendarName) && sameBirthOrMissing)) {
+            await syncPatientUniversal(
+              {
+                patientName: reschedulingAppointment?.patientName || patientName,
+                patientPhone: reschedulingAppointment?.patientPhone || valPhone,
+                patientCnp: reschedulingAppointment?.patientCnp || patientCnp.trim() || undefined,
+                patientBirthDate: oldCalendarBirth || newCalendarBirth,
+                recordId: reschedulingAppointment?.medicalRecordId,
+                appointmentId: reschedulingAppointment?.id,
+              },
+              {
+                patientName,
+                patientPhone: valPhone,
+                patientCnp: patientCnp.trim() || undefined,
+                patientBirthDate,
+                patientSex,
+                patientAge: calculatedAge,
+              },
+            );
+          }
         }
       } else if (editingAppointment) {
         const oldCalendarName = (editingAppointment.patientName || "").trim();
@@ -19103,60 +19443,72 @@ export default function App() {
         const newCalendarBirth = patientBirthDate.trim();
         const sameBirthOrMissing =
           !oldCalendarBirth || !newCalendarBirth || areBirthDatesMatching(oldCalendarBirth, newCalendarBirth);
-        await updateDoc(
-          doc(db, "appointments", editingAppointment.id),
-          removeUndefined({
-            patientName,
-            patientNameNormalized: normalizePatientName(patientName),
-            patientAge: calculatedAge,
-            patientBirthDate,
-            patientPhone: valPhone,
-            patientCnp: patientCnp.trim() || undefined,
-            patientSex,
-            patientNotes,
-            patientSymptomSelect: symptomSelect,
-            patientSymptomText: symptomText,
-            doctorId: selectedSlot.doctorId,
-            startTime: selectedSlot.time.toISOString(),
-            endTime: endTime.toISOString(),
-            isConsultComplet: bookingConsultType === "consult",
-            isControl: bookingConsultType === "control",
-            isGratis: bookingConsultType === "gratis",
-          }),
-        );
-        if (
-          oldCalendarName &&
-          newCalendarName &&
-          oldCalendarName !== newCalendarName &&
-          sameBirthOrMissing
-        ) {
-          await renamePatientEverywhere(
-            oldCalendarName,
-            newCalendarName,
-            valPhone,
-            patientCnp.trim() || editingAppointment.patientCnp,
-            editingAppointment.medicalRecordId,
-            newCalendarBirth || oldCalendarBirth,
+        const editPayload = removeUndefined({
+          patientName,
+          patientNameNormalized: normalizePatientName(patientName),
+          patientAge: calculatedAge,
+          patientBirthDate,
+          patientPhone: valPhone,
+          patientCnp: patientCnp.trim() || undefined,
+          patientSex,
+          patientNotes,
+          patientSymptomSelect: symptomSelect,
+          patientSymptomText: symptomText,
+          doctorId: selectedSlot.doctorId,
+          startTime: selectedSlot.time.toISOString(),
+          endTime: endTime.toISOString(),
+          isConsultComplet: bookingConsultType === "consult",
+          isControl: bookingConsultType === "control",
+          isGratis: bookingConsultType === "gratis",
+        });
+        if (offlineActiveNow) {
+          await enqueueOfflineOp({
+            collection: "appointments",
+            docId: editingAppointment.id,
+            op: "merge",
+            data: editPayload,
+            label: `Editare programare: ${patientName}`,
+          });
+          setAppointments((prev) =>
+            prev.map((a) => (a.id === editingAppointment.id ? { ...a, ...editPayload } : a)),
           );
-        } else if (oldCalendarName && newCalendarName && arePatientNamesMatching(oldCalendarName, newCalendarName) && sameBirthOrMissing) {
-          await syncPatientUniversal(
-            {
-              patientName: editingAppointment?.patientName || patientName,
-              patientPhone: editingAppointment?.patientPhone || valPhone,
-              patientCnp: editingAppointment?.patientCnp || patientCnp.trim() || undefined,
-              patientBirthDate: oldCalendarBirth || newCalendarBirth,
-              recordId: editingAppointment?.medicalRecordId,
-              appointmentId: editingAppointment?.id,
-            },
-            {
-              patientName,
-              patientPhone: valPhone,
-              patientCnp: patientCnp.trim() || undefined,
-              patientBirthDate,
-              patientSex,
-              patientAge: calculatedAge,
-            },
-          );
+          offlineSavedSuccessfully = true;
+        } else {
+          await updateDoc(doc(db, "appointments", editingAppointment.id), editPayload);
+          if (
+            oldCalendarName &&
+            newCalendarName &&
+            oldCalendarName !== newCalendarName &&
+            sameBirthOrMissing
+          ) {
+            await renamePatientEverywhere(
+              oldCalendarName,
+              newCalendarName,
+              valPhone,
+              patientCnp.trim() || editingAppointment.patientCnp,
+              editingAppointment.medicalRecordId,
+              newCalendarBirth || oldCalendarBirth,
+            );
+          } else if (oldCalendarName && newCalendarName && arePatientNamesMatching(oldCalendarName, newCalendarName) && sameBirthOrMissing) {
+            await syncPatientUniversal(
+              {
+                patientName: editingAppointment?.patientName || patientName,
+                patientPhone: editingAppointment?.patientPhone || valPhone,
+                patientCnp: editingAppointment?.patientCnp || patientCnp.trim() || undefined,
+                patientBirthDate: oldCalendarBirth || newCalendarBirth,
+                recordId: editingAppointment?.medicalRecordId,
+                appointmentId: editingAppointment?.id,
+              },
+              {
+                patientName,
+                patientPhone: valPhone,
+                patientCnp: patientCnp.trim() || undefined,
+                patientBirthDate,
+                patientSex,
+                patientAge: calculatedAge,
+              },
+            );
+          }
         }
       } else {
         const gdprSnapshot = getGdprStatus(patientName, valPhone, patientCnp.trim());
@@ -19191,32 +19543,49 @@ export default function App() {
           gdprSignature: gdprSnapshot.signature || undefined,
           createdAt: new Date().toISOString(),
         };
-        const docRef = await addDoc(
-          collection(db, "appointments"),
-          removeUndefined(newAppData),
-        );
-        const createdApp: Appointment = { id: docRef.id, ...newAppData };
-        setAppointments((prev) => {
-          if (prev.some((a) => a.id === docRef.id)) return prev;
-          return [...prev, createdApp];
-        });
-        if (isPatientSelectedFromSearch || (valPhone && patientCnp.trim())) {
-          syncPatientUniversal(
-            {
-              patientName,
-              patientPhone: valPhone,
-              patientCnp: patientCnp.trim() || undefined,
-            },
-            {
-              patientName,
-              patientPhone: valPhone,
-              patientCnp: patientCnp.trim() || undefined,
-              patientBirthDate,
-              patientSex,
-              patientAge: calculatedAge,
-            },
-          ).catch((e) => console.warn("Universal sync notice:", e));
+        if (offlineActiveNow) {
+          const localAppId = `off_app_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          await enqueueOfflineOp({
+            collection: "appointments",
+            docId: localAppId,
+            op: "set",
+            data: removeUndefined(newAppData),
+            label: `Programare nouă: ${patientName}`,
+          });
+          const createdApp: Appointment = { id: localAppId, ...newAppData };
+          setAppointments((prev) => [...prev, createdApp]);
+          offlineSavedSuccessfully = true;
+        } else {
+          const docRef = await addDoc(
+            collection(db, "appointments"),
+            removeUndefined(newAppData),
+          );
+          const createdApp: Appointment = { id: docRef.id, ...newAppData };
+          setAppointments((prev) => {
+            if (prev.some((a) => a.id === docRef.id)) return prev;
+            return [...prev, createdApp];
+          });
+          if (isPatientSelectedFromSearch || (valPhone && patientCnp.trim())) {
+            syncPatientUniversal(
+              {
+                patientName,
+                patientPhone: valPhone,
+                patientCnp: patientCnp.trim() || undefined,
+              },
+              {
+                patientName,
+                patientPhone: valPhone,
+                patientCnp: patientCnp.trim() || undefined,
+                patientBirthDate,
+                patientSex,
+                patientAge: calculatedAge,
+              },
+            ).catch((e) => console.warn("Universal sync notice:", e));
+          }
         }
+      }
+      if (offlineSavedSuccessfully) {
+        setSuccessMessage(`Pacientul "${patientName}" a fost salvat local și va fi sincronizat când revine conexiunea Firebase.`);
       }
       await releaseSlotLock();
       setIsBookingModalOpen(false);
@@ -19239,6 +19608,55 @@ export default function App() {
       setBookingConsultType(null);
       setExistingPatientPrompt(null);
     } catch (error) {
+      if (isQuotaOrOfflineError(error)) {
+        if (isQuotaOrRateLimitError(error)) {
+          setIsQuotaExceededMode(true);
+          setOfflineQuotaFlag(true);
+        }
+        const fallbackAppId =
+          editingAppointment?.id ||
+          `off_app_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const fallbackData = removeUndefined({
+          patientName,
+          patientNameNormalized: normalizePatientName(patientName),
+          patientAge: calculatedAge,
+          patientBirthDate,
+          patientPhone: valPhone,
+          patientCnp: patientCnp.trim() || editingAppointment?.patientCnp || undefined,
+          patientSex,
+          patientNotes,
+          patientSymptomSelect: symptomSelect,
+          patientSymptomText: symptomText,
+          doctorId: selectedSlot.doctorId,
+          startTime: selectedSlot.time.toISOString(),
+          endTime: endTime.toISOString(),
+          status: "scheduled" as const,
+          isConsultComplet: bookingConsultType ? bookingConsultType === "consult" : undefined,
+          isControl: bookingConsultType ? bookingConsultType === "control" : undefined,
+          isGratis: bookingConsultType ? bookingConsultType === "gratis" : undefined,
+          isNewPatientManualEntry: editingAppointment
+            ? editingAppointment.isNewPatientManualEntry
+            : !isPatientSelectedFromSearch,
+          createdAt: new Date().toISOString(),
+        });
+        await enqueueOfflineOp({
+          collection: "appointments",
+          docId: fallbackAppId,
+          op: editingAppointment ? "merge" : "set",
+          data: fallbackData,
+          label: `Programare (offline): ${patientName}`,
+        });
+        setAppointments((prev) => {
+          const rest = prev.filter((a) => a.id !== fallbackAppId);
+          return [...rest, { id: fallbackAppId, ...fallbackData } as Appointment];
+        });
+        setIsBookingModalOpen(false);
+        setEditingAppointment(null);
+        setReschedulingAppointment(null);
+        setRescheduleAsControl(false);
+        setSuccessMessage(`Pacientul "${patientName}" a fost salvat local și va fi sincronizat când revine conexiunea Firebase.`);
+        return;
+      }
       console.error("Error booking/updating appointment:", error);
       setBookingError("A apărut o problemă la salvare: " + (error instanceof Error ? error.message : String(error)));
       const errInfo = {
@@ -19453,16 +19871,54 @@ export default function App() {
   const confirmDeleteAppointment = async () => {
     if (!appointmentToCancel) return;
 
+    const targetId = appointmentToCancel.id;
+    const targetName = appointmentToCancel.patientName || targetId;
     setDeletedAppointments((prev) => [...prev, appointmentToCancel].slice(-20));
-    try {
-      const appTime = parseISO(appointmentToCancel.startTime);
-      const lockKey = `${appointmentToCancel.doctorId}_${format(appTime, "yyyy-MM-dd_HH-mm")}`;
-      deleteDoc(doc(db, "slot_locks", lockKey)).catch(() => {});
-    } catch {}
-    await deleteDoc(doc(db, "appointments", appointmentToCancel.id));
-    deleteDoc(doc(db, "slot_availability", appointmentToCancel.id)).catch(() => {});
+    if (shouldUseOfflineLocalQueue()) {
+      await enqueueOfflineOp({
+        collection: "appointments",
+        docId: targetId,
+        op: "delete",
+        label: `Anulare programare: ${targetName}`,
+      });
+      await enqueueOfflineOp({
+        collection: "slot_availability",
+        docId: targetId,
+        op: "delete",
+      });
+    } else {
+      try {
+        const appTime = parseISO(appointmentToCancel.startTime);
+        const lockKey = `${appointmentToCancel.doctorId}_${format(appTime, "yyyy-MM-dd_HH-mm")}`;
+        deleteDoc(doc(db, "slot_locks", lockKey)).catch(() => {});
+      } catch {}
+      try {
+        await deleteDoc(doc(db, "appointments", targetId));
+        deleteDoc(doc(db, "slot_availability", targetId)).catch(() => {});
+      } catch (delErr: any) {
+        if (isQuotaOrOfflineError(delErr)) {
+          if (isQuotaOrRateLimitError(delErr)) {
+            setIsQuotaExceededMode(true);
+            setOfflineQuotaFlag(true);
+          }
+          await enqueueOfflineOp({
+            collection: "appointments",
+            docId: targetId,
+            op: "delete",
+            label: `Anulare programare: ${targetName}`,
+          });
+          await enqueueOfflineOp({
+            collection: "slot_availability",
+            docId: targetId,
+            op: "delete",
+          });
+        } else {
+          throw delErr;
+        }
+      }
+    }
     // Eliminare garantată și instantanee din starea calendarului din memorie (pentru programări de la orice dată din trecut)
-    setAppointments((prev) => prev.filter((a) => a.id !== appointmentToCancel.id));
+    setAppointments((prev) => prev.filter((a) => a.id !== targetId));
     setIsDeleteConfirmModalOpen(false);
     setAppointmentToCancel(null);
     setIsBookingModalOpen(false);
@@ -24044,40 +24500,58 @@ export default function App() {
         currentRegNum === previewDocNumberRef.current);
 
     if (shouldAllocateAtomicNumber) {
-      let allocatedNum =
-        Math.max(
-          knownGlobalDocCount,
-          extractMaxDocSuffix(medicalDocuments),
-          (medicalDocuments || []).length,
-        ) + 1;
-      try {
-        const counterRef = doc(db, "clinic_config", "document_counter");
-        allocatedNum = await runTransaction(db, async (tx) => {
-          const snap = await tx.get(counterRef);
-          const remoteLast =
-            snap.exists() && typeof snap.data()?.lastNumber === "number"
-              ? snap.data().lastNumber
-              : 0;
-          const nextNum =
-            Math.max(
-              remoteLast,
-              knownGlobalDocCount,
-              extractMaxDocSuffix(medicalDocuments),
-              (medicalDocuments || []).length,
-            ) + 1;
-          tx.set(
-            counterRef,
-            { lastNumber: nextNum, updatedAt: new Date().toISOString() },
-            { merge: true },
-          );
-          return nextNum;
-        });
-      } catch (counterErr) {
-        console.warn("Atomic document counter fallback:", counterErr);
-      }
-      setKnownGlobalDocCount((prev) => Math.max(prev, allocatedNum));
       const currentDateStr = format(getActiveDate(activeRec), "dd.MM.yyyy");
-      currentRegNum = `${currentDateStr}-${allocatedNum}`;
+      if (shouldUseOfflineLocalQueue()) {
+        currentRegNum = await allocateOfflineTempDocNumber(currentDateStr);
+      } else {
+        let allocatedNum =
+          Math.max(
+            knownGlobalDocCount,
+            extractMaxDocSuffix(medicalDocuments),
+            (medicalDocuments || []).length,
+          ) + 1;
+        try {
+          const counterRef = doc(db, "clinic_config", "document_counter");
+          allocatedNum = await runTransaction(db, async (tx) => {
+            const snap = await tx.get(counterRef);
+            const remoteLast =
+              snap.exists() && typeof snap.data()?.lastNumber === "number"
+                ? snap.data().lastNumber
+                : 0;
+            const nextNum =
+              Math.max(
+                remoteLast,
+                knownGlobalDocCount,
+                extractMaxDocSuffix(medicalDocuments),
+                (medicalDocuments || []).length,
+              ) + 1;
+            tx.set(
+              counterRef,
+              { lastNumber: nextNum, updatedAt: new Date().toISOString() },
+              { merge: true },
+            );
+            return nextNum;
+          });
+          setKnownGlobalDocCount((prev) => Math.max(prev, allocatedNum));
+          try {
+            localStorage.setItem("clinic_doc_counter_value", String(allocatedNum));
+            localStorage.setItem("clinic_doc_counter_last_sync", String(Date.now()));
+          } catch {}
+          currentRegNum = `${currentDateStr}-${allocatedNum}`;
+        } catch (counterErr: any) {
+          if (isQuotaOrOfflineError(counterErr)) {
+            if (isQuotaOrRateLimitError(counterErr)) {
+              setIsQuotaExceededMode(true);
+              setOfflineQuotaFlag(true);
+            }
+            currentRegNum = await allocateOfflineTempDocNumber(currentDateStr);
+          } else {
+            console.warn("Atomic document counter fallback:", counterErr);
+            setKnownGlobalDocCount((prev) => Math.max(prev, allocatedNum));
+            currentRegNum = `${currentDateStr}-${allocatedNum}`;
+          }
+        }
+      }
       setDocumentForm((prev: any) => ({
         ...prev,
         documentNumber: currentRegNum,
@@ -24155,12 +24629,42 @@ export default function App() {
       return [docWithId, ...filtered];
     });
 
-    // 2. Cloud persistence for medicalDocuments (full overwrite so deleted/cleared fields are accurately saved)
-    try {
-      await setDoc(doc(db, "medicalDocuments", savedDocId), removeUndefined(documentRecord));
-    } catch (err) {
-      console.warn("Cloud save error for medicalDocuments:", err);
-      alert("Atenție: Documentul a fost salvat local, însă salvarea în cloud a eșuat. Verificați conexiunea!");
+    // 2. Cloud persistence for medicalDocuments (with automatic IndexedDB offline queue fallback)
+    if (shouldUseOfflineLocalQueue()) {
+      await enqueueOfflineOp({
+        collection: "medicalDocuments",
+        docId: savedDocId,
+        op: "set",
+        data: removeUndefined({
+          ...documentRecord,
+          isOfflineTempNumber: String(currentRegNum).startsWith("OFF-"),
+        }),
+        label: `Document: ${resolvedPatientName}`,
+      });
+    } else {
+      try {
+        await setDoc(doc(db, "medicalDocuments", savedDocId), removeUndefined(documentRecord));
+      } catch (err: any) {
+        if (isQuotaOrOfflineError(err)) {
+          if (isQuotaOrRateLimitError(err)) {
+            setIsQuotaExceededMode(true);
+            setOfflineQuotaFlag(true);
+          }
+          await enqueueOfflineOp({
+            collection: "medicalDocuments",
+            docId: savedDocId,
+            op: "set",
+            data: removeUndefined({
+              ...documentRecord,
+              isOfflineTempNumber: String(currentRegNum).startsWith("OFF-"),
+            }),
+            label: `Document: ${resolvedPatientName}`,
+          });
+        } else {
+          console.warn("Cloud save error for medicalDocuments:", err);
+          alert("Atenție: Documentul a fost salvat local, însă salvarea în cloud a eșuat. Verificați conexiunea!");
+        }
+      }
     }
 
     // 3. Sync clinical CNP & birthDate changes only if actually modified compared to activeRec
@@ -26902,7 +27406,7 @@ export default function App() {
                 </p>
                 <button
                   type="button"
-                  onClick={() => refreshUsersFromFirestore()}
+                  onClick={() => refreshUsersFromFirestore(true)}
                   className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black uppercase tracking-wider cursor-pointer transition-colors"
                 >
                   Reîncearcă încărcarea
@@ -27027,41 +27531,68 @@ export default function App() {
         darkMode ? "bg-[#0B1120] text-slate-100" : "bg-[#F8FAFC] text-slate-900",
       )}
     >
-      {dbError && (
+      {(dbError || isQuotaExceededMode || offlinePendingCount > 0 || offlineSyncStatusMsg) && (
         <div className="bg-amber-600 dark:bg-amber-700 text-white p-2.5 sm:p-3 text-center font-bold text-xs flex flex-wrap items-center justify-center gap-2 sticky top-0 z-50 shadow-md">
-          <AlertTriangle className="w-4 h-4 text-white shrink-0" />
+          <WifiOff className="w-4 h-4 text-white shrink-0" />
           <span className="max-w-4xl text-left sm:text-center text-[11px] sm:text-xs leading-relaxed">
-            {dbError.toLowerCase().includes("quota") ||
-            dbError.toLowerCase().includes("rate") ||
-            dbError.toLowerCase().includes("limit") ||
-            dbError.toLowerCase().includes("exhausted") ||
-            dbError.toLowerCase().includes("exceeded") ? (
+            {offlineSyncStatusMsg ? (
+              <>{offlineSyncStatusMsg}</>
+            ) : isQuotaExceededMode ||
+              (dbError &&
+                (dbError.toLowerCase().includes("quota") ||
+                  dbError.toLowerCase().includes("rate") ||
+                  dbError.toLowerCase().includes("limit") ||
+                  dbError.toLowerCase().includes("exhausted") ||
+                  dbError.toLowerCase().includes("exceeded"))) ? (
               <>
-                ℹ️ <strong>Mod Local Activ (Memorie Cache Securizată):</strong> Aplicația rulează normal folosind datele salvate local. Puteți căuta, consulta și administra pacienții și fișele fără întrerupere. Datele dumneavoastră sunt în deplină siguranță.
+                <strong>Mod Local Activ (cotă Firebase depășită):</strong> Puteți adăuga pacienți, scrie fișe, genera documente și printa normal.{" "}
+                {offlinePendingCount > 0
+                  ? `Aveți ${offlinePendingCount} modificări salvate local în așteptarea sincronizării.`
+                  : "Datele noi se vor salva automat local până la resetarea cotei zilnice."}
+              </>
+            ) : offlinePendingCount > 0 ? (
+              <>
+                <strong>Mod Local:</strong> Aveți {offlinePendingCount} modificări nesincronizate salvate în memoria locală a acestui calculator.
               </>
             ) : (
               <>
-                Atenție: Conexiunea cu baza de date a întâmpinat o problemă temporară. Aplicația continuă să ruleze pe datele locale salvate.
+                Atenție: Conexiunea cu baza de date a întâmpinat o problemă temporară. Aplicația continuă să salveze local.
               </>
             )}
           </span>
           <div className="flex items-center gap-2 shrink-0 ml-2">
+            {offlinePendingCount > 0 && (
+              <button
+                onClick={handleSyncOfflineQueue}
+                disabled={isSyncingOfflineQueue}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded text-[11px] font-black transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50 shadow-sm"
+                title="Trimite modificările locale în Firebase și le șterge local după confirmare"
+              >
+                <Upload className={cn("w-3 h-3", isSyncingOfflineQueue && "animate-pulse")} />
+                {isSyncingOfflineQueue ? "Se sincronizează..." : `Sincronizează acum (${offlinePendingCount})`}
+              </button>
+            )}
             <button
               onClick={handleRetryDbConnection}
-              disabled={isCheckingDbConnection}
+              disabled={isCheckingDbConnection || isSyncingOfflineQueue}
               className="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1 rounded text-[11px] font-bold transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
               title="Verifică conexiunea"
             >
               <RefreshCw className={cn("w-3 h-3", isCheckingDbConnection && "animate-spin")} />
               {isCheckingDbConnection ? "Se verifică..." : "Verifică conexiunea"}
             </button>
-            <button
-              onClick={() => setDbError(null)}
-              className="bg-white/20 hover:bg-white/30 px-2.5 py-1 rounded text-[11px] font-black transition-colors cursor-pointer"
-              title="Închide acest avertisment"
-            >
-              Am înțeles ✕
-            </button>
+            {offlinePendingCount === 0 && !isQuotaExceededMode && (
+              <button
+                onClick={() => {
+                  setDbError(null);
+                  setOfflineSyncStatusMsg(null);
+                }}
+                className="bg-white/20 hover:bg-white/30 px-2.5 py-1 rounded text-[11px] font-black transition-colors cursor-pointer"
+                title="Închide acest avertisment"
+              >
+                Am înțeles ✕
+              </button>
+            )}
           </div>
         </div>
       )}
