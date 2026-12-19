@@ -2229,7 +2229,7 @@ export default function App() {
 
     if (isHigh) {
       return cn(
-        "w-full p-2 border rounded-lg text-sm font-bold outline-none focus:ring-2 transition-all animate-pulse duration-1000",
+        "w-full p-2 border rounded-lg text-sm font-bold outline-none focus:ring-2 transition-all animate-iop-critical-blink",
         darkMode
           ? "bg-red-950/40 border-red-500 text-red-200 focus:ring-red-400"
           : "bg-red-50 border-red-400 text-red-700 focus:ring-red-400 focus:bg-red-100",
@@ -22898,8 +22898,9 @@ export default function App() {
     await (async (currentMedicalRecord) => {
     if (!currentMedicalRecord) return;
 
-    // Salvează schema de tratament pe fișă în fundal fără a bloca acțiunea directă de tipărire
-    saveMedicalRecord(false, true).catch((e) => console.warn("Save treatment background notice:", e));
+    // Salvează fișa (inclusiv schema de tratament) și închide fereastra la fel ca "Salvează și Printează"
+    const saved = await saveMedicalRecord(true, true);
+    if (!saved) return;
 
     const doc = new jsPDF({
       orientation: "portrait",
@@ -27374,7 +27375,7 @@ export default function App() {
             </button>
           </div>
         )}
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="max-w-[96vw] xl:max-w-[98vw] 2xl:max-w-[1620px] mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between h-16 items-center gap-2 lg:gap-3">
             <div className="flex items-center gap-2.5 lg:gap-4 min-w-0 flex-1">
               <div className="flex items-center gap-2.5 shrink-0">
@@ -28207,7 +28208,7 @@ export default function App() {
         </div>
       </nav>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-8">
+      <main className="max-w-[96vw] xl:max-w-[98vw] 2xl:max-w-[1620px] mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-8">
         {/* Reception & TV Alerts Popups */}
         {activeAlerts.length > 0 && (
           <ReceptionAlertsBanner
@@ -28357,19 +28358,19 @@ export default function App() {
                     <button
                       onClick={() => setShowAdminAppointments(false)}
                       className={cn(
-                        "px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest flex items-center justify-center gap-1.5 cursor-pointer",
+                        "px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-widest flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap",
                         !showAdminAppointments
                           ? "bg-blue-600 text-white shadow-xs"
                           : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200",
                       )}
                     >
-                      <Activity className="w-3 h-3" />
+                      <Activity className="w-3.5 h-3.5" />
                       <span>Medici</span>
                     </button>
                     <button
                       onClick={() => setShowAdminAppointments(true)}
                       className={cn(
-                        "px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest flex items-center justify-center gap-1.5 cursor-pointer",
+                        "px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-widest flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap",
                         showAdminAppointments
                           ? "bg-emerald-600 text-white shadow-xs"
                           : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200",
@@ -28385,7 +28386,7 @@ export default function App() {
                 <div className="flex items-center gap-2">
                   <div
                     className={cn(
-                      "flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider border cursor-default",
+                      "flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wider border cursor-default whitespace-nowrap",
                       isAppOnline
                         ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400"
                         : "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400"
@@ -28447,10 +28448,10 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex-1 flex flex-row items-center justify-between gap-4 lg:gap-6 min-w-0 flex-wrap sm:flex-nowrap">
+          <div className="flex-1 flex flex-row items-center justify-between gap-3 lg:gap-5 min-w-0 flex-wrap xl:flex-nowrap">
             <h2
               className={cn(
-                "text-2xl sm:text-3xl font-black uppercase tracking-tighter flex-1 text-center min-w-0 truncate",
+                "text-2xl sm:text-3xl font-black uppercase tracking-tighter flex-1 text-center min-w-[180px] truncate",
                 darkMode ? "text-slate-100" : "text-slate-900",
               )}
             >
@@ -28458,7 +28459,7 @@ export default function App() {
             </h2>
             <div
               className={cn(
-                "flex items-center gap-4 shrink-0",
+                "flex flex-wrap items-center gap-2.5 lg:gap-3.5 shrink-0",
                 darkMode ? "text-slate-400" : "text-slate-500",
               )}
             >
@@ -28492,7 +28493,7 @@ export default function App() {
                           {Math.round(weather.current.temp)}°C
                         </span>
                       </div>
-                      <span className="text-[8px] font-black uppercase tracking-widest opacity-60 leading-none mt-0.5">
+                      <span className="text-[9.5px] font-black uppercase tracking-widest opacity-65 leading-none mt-0.5">
                         Pitești
                       </span>
                     </div>
@@ -28500,7 +28501,7 @@ export default function App() {
                 ) : weatherLoading ? (
                   <div className="flex items-center gap-1.5 py-0.5">
                     <RefreshCw className="w-3.5 h-3.5 text-blue-500 animate-spin" />
-                    <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">
+                    <span className="text-[11.5px] font-bold uppercase tracking-wider opacity-75">
                       Vremea...
                     </span>
                   </div>
@@ -28508,13 +28509,13 @@ export default function App() {
                   <div className="flex items-center gap-1.5 py-0.5 text-rose-500">
                     <AlertTriangle className="w-3.5 h-3.5" />
                     <div className="flex flex-col items-start leading-none">
-                      <span className="text-[10px] font-black uppercase">Vremea ?</span>
+                      <span className="text-[11.5px] font-black uppercase">Vremea ?</span>
                     </div>
                   </div>
                 ) : (
                   <div className="flex items-center gap-1.5 py-0.5">
                     <Cloud className="w-4 h-4 text-slate-400" />
-                    <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">
+                    <span className="text-[11.5px] font-bold uppercase tracking-wider opacity-75">
                       Vremea
                     </span>
                   </div>
@@ -28537,12 +28538,12 @@ export default function App() {
                 >
                   <Landmark className="w-3.5 h-3.5 shrink-0 text-amber-500" />
                   <div className="flex flex-col items-start leading-none">
-                    <span className="text-[8px] font-bold uppercase tracking-tight opacity-75">
+                    <span className="text-[9.5px] font-bold uppercase tracking-tight opacity-75">
                       curs
                     </span>
                     <span
                       className={cn(
-                        "text-[11px] font-black",
+                        "text-[12.5px] font-black",
                         darkMode ? "text-amber-300" : "text-amber-900",
                       )}
                     >
@@ -28594,8 +28595,8 @@ export default function App() {
                   )}
                   title="Facturare Ochelari (OPTICENTER STYLE S.R.L.) & Consultații Oftalmologice (OPTINOE OFTALMO NEGREANU S.R.L.)"
                 >
-                  <Receipt className="w-3.5 h-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
-                  <span className="text-[11px] font-black">Facturare</span>
+                  <Receipt className="w-4 h-4 shrink-0 text-teal-600 dark:text-teal-400" />
+                  <span className="text-[12.5px] font-black">Facturare</span>
                 </button>
               )}
 
@@ -28607,7 +28608,7 @@ export default function App() {
                     onClick={handleLoadFullArchive}
                     disabled={isLoadingAllHistory}
                     className={cn(
-                      "flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50",
+                      "flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[11.5px] font-bold shrink-0 cursor-pointer disabled:opacity-50 whitespace-nowrap",
                       hasLoadedAllHistory
                         ? (darkMode ? "bg-emerald-950/40 border-emerald-700/60 text-emerald-400" : "bg-emerald-50 border-emerald-300 text-emerald-700")
                         : (darkMode ? "bg-slate-800 border-slate-700 hover:bg-slate-700 text-slate-300" : "bg-white border-slate-200 hover:bg-slate-50 text-slate-600")
@@ -28626,7 +28627,7 @@ export default function App() {
                     onClick={handleLoad30Days}
                     disabled={isLoading30Days}
                     className={cn(
-                      "flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50",
+                      "flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[11.5px] font-bold shrink-0 cursor-pointer disabled:opacity-50 whitespace-nowrap",
                       !hasLoadedAllHistory
                         ? (darkMode ? "bg-blue-950/40 border-blue-700/60 text-blue-400" : "bg-blue-50 border-blue-300 text-blue-700")
                         : (darkMode ? "bg-slate-800 border-slate-700 hover:bg-slate-700 text-slate-300" : "bg-white border-slate-200 hover:bg-slate-50 text-slate-600")
@@ -28643,7 +28644,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex flex-col items-center gap-2 relative">
+          <div className="flex flex-col items-center gap-2 relative shrink-0">
             {/* Beautiful, Expressive Custom Calendar Picker */}
             <button
               type="button"
@@ -28652,7 +28653,7 @@ export default function App() {
                 setShowDatePickerDropdown(!showDatePickerDropdown);
               }}
               className={cn(
-                "relative flex items-center justify-center gap-2 h-9 px-3 rounded-xl cursor-pointer border select-none text-xs font-bold",
+                "relative flex items-center justify-center gap-2 h-9 px-3.5 rounded-xl cursor-pointer border select-none text-[13.5px] font-bold whitespace-nowrap",
                 darkMode
                   ? "bg-slate-900 border-slate-800 text-slate-200 hover:bg-slate-800"
                   : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50",
@@ -28940,7 +28941,7 @@ export default function App() {
                 }}
                 title="Salt la ziua de astăzi (Alt+T)"
                 className={cn(
-                  "px-2.5 py-1 font-bold text-xs transition-colors",
+                  "px-3 py-1 font-bold text-[13.5px] transition-colors whitespace-nowrap",
                   darkMode
                     ? "text-slate-300 hover:text-blue-400"
                     : "text-slate-600 hover:text-blue-600",
@@ -29044,7 +29045,7 @@ export default function App() {
                     <div className="flex items-center justify-center gap-1.5 mb-0.5">
                       <p
                         className={cn(
-                          "text-[13px] font-black uppercase tracking-widest",
+                          "text-[15px] font-black uppercase tracking-widest",
                           isToday
                             ? (darkMode ? "text-blue-400 font-black" : "text-blue-600 font-black")
                             : (darkMode ? "text-slate-400" : "text-slate-600"),
@@ -29053,20 +29054,20 @@ export default function App() {
                         {format(day, "EEEE", { locale: ro })}
                       </p>
                       {isToday && (
-                        <span className="text-[9px] font-black uppercase px-1.5 py-0.2 rounded-full bg-blue-600 text-white tracking-wider">
+                        <span className="text-[10.5px] font-black uppercase px-1.5 py-0.2 rounded-full bg-blue-600 text-white tracking-wider">
                           Azi
                         </span>
                       )}
                     </div>
 
-                    <div className="flex justify-center items-center h-5 my-0.5">
+                    <div className="flex justify-center items-center min-h-[22px] my-0.5">
                       {appointmentsForDay.length === 0 ? (
-                        <div className="text-[9px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider">
+                        <div className="text-[11px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider whitespace-nowrap">
                           Fără programări
                         </div>
                       ) : (
                         <div className={cn(
-                          "text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border",
+                          "text-[11.5px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border whitespace-nowrap",
                           darkMode
                             ? "bg-blue-950/40 border-blue-800/60 text-blue-300"
                             : "bg-blue-50 border-blue-200 text-blue-700"
@@ -29087,10 +29088,10 @@ export default function App() {
                             : "bg-white border-slate-200 text-slate-800",
                       )}
                     >
-                      <span className="text-2xl font-black leading-none">
+                      <span className="text-[26px] font-black leading-none">
                         {format(day, "d", { locale: ro })}
                       </span>
-                      <span className="text-[13px] font-bold uppercase tracking-wider opacity-90">
+                      <span className="text-[15px] font-bold uppercase tracking-wider opacity-90">
                         {format(day, "MMM", { locale: ro })}
                       </span>
                     </div>
@@ -29135,15 +29136,15 @@ export default function App() {
                                 isTv && "bg-slate-50/70 dark:bg-slate-950/40 py-1.5 px-2 rounded-xl border border-slate-100 dark:border-slate-800 shadow-sm"
                               )}
                             >
-                              <div className="flex flex-col items-center justify-center gap-1 w-full">
+                              <div className="flex flex-col items-center justify-center gap-1 w-full min-w-0">
                                 <span
                                   className={cn(
-                                    "font-black uppercase tracking-tight leading-tight transition-all text-center shrink-0",
+                                    "font-black uppercase tracking-tight leading-tight transition-all text-center max-w-full truncate",
                                     isTv
-                                      ? "text-[16px] font-black tracking-tight"
+                                      ? "text-[18px] font-black tracking-tight"
                                       : workingDoctors.length > 1
-                                        ? "text-[16px]"
-                                        : "text-[18px]",
+                                        ? "text-[17.5px]"
+                                        : "text-[20px]",
                                     ROLE_TEXT_COLORS[role],
                                   )}
                                 >
@@ -29151,10 +29152,10 @@ export default function App() {
                                 </span>
 
                                 {/* Badges C, R, G */}
-                                <div className="flex items-center justify-center gap-1 flex-nowrap shrink-0">
+                                <div className="flex items-center justify-center gap-1 flex-wrap shrink-0">
                                   <div
                                     className={cn(
-                                      "flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border text-[10.5px] font-bold",
+                                      "flex items-center gap-0.5 px-2 py-0.5 rounded-full border text-[12px] font-bold",
                                       darkMode
                                         ? "bg-blue-950/50 border-blue-800/70 text-blue-300"
                                         : "bg-blue-50 border-blue-200 text-blue-700",
@@ -29167,7 +29168,7 @@ export default function App() {
 
                                   <div
                                     className={cn(
-                                      "flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border text-[10.5px] font-bold",
+                                      "flex items-center gap-0.5 px-2 py-0.5 rounded-full border text-[12px] font-bold",
                                       darkMode
                                         ? "bg-amber-950/50 border-amber-800/70 text-amber-300"
                                         : "bg-amber-50 border-amber-200 text-amber-700",
@@ -29180,7 +29181,7 @@ export default function App() {
 
                                   <div
                                     className={cn(
-                                      "flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border text-[10.5px] font-bold",
+                                      "flex items-center gap-0.5 px-2 py-0.5 rounded-full border text-[12px] font-bold",
                                       darkMode
                                         ? "bg-emerald-950/50 border-emerald-800/70 text-emerald-300"
                                         : "bg-emerald-50 border-emerald-200 text-emerald-700",
@@ -29193,7 +29194,7 @@ export default function App() {
                                 </div>
                               </div>
                               {role === "admin" && isTv && (
-                                <span className="font-extrabold uppercase text-[9px] tracking-tight text-emerald-500 dark:text-emerald-400 mt-1 leading-none text-center">
+                                <span className="font-extrabold uppercase text-[11px] tracking-tight text-emerald-500 dark:text-emerald-400 mt-1 leading-none text-center">
                                   ing. optometrist Negreanu Ovidiu
                                 </span>
                               )}
@@ -29202,15 +29203,15 @@ export default function App() {
                                   className={cn(
                                     "font-black uppercase tracking-tighter leading-none transition-all text-emerald-500 dark:text-emerald-400",
                                     workingDoctors.length > 1
-                                      ? "text-[6px] py-px"
-                                      : "text-[8px]",
+                                      ? "text-[8.5px] py-px"
+                                      : "text-[10px]",
                                   )}
                                 >
                                   ing. Optometrist
                                 </span>
                               )}
                               {isTv && (
-                                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-1 leading-none">
+                                <span className="text-[12.5px] font-bold text-slate-500 dark:text-slate-400 mt-1 leading-none">
                                   Orar: {programStr}
                                 </span>
                               )}
@@ -29225,15 +29226,15 @@ export default function App() {
                         {blockedDoctors.map((role) => (
                           <div key={role} className="space-y-1">
                             <div className="flex items-center justify-center gap-1 px-2 py-0.5 bg-red-900/40 border border-red-900/50 rounded-md">
-                              <EyeOff className="w-2.5 h-2.5 text-red-400" />
-                              <span className="text-[8px] font-bold text-red-400 uppercase tracking-tighter">
+                              <EyeOff className="w-2.5 h-2.5 text-red-400 shrink-0" />
+                              <span className="text-[10px] font-bold text-red-400 uppercase tracking-tighter truncate">
                                 Absență: {getRoleLabel(role).split(" ")[1]}
                               </span>
                             </div>
                             {workingDoctors.length > 0 && (
                               <div className="flex items-center justify-center gap-1 px-2 py-0.5 bg-emerald-900/40 border border-emerald-900/50 rounded-md">
-                                <Check className="w-2.5 h-2.5 text-emerald-400" />
-                                <span className="text-[8px] font-bold text-emerald-400 uppercase tracking-tighter">
+                                <Check className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
+                                <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-tighter truncate">
                                   Înlocuit:{" "}
                                   {workingDoctors
                                     .map(
@@ -29269,7 +29270,7 @@ export default function App() {
                           {workingDoctors.length > 1 && (
                             <div
                               className={cn(
-                                "py-1 px-2 mt-2 mb-1 rounded-lg text-[9px] font-black uppercase tracking-widest text-center border",
+                                "py-1 px-2 mt-2 mb-1 rounded-lg text-[11px] font-black uppercase tracking-widest text-center border truncate",
                                 ROLE_TEXT_COLORS[role as Role],
                                 darkMode
                                   ? "bg-slate-900 border-slate-800"
@@ -29282,8 +29283,8 @@ export default function App() {
 
                           {slots.length === 0 && isDoctorBlocked && (
                             <div className="p-3 text-center flex flex-col items-center justify-center gap-2 bg-red-500/5 dark:bg-red-950/20 border border-red-500/20 rounded-xl my-1">
-                              <p className="text-[11px] font-bold text-red-500 dark:text-red-400 flex items-center gap-1">
-                                <EyeOff className="w-3 h-3" />
+                              <p className="text-[12.5px] font-bold text-red-500 dark:text-red-400 flex items-center gap-1">
+                                <EyeOff className="w-3.5 h-3.5" />
                                 Absență programată
                               </p>
                               {canManageConfigs &&
@@ -29296,7 +29297,7 @@ export default function App() {
                                       e.stopPropagation();
                                       await toggleBlockedDate(role, dateStr, true);
                                     }}
-                                    className="px-2.5 py-1 text-[10px] font-black rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-all flex items-center gap-1 active:scale-95 cursor-pointer"
+                                    className="px-2.5 py-1 text-[11.5px] font-black rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-all flex items-center gap-1 active:scale-95 cursor-pointer"
                                     title="Deblochează această zi din calendar"
                                   >
                                     <Unlock className="w-3 h-3" />
@@ -29307,8 +29308,8 @@ export default function App() {
                           )}
 
                           {slots.length > 0 && isDoctorBlocked && (
-                            <div className="py-1 px-2 my-1 rounded-lg bg-red-500/10 border border-red-500/30 flex items-center justify-between gap-1 text-[9px] text-red-600 dark:text-red-400 font-bold">
-                              <span className="flex items-center gap-1 truncate">
+                            <div className="py-1 px-2 my-1 rounded-lg bg-red-500/10 border border-red-500/30 flex flex-wrap items-center justify-between gap-1 text-[10.5px] text-red-600 dark:text-red-400 font-bold">
+                              <span className="flex items-center gap-1 truncate min-w-0">
                                 <EyeOff className="w-2.5 h-2.5 shrink-0" />
                                 Absență marcată
                               </span>
@@ -29322,7 +29323,7 @@ export default function App() {
                                       e.stopPropagation();
                                       await toggleBlockedDate(role, dateStr, true);
                                     }}
-                                    className="px-2 py-0.5 text-[9px] font-black rounded bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-all flex items-center gap-0.5 active:scale-95 cursor-pointer shrink-0"
+                                    className="px-2 py-0.5 text-[10.5px] font-black rounded bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-all flex items-center gap-0.5 active:scale-95 cursor-pointer shrink-0"
                                     title="Deblochează ziua"
                                   >
                                     <Unlock className="w-2.5 h-2.5" />
@@ -29508,11 +29509,11 @@ export default function App() {
                                     ),
                                 )}
                               >
-                                <div className="flex justify-between items-center gap-1">
+                                <div className="flex flex-wrap justify-between items-center gap-1 min-w-0">
                                   <div className="flex items-center gap-1 min-w-0">
                                     <span
                                       className={cn(
-                                        "text-[13px] font-bold shrink-0",
+                                        "text-[14.5px] font-bold shrink-0",
                                         appointment
                                           ? (darkMode ? "text-slate-100" : "text-slate-900")
                                           : (darkMode ? "text-slate-300" : "text-slate-600"),
@@ -29526,7 +29527,7 @@ export default function App() {
                                           appointment.patientCnp,
                                         ).signed && (
                                           <span
-                                            className="ml-1 text-[9px] font-black text-emerald-600 dark:text-emerald-400"
+                                            className="ml-1 text-[10.5px] font-black text-emerald-600 dark:text-emerald-400"
                                             title="GDPR Semnat"
                                           >
                                             G
@@ -29537,13 +29538,13 @@ export default function App() {
                                     {!appointment && (
                                       <span
                                         className={cn(
-                                          "text-[9.5px] flex items-center gap-1",
+                                          "text-[11px] flex items-center gap-1 min-w-0 truncate",
                                           isLockedByOther
                                             ? "text-amber-600 dark:text-amber-400 font-semibold"
                                             : isLockedByMe
                                               ? "text-blue-600 dark:text-blue-400 font-semibold"
                                               : cn(
-                                                  "text-[9px] opacity-45",
+                                                  "text-[11px] opacity-55",
                                                   darkMode
                                                     ? "text-slate-400"
                                                     : "text-slate-500",
@@ -29553,14 +29554,14 @@ export default function App() {
                                         {isLockedByOther ? (
                                           <>
                                             <Lock className="w-2.5 h-2.5 text-amber-500 shrink-0" />
-                                            <span className="truncate max-w-[95px] text-[9px]" title={`În curs de programare de către ${activeLock?.lockedByName}`}>
+                                            <span className="truncate max-w-[110px] text-[10.5px]" title={`În curs de programare de către ${activeLock?.lockedByName}`}>
                                               În curs ({activeLock?.lockedByName})
                                             </span>
                                           </>
                                         ) : isLockedByMe ? (
                                           <>
                                             <Lock className="w-2.5 h-2.5 text-blue-500 shrink-0" />
-                                            <span className="text-[9px]">Rezervat de dvs.</span>
+                                            <span className="text-[10.5px] truncate">Rezervat de dvs.</span>
                                           </>
                                         ) : isDoctorBlocked ? (
                                           "Înlocuire necesară"
@@ -29571,12 +29572,12 @@ export default function App() {
                                     )}
                                   </div>
                                   {appointment && (
-                                    <div className="flex items-center gap-0.5 -mr-1">
+                                    <div className="flex items-center gap-0.5 shrink-0">
                                       {(isConsultCompletStatus || isControlStatus || isGratisStatus) && (
                                         <div className="flex items-center gap-0.5 mr-0.5">
                                           {isConsultCompletStatus && (
                                             <span
-                                              className="w-3.5 h-3.5 rounded flex items-center justify-center text-[8.5px] font-black bg-blue-600 text-white select-none shrink-0"
+                                              className="w-4 h-4 rounded flex items-center justify-center text-[10px] font-black bg-blue-600 text-white select-none shrink-0"
                                               title="Consult complet"
                                             >
                                               C
@@ -29584,7 +29585,7 @@ export default function App() {
                                           )}
                                           {isControlStatus && (
                                             <span
-                                              className="w-3.5 h-3.5 rounded flex items-center justify-center text-[8.5px] font-black bg-amber-500 text-white select-none shrink-0"
+                                              className="w-4 h-4 rounded flex items-center justify-center text-[10px] font-black bg-amber-500 text-white select-none shrink-0"
                                               title="Revenire"
                                             >
                                               R
@@ -29592,7 +29593,7 @@ export default function App() {
                                           )}
                                           {isGratisStatus && (
                                             <span
-                                              className="w-3.5 h-3.5 rounded flex items-center justify-center text-[8.5px] font-black bg-emerald-600 text-white select-none shrink-0"
+                                              className="w-4 h-4 rounded flex items-center justify-center text-[10px] font-black bg-emerald-600 text-white select-none shrink-0"
                                               title="Gratis"
                                             >
                                               G
@@ -29678,7 +29679,7 @@ export default function App() {
                                   )}
                                 </div>
                                  {appointment && (
-                                   <div className="text-[12px] w-full flex flex-col gap-0.5">
+                                   <div className="text-[13.5px] w-full min-w-0 flex flex-col gap-0.5">
                                      <p
                                        className={cn(
                                          "font-bold truncate w-full leading-snug",
@@ -29689,7 +29690,7 @@ export default function App() {
                                      >
                                        {appointment.isOnline && (
                                          <span
-                                           className="inline-flex items-center gap-0.5 bg-blue-500/10 border border-blue-500/25 text-blue-600 dark:text-blue-400 font-bold text-[9px] px-1 py-px rounded mr-1"
+                                           className="inline-flex items-center gap-0.5 bg-blue-500/10 border border-blue-500/25 text-blue-600 dark:text-blue-400 font-bold text-[10.5px] px-1 py-px rounded mr-1"
                                            title="Programare Online"
                                          >
                                            Online
@@ -29699,7 +29700,7 @@ export default function App() {
                                        {(() => {
                                          const ageStr = calculateDetailedAge(appointment.patientBirthDate || "") || (appointment.patientAge ? appointment.patientAge + "ani" : "");
                                          return ageStr ? (
-                                           <span className="text-[10px] font-medium opacity-70 ml-1 whitespace-nowrap">
+                                           <span className="text-[11.5px] font-medium opacity-75 ml-1 whitespace-nowrap">
                                              {ageStr}
                                            </span>
                                          ) : null;
@@ -29714,7 +29715,7 @@ export default function App() {
                                          if (!appNgMatch) return null;
                                          return (
                                            <span
-                                             className="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[9px] font-black uppercase tracking-wider bg-rose-600 text-white align-middle shrink-0"
+                                             className="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[10px] font-black uppercase tracking-wider bg-rose-600 text-white align-middle shrink-0"
                                              title={`PERSOANĂ NON GRATA: ${appNgMatch.reason}`}
                                            >
                                              <Ban className="w-2.5 h-2.5 shrink-0" />
@@ -29727,7 +29728,7 @@ export default function App() {
                                          if (noShowCount >= 2) {
                                            return (
                                              <span
-                                               className="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[9px] font-bold uppercase tracking-wider bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 align-middle shrink-0"
+                                               className="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[10px] font-bold uppercase tracking-wider bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 align-middle shrink-0"
                                                title={`ATENȚIE RECEPȚIE: Pacientul are ${noShowCount} programări anulate sau neprezentate în istoric. Confirmați telefonic cu prioritate!`}
                                              >
                                                <UserX className="w-2.5 h-2.5 shrink-0" />
@@ -29739,7 +29740,7 @@ export default function App() {
                                        })()}
                                        {hasSlotOverlap && (
                                          <span
-                                           className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-200 text-[9.5px] font-bold w-full"
+                                           className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-200 text-[11px] font-bold w-full overflow-hidden"
                                            title={`Atenție: ${allSlotAppointments.length} pacienți programați simultan în acest interval: ${allSlotAppointments.map(a => a.patientName).join(", ")}. Reprogramați unul dintre ei pentru a evita aglomerația.`}
                                          >
                                            <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
@@ -29757,7 +29758,7 @@ export default function App() {
                                        if (!appNgMatch) return null;
                                        return (
                                          <div
-                                           className="px-1.5 py-0.5 rounded bg-rose-600/15 border border-rose-500/40 text-rose-800 dark:text-rose-200 text-[9.5px] font-bold truncate"
+                                           className="px-1.5 py-0.5 rounded bg-rose-600/15 border border-rose-500/40 text-rose-800 dark:text-rose-200 text-[11px] font-bold truncate"
                                            title={`PERSOANĂ NON GRATA: ${appNgMatch.reason}`}
                                          >
                                            Non Grata: {appNgMatch.reason}
@@ -29765,9 +29766,9 @@ export default function App() {
                                        );
                                      })()}
                                      {!isDoctor && appointment.patientPhone && (
-                                       <div className="flex items-center justify-between gap-1.5">
+                                       <div className="flex items-center justify-between gap-1.5 min-w-0">
                                          <span className={cn(
-                                           "font-medium text-[10.5px] whitespace-nowrap shrink-0",
+                                           "font-medium text-[12px] truncate min-w-0",
                                            darkMode ? "text-slate-400" : "text-slate-500"
                                          )}>
                                            {appointment.patientPhone}
@@ -33022,24 +33023,26 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50 overflow-hidden"
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4 pr-16 sm:pr-20 z-50 overflow-hidden"
           >
-            {/* Viewport Floating Fixed Close Button (Romania: "butonul de close sa fie in afara ferestrei in coltul din dreapta al ei") */}
+            {/* Single Viewport Floating Fixed Close Button permanently outside the modal window */}
             <button
+              type="button"
               onClick={() => setIsConfigModalOpen(false)}
-              className="fixed top-4 right-4 md:top-6 md:right-6 lg:top-8 lg:right-8 p-3 bg-red-600 hover:bg-red-700 text-white rounded-full transition-all shadow-2xl hover:scale-110 active:scale-95 z-[60] flex items-center justify-center border border-red-500 hover:border-white cursor-pointer shadow-red-500/10"
+              className="fixed top-3 right-2 sm:top-4 sm:right-4 p-3 bg-red-600 hover:bg-red-700 text-white rounded-full transition-colors shadow-2xl z-[60] flex items-center justify-center border border-red-400 hover:border-white cursor-pointer"
               title="Închide Configurare (Esc)"
+              aria-label="Închide Configurare"
             >
               <X className="w-6 h-6" />
             </button>
 
             <motion.div
               key="config-modal-content"
-              initial={{ scale: 0.9, opacity: 0 }}
+              initial={{ scale: 0.96, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
+              exit={{ scale: 0.96, opacity: 0 }}
               className={cn(
-                "rounded-3xl p-6 md:p-8 w-full max-w-6xl shadow-2xl overflow-y-auto max-h-[90vh] border transition-all relative",
+                "rounded-3xl p-5 sm:p-6 md:p-8 w-full h-full shadow-2xl overflow-y-auto border transition-all relative",
                 darkMode
                   ? "bg-slate-900 border-slate-800"
                   : "bg-white border-slate-200",
@@ -33054,17 +33057,6 @@ export default function App() {
                 >
                   Configurare Medici / Clinică
                 </h2>
-                <button
-                  onClick={() => setIsConfigModalOpen(false)}
-                  className={cn(
-                    "p-2 rounded-full transition-colors",
-                    darkMode
-                      ? "hover:bg-slate-800 text-slate-400"
-                      : "hover:bg-slate-100 text-slate-500",
-                  )}
-                >
-                  <X className="w-6 h-6" />
-                </button>
               </div>
 
               {/* Tab Selector Buttons - Condensed on a single line */}

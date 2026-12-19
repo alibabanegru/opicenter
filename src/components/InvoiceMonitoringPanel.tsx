@@ -503,7 +503,9 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
     return (
       <span
         className={cn(
-          "inline-block max-w-[96px] px-1.5 py-0.5 rounded text-[9px] font-black uppercase leading-tight text-center",
+          compactHeader
+            ? "inline-block max-w-full px-2 py-0.5 rounded text-xs font-black uppercase leading-tight text-center"
+            : "inline-block max-w-[96px] px-1.5 py-0.5 rounded text-[9px] font-black uppercase leading-tight text-center",
           item.cls,
         )}
       >
@@ -517,39 +519,41 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
       acceptata: {
         cls: "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
         label: "Acceptată ANAF",
-        icon: <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />,
+        icon: <CheckCircle2 className={compactHeader ? "w-3.5 h-3.5 shrink-0" : "w-2.5 h-2.5 shrink-0"} />,
       },
       in_procesare: {
         cls: "bg-sky-500/20 text-sky-700 dark:text-sky-300 border-sky-500/30",
         label: "În procesare",
-        icon: <Clock className="w-2.5 h-2.5 shrink-0" />,
+        icon: <Clock className={compactHeader ? "w-3.5 h-3.5 shrink-0" : "w-2.5 h-2.5 shrink-0"} />,
       },
       respinsa: {
-        cls: "bg-rose-500/20 text-rose-700 dark:bg-rose-900/50 dark:text-rose-300 border-rose-500/30",
+        cls: "bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/30",
         label: "Respinsă ANAF",
-        icon: <XCircle className="w-2.5 h-2.5 shrink-0" />,
+        icon: <XCircle className={compactHeader ? "w-3.5 h-3.5 shrink-0" : "w-2.5 h-2.5 shrink-0"} />,
       },
       eroare: {
         cls: "bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/30",
         label: "Eroare ANAF",
-        icon: <AlertTriangle className="w-2.5 h-2.5 shrink-0" />,
+        icon: <AlertTriangle className={compactHeader ? "w-3.5 h-3.5 shrink-0" : "w-2.5 h-2.5 shrink-0"} />,
       },
       netrimisa: {
         cls: "bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-300 dark:border-slate-700",
         label: "Netrimisă ANAF",
-        icon: <Clock className="w-2.5 h-2.5 shrink-0" />,
+        icon: <Clock className={compactHeader ? "w-3.5 h-3.5 shrink-0" : "w-2.5 h-2.5 shrink-0"} />,
       },
       neconfigurat: {
         cls: "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30",
         label: "ANAF neconfigurat",
-        icon: <Lock className="w-2.5 h-2.5 shrink-0" />,
+        icon: <Lock className={compactHeader ? "w-3.5 h-3.5 shrink-0" : "w-2.5 h-2.5 shrink-0"} />,
       },
     };
     const item = map[status] || map.neconfigurat;
     return (
       <span
         className={cn(
-          "inline-flex items-center justify-center gap-1 max-w-[96px] px-1.5 py-0.5 rounded border text-[9px] font-bold leading-tight text-center whitespace-normal",
+          compactHeader
+            ? "inline-flex items-center justify-center gap-1 max-w-full px-2 py-0.5 rounded border text-xs font-bold leading-tight text-center whitespace-normal"
+            : "inline-flex items-center justify-center gap-1 max-w-[96px] px-1.5 py-0.5 rounded border text-[9px] font-bold leading-tight text-center whitespace-normal",
           item.cls,
         )}
       >
@@ -562,13 +566,20 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
   return (
     <div
       className={cn(
-        compactHeader ? "space-y-4" : "p-6 rounded-3xl border space-y-4",
+        compactHeader
+          ? "flex-1 min-h-0 flex flex-col gap-3 w-full min-w-0"
+          : "p-6 rounded-3xl border space-y-4",
         !compactHeader &&
           (darkMode ? "bg-slate-900/70 border-slate-800" : "bg-slate-50/70 border-slate-200"),
       )}
     >
       {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div
+        className={cn(
+          "flex justify-between gap-3 shrink-0",
+          compactHeader ? "flex-row items-center" : "flex-col lg:flex-row lg:items-center",
+        )}
+      >
         <div className="flex items-start gap-2.5">
           <div
             className={cn(
@@ -584,7 +595,8 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <h5
                 className={cn(
-                  "font-black text-sm uppercase tracking-wide",
+                  "font-black uppercase tracking-wide",
+                  compactHeader ? "text-base" : "text-sm",
                   darkMode ? "text-slate-100" : "text-slate-900",
                 )}
               >
@@ -592,7 +604,8 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
               </h5>
               <span
                 className={cn(
-                  "px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase",
+                  "px-2.5 py-0.5 rounded-full font-black uppercase",
+                  compactHeader ? "text-xs" : "text-[10px]",
                   anafConfigured
                     ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                     : "bg-amber-500/15 text-amber-800 dark:text-amber-300",
@@ -601,7 +614,7 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
                 {anafStatusLabel}
               </span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className={cn(compactHeader ? "text-sm" : "text-xs", "text-slate-500 dark:text-slate-400")}>
               Separare strictă între <strong>Status fiscal</strong> și{" "}
               <strong>Status transmitere ANAF</strong>, cu index încărcare, validări, descărcare PDF,
               XML UBL 2.1 (RO_CIUS) și arhivă originală ANAF.
@@ -617,24 +630,31 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
           }}
           disabled={loading}
           className={cn(
-            "px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0",
+            "px-3.5 py-2 rounded-xl border font-bold flex items-center gap-1.5 cursor-pointer shrink-0",
+            compactHeader ? "text-sm" : "text-xs",
             darkMode
               ? "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
               : "bg-white border-slate-200 text-slate-700 hover:bg-slate-100",
           )}
         >
-          <RefreshCw className={cn("w-3.5 h-3.5", loading && "animate-spin")} />
+          <RefreshCw className={cn("w-4 h-4", loading && "animate-spin")} />
           <span>Reîmprospătează</span>
         </button>
       </div>
 
       {/* Filters Bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+      <div
+        className={cn(
+          "grid gap-2.5 shrink-0",
+          compactHeader ? "grid-cols-4" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4",
+        )}
+      >
         <select
           value={companyFilter}
           onChange={(e) => setCompanyFilter(e.target.value as any)}
           className={cn(
-            "px-3 py-2 rounded-xl border text-xs font-semibold",
+            "px-3 py-2 rounded-xl border font-semibold",
+            compactHeader ? "text-sm" : "text-xs",
             darkMode
               ? "bg-slate-900 border-slate-700 text-slate-100"
               : "bg-white border-slate-200 text-slate-800",
@@ -649,7 +669,8 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
           value={fiscalFilter}
           onChange={(e) => setFiscalFilter(e.target.value)}
           className={cn(
-            "px-3 py-2 rounded-xl border text-xs font-semibold",
+            "px-3 py-2 rounded-xl border font-semibold",
+            compactHeader ? "text-sm" : "text-xs",
             darkMode
               ? "bg-slate-900 border-slate-700 text-slate-100"
               : "bg-white border-slate-200 text-slate-800",
@@ -666,7 +687,8 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
           value={anafFilter}
           onChange={(e) => setAnafFilter(e.target.value)}
           className={cn(
-            "px-3 py-2 rounded-xl border text-xs font-semibold",
+            "px-3 py-2 rounded-xl border font-semibold",
+            compactHeader ? "text-sm" : "text-xs",
             darkMode
               ? "bg-slate-900 border-slate-700 text-slate-100"
               : "bg-white border-slate-200 text-slate-800",
@@ -682,14 +704,15 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
         </select>
 
         <div className="relative">
-          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Caută serie, nr., client, index ANAF..."
             className={cn(
-              "w-full pl-8 pr-3 py-2 rounded-xl border text-xs font-semibold",
+              "w-full pl-9 pr-3 py-2 rounded-xl border font-semibold",
+              compactHeader ? "text-sm" : "text-xs",
               darkMode
                 ? "bg-slate-900 border-slate-700 text-slate-100 placeholder:text-slate-500"
                 : "bg-white border-slate-200 text-slate-800 placeholder:text-slate-400",
@@ -699,13 +722,23 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
       </div>
 
       {errorMsg && (
-        <div className="px-3.5 py-2.5 rounded-xl border bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/35 dark:border-rose-800 dark:text-rose-200 text-xs font-semibold">
+        <div
+          className={cn(
+            "px-3.5 py-2.5 rounded-xl border bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/35 dark:border-rose-800 dark:text-rose-200 font-semibold shrink-0",
+            compactHeader ? "text-sm" : "text-xs",
+          )}
+        >
           {errorMsg}
         </div>
       )}
 
       {downloadNotice && (
-        <div className="px-3.5 py-2.5 rounded-xl border bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/35 dark:border-amber-800 dark:text-amber-200 text-xs font-semibold">
+        <div
+          className={cn(
+            "px-3.5 py-2.5 rounded-xl border bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/35 dark:border-amber-800 dark:text-amber-200 font-semibold shrink-0",
+            compactHeader ? "text-sm" : "text-xs",
+          )}
+        >
           {downloadNotice}
         </div>
       )}
@@ -714,34 +747,45 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
       <div
         className={cn(
           "rounded-2xl border overflow-hidden",
+          compactHeader && "flex-1 min-h-0 flex flex-col",
           darkMode ? "bg-slate-950/50 border-slate-800" : "bg-white border-slate-200",
         )}
       >
         {filteredRows.length === 0 ? (
-          <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+          <div
+            className={cn(
+              "p-8 text-center text-slate-500 dark:text-slate-400",
+              compactHeader ? "text-base" : "text-xs",
+            )}
+          >
             Nu există facturi emise care să corespundă filtrelor curente.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
+          <div
+            className={cn(
+              compactHeader ? "flex-1 min-h-0 overflow-y-auto overflow-x-hidden" : "overflow-x-auto",
+            )}
+          >
+            <table className={cn("w-full", compactHeader ? "table-fixed text-sm" : "text-xs")}>
+              <thead className={compactHeader ? "sticky top-0 z-10" : undefined}>
                 <tr
                   className={cn(
-                    "border-b text-left text-[10px] uppercase tracking-wider",
+                    "border-b text-left uppercase tracking-wider",
+                    compactHeader ? "text-xs" : "text-[10px]",
                     darkMode
                       ? "bg-slate-900 border-slate-800 text-slate-400"
                       : "bg-slate-100 border-slate-200 text-slate-600",
                   )}
                 >
-                  <th className="py-2.5 px-2.5">Emitent</th>
-                  <th className="py-2.5 px-2.5">Cumpărător</th>
-                  <th className="py-2.5 px-2.5">Serie &amp; Nr.</th>
-                  <th className="py-2.5 px-2.5">Data</th>
-                  <th className="py-2.5 px-2.5 text-right">Total</th>
-                  <th className="py-2.5 px-2 text-center w-[104px]">Status</th>
-                  <th className="py-2.5 px-2.5">Index ANAF</th>
-                  <th className="py-2.5 px-2.5">Mesaje</th>
-                  <th className="py-2.5 px-2.5 text-right">Acțiuni</th>
+                  <th className={compactHeader ? "py-2.5 px-2.5 w-[13%]" : "py-2.5 px-2.5"}>Emitent</th>
+                  <th className={compactHeader ? "py-2.5 px-2.5 w-[15%]" : "py-2.5 px-2.5"}>Cumpărător</th>
+                  <th className={compactHeader ? "py-2.5 px-2 w-[9%]" : "py-2.5 px-2.5"}>Serie &amp; Nr.</th>
+                  <th className={compactHeader ? "py-2.5 px-2 w-[8%]" : "py-2.5 px-2.5"}>Data</th>
+                  <th className={compactHeader ? "py-2.5 px-2 text-right w-[10%]" : "py-2.5 px-2.5 text-right"}>Total</th>
+                  <th className={compactHeader ? "py-2.5 px-2 text-center w-[11%]" : "py-2.5 px-2 text-center w-[104px]"}>Status</th>
+                  <th className={compactHeader ? "py-2.5 px-2 w-[9%]" : "py-2.5 px-2.5"}>Index ANAF</th>
+                  <th className={compactHeader ? "py-2.5 px-2 w-[11%]" : "py-2.5 px-2.5"}>Mesaje</th>
+                  <th className={compactHeader ? "py-2.5 px-2.5 text-right w-[14%]" : "py-2.5 px-2.5 text-right"}>Acțiuni</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
@@ -751,89 +795,98 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
                       key={row.key}
                       className={darkMode ? "hover:bg-slate-900/60" : "hover:bg-slate-50/80"}
                     >
-                      <td className="py-2.5 px-2.5">
-                        <div className="font-bold max-w-[145px] truncate" title={row.companyName}>
+                      <td className="py-2.5 px-2.5 align-middle">
+                        <div
+                          className={cn("font-bold truncate", !compactHeader && "max-w-[145px]")}
+                          title={row.companyName}
+                        >
                           {row.companyName}
                         </div>
-                        <div className="text-[10px] font-mono opacity-65">
+                        <div className={cn(compactHeader ? "text-xs" : "text-[10px]", "font-mono opacity-70 truncate")}>
                           CUI {row.companyCui} ·{" "}
                           {row.source === "optical_facturare" ? "optical-facturare" : "Arhivă istorică"}
                         </div>
                       </td>
-                      <td className="py-2.5 px-2.5">
+                      <td className="py-2.5 px-2.5 align-middle">
                         <div
-                          className="font-semibold max-w-[175px] truncate"
+                          className={cn("font-semibold truncate", !compactHeader && "max-w-[175px]")}
                           title={row.clientName || "—"}
                         >
                           {row.clientName || "—"}
                         </div>
                         {row.primaryRecord?.clientCuiOrCnp && (
-                          <div className="text-[10px] font-mono opacity-65">
+                          <div className={cn(compactHeader ? "text-xs" : "text-[10px]", "font-mono opacity-70 truncate")}>
                             {row.primaryRecord.clientCuiOrCnp}
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-2.5 whitespace-nowrap">
-                        <div className="font-mono font-black">{row.formattedNumber}</div>
+                      <td className="py-2.5 px-2 whitespace-nowrap align-middle">
+                        <div className="font-mono font-black truncate">{row.formattedNumber}</div>
                         {row.documentType === "storno" && (
-                          <div className="text-[10px] font-bold text-purple-600 dark:text-purple-400">
+                          <div className={cn(compactHeader ? "text-xs" : "text-[10px]", "font-bold text-purple-600 dark:text-purple-400")}>
                             Storno 381
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-2.5 font-mono whitespace-nowrap">
+                      <td className="py-2.5 px-2 font-mono whitespace-nowrap align-middle">
                         {formatDateRo(row.issueDate)}
                       </td>
-                      <td className="py-2.5 px-2.5 text-right font-mono font-bold whitespace-nowrap">
+                      <td className="py-2.5 px-2 text-right font-mono font-bold whitespace-nowrap align-middle">
                         {formatMoney(row.grandTotal)} RON
-                        <div className="text-[10px] font-normal opacity-65">
+                        <div className={cn(compactHeader ? "text-xs" : "text-[10px]", "font-normal opacity-70")}>
                           TVA: {formatMoney(row.totalVat)}
                         </div>
                       </td>
-                      <td className="py-2 px-2 text-center align-middle w-[104px]">
+                      <td className={cn("py-2 px-2 text-center align-middle", !compactHeader && "w-[104px]")}>
                         <div className="flex flex-col items-center justify-center gap-1">
                           {renderFiscalBadge(row.fiscalStatus)}
                           {renderAnafBadge(row.anafStatus)}
                         </div>
                       </td>
-                      <td className="py-2.5 px-2.5 whitespace-nowrap">
-                        <div className="font-mono text-[11px] font-semibold">
+                      <td className="py-2.5 px-2 whitespace-nowrap align-middle">
+                        <div className={cn("font-mono font-semibold truncate", compactHeader ? "text-xs" : "text-[11px]")}>
                           {row.uploadIndex ? `#${row.uploadIndex}` : "Fără index"}
                         </div>
-                        <div className="text-[10px] opacity-65">
+                        <div className={cn(compactHeader ? "text-xs" : "text-[10px]", "opacity-70 truncate")}>
                           {formatDateTimeRo(row.lastCheckedAt)}
                         </div>
                       </td>
-                      <td className="py-2.5 px-2.5 max-w-[165px]">
+                      <td className={cn("py-2.5 px-2 align-middle", !compactHeader && "max-w-[165px]")}>
                         {row.validationMessages.length > 0 ? (
-                          <div className="text-[11px] text-rose-600 dark:text-rose-400 font-medium line-clamp-2">
+                          <div className={cn(compactHeader ? "text-xs" : "text-[11px]", "text-rose-600 dark:text-rose-400 font-medium line-clamp-2")}>
                             {row.validationMessages.join(" • ")}
                           </div>
                         ) : (
-                          <span className="text-[11px] opacity-55 leading-tight block">
+                          <span className={cn(compactHeader ? "text-xs" : "text-[11px]", "opacity-65 leading-tight block truncate")}>
                             {row.anafStatus === "neconfigurat"
                               ? "Așteaptă OAuth ANAF"
                               : "Fără erori"}
                           </span>
                         )}
                       </td>
-                      <td className="py-2.5 px-2.5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
+                      <td className="py-2.5 px-2.5 text-right whitespace-nowrap align-middle">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1">
                           <button
                             type="button"
                             onClick={() => handleDownloadPdf(row)}
                             title="Descarcă PDF"
-                            className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            className={cn(
+                              "px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold inline-flex items-center gap-1 cursor-pointer",
+                              compactHeader ? "text-xs" : "text-[10px]",
+                            )}
                           >
-                            <Download className="w-3 h-3" /> PDF
+                            <Download className="w-3.5 h-3.5" /> PDF
                           </button>
                           <button
                             type="button"
                             onClick={() => void handleDownloadXml(row)}
                             title="Descarcă XML UBL 2.1 (RO_CIUS)"
-                            className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            className={cn(
+                              "px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1 cursor-pointer",
+                              compactHeader ? "text-xs" : "text-[10px]",
+                            )}
                           >
-                            <Code2 className="w-3 h-3" /> XML
+                            <Code2 className="w-3.5 h-3.5" /> XML
                           </button>
                           <button
                             type="button"
@@ -845,13 +898,14 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
                                 : "Arhiva originală ANAF va fi disponibilă după activarea și transmiterea către ANAF"
                             }
                             className={cn(
-                              "px-2 py-1 rounded-lg text-[10px] font-bold inline-flex items-center gap-1",
+                              "px-2 py-1 rounded-lg font-bold inline-flex items-center gap-1",
+                              compactHeader ? "text-xs" : "text-[10px]",
                               row.anafArchiveAvailable
                                 ? "bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
                                 : "bg-slate-200 text-slate-400 dark:bg-slate-800 dark:text-slate-500 cursor-not-allowed",
                             )}
                           >
-                            <Archive className="w-3 h-3" /> ANAF
+                            <Archive className="w-3.5 h-3.5" /> ANAF
                           </button>
                         </div>
                       </td>
@@ -867,7 +921,8 @@ export const InvoiceMonitoringPanel: React.FC<InvoiceMonitoringPanelProps> = ({
       {/* Immutability & Separation Security Note */}
       <div
         className={cn(
-          "px-3.5 py-2.5 rounded-xl border text-[11px] flex items-center gap-2",
+          "px-3.5 py-2.5 rounded-xl border flex items-center gap-2 shrink-0",
+          compactHeader ? "text-sm" : "text-[11px]",
           darkMode
             ? "bg-slate-900/50 border-slate-800 text-slate-400"
             : "bg-white border-slate-200 text-slate-500",

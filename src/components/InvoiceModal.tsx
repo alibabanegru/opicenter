@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   X,
@@ -1486,6 +1486,112 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     });
   }, [products, catalogFilterScope, catalogSearch]);
 
+  // Zoom-proof auto-fit stage refs & state (prevents vertical/horizontal scrollbars at any browser zoom)
+  const modalBoxRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const bannerRef = useRef<HTMLDivElement | null>(null);
+  const footerRef = useRef<HTMLDivElement | null>(null);
+  const createMeasureRef = useRef<HTMLDivElement | null>(null);
+  const tabFixedHeaderRef = useRef<HTMLDivElement | null>(null);
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [fitScale, setFitScale] = useState<number>(1);
+  const fitScaleLoopGuardRef = useRef<{ sig: string; steps: number }>({ sig: "", steps: 0 });
+
+  useEffect(() => {
+    if (!isOpen) {
+      setFitScale(1);
+      setViewportSize({ w: 0, h: 0 });
+      fitScaleLoopGuardRef.current = { sig: "", steps: 0 };
+      return;
+    }
+
+    const updateSize = () => {
+      const el = modalBoxRef.current;
+      if (!el) return;
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w > 0 && h > 0) {
+        setViewportSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      }
+    };
+
+    updateSize();
+    const rafId = requestAnimationFrame(updateSize);
+    const ro =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => updateSize()) : null;
+    if (ro && modalBoxRef.current) {
+      ro.observe(modalBoxRef.current);
+    }
+    window.addEventListener("resize", updateSize);
+    window.visualViewport?.addEventListener("resize", updateSize);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener("resize", updateSize);
+      window.visualViewport?.removeEventListener("resize", updateSize);
+    };
+  }, [isOpen]);
+
+  useLayoutEffect(() => {
+    if (!isOpen || viewportSize.w <= 0 || viewportSize.h <= 0) return;
+
+    const availW = viewportSize.w;
+    const availH = viewportSize.h;
+    const MIN_STAGE_W = 1360;
+    const scaleByW = availW / MIN_STAGE_W;
+
+    const headerH = headerRef.current?.offsetHeight || 66;
+    const bannerH = bannerRef.current?.offsetHeight || 0;
+    const footerH = footerRef.current?.offsetHeight || 52;
+    const bodyChromeY = 24;
+
+    let requiredBodyH = 0;
+    if (activeTab === "create") {
+      requiredBodyH = createMeasureRef.current?.scrollHeight || 820;
+    } else {
+      const fixedTopH = tabFixedHeaderRef.current?.offsetHeight || 160;
+      const minTableAreaH = activeTab === "monitoring" ? 360 : 300;
+      requiredBodyH = fixedTopH + minTableAreaH;
+    }
+
+    const totalRequiredH = headerH + bannerH + footerH + bodyChromeY + requiredBodyH;
+    const scaleByH = (availH - 2) / Math.max(1, totalRequiredH);
+    const rawScale = Math.min(1, scaleByW, scaleByH);
+    const clamped = Math.max(0.24, Math.min(1, Math.floor(rawScale * 1000) / 1000));
+
+    const sig = `${availW}x${availH}:${activeTab}:${moduleType}:${clientType}:${items.length}:${totals.vatBreakdown.length}:${Boolean(banner)}:${Boolean(workspaceError)}:${Boolean(activeDraftId)}:${documentType}:${Boolean(linkedOrderNumber)}:${Boolean(activeCompanyCfg?.realIssuingEnabled)}:${activeModuleProducts.length}`;
+    if (fitScaleLoopGuardRef.current.sig !== sig) {
+      fitScaleLoopGuardRef.current = { sig, steps: 0 };
+    }
+
+    setFitScale((prev) => {
+      if (Math.abs(prev - clamped) < 0.004) return prev;
+      if (fitScaleLoopGuardRef.current.steps >= 3) {
+        return Math.min(prev, clamped);
+      }
+      fitScaleLoopGuardRef.current.steps += 1;
+      return clamped;
+    });
+  }, [
+    isOpen,
+    fitScale,
+    viewportSize.w,
+    viewportSize.h,
+    activeTab,
+    moduleType,
+    clientType,
+    items.length,
+    totals.vatBreakdown.length,
+    banner,
+    workspaceError,
+    activeDraftId,
+    documentType,
+    linkedOrderNumber,
+    activeCompanyCfg?.realIssuingEnabled,
+    activeModuleProducts.length,
+  ]);
+
   if (!isOpen) return null;
 
   const isOptical = moduleType === "optical";
@@ -1502,17 +1608,35 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[80] flex items-center justify-center p-2 sm:p-4 bg-slate-950/65 backdrop-blur-sm">
+      <div className="fixed inset-0 z-[80] flex items-center justify-center p-2 sm:p-4 bg-slate-950/65 backdrop-blur-sm overflow-hidden">
         <motion.div
-          initial={{ opacity: 0, scale: 0.98 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.98 }}
+          ref={modalBoxRef}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
-          className={`w-full h-full flex flex-col rounded-2xl border shadow-2xl overflow-hidden ${surfaceCls}`}
+          className={`w-full h-full relative rounded-2xl border shadow-2xl overflow-hidden ${surfaceCls}`}
         >
+          <div
+            style={
+              viewportSize.w > 0 && viewportSize.h > 0
+                ? {
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    width: `${100 / fitScale}%`,
+                    height: `${100 / fitScale}%`,
+                    transform: fitScale < 0.999 ? `scale(${fitScale})` : undefined,
+                    transformOrigin: "top left",
+                  }
+                : { width: "100%", height: "100%" }
+            }
+            className="flex flex-col overflow-hidden"
+          >
           {/* Top Header */}
           <div
-            className={`relative pl-4 sm:pl-6 pr-14 sm:pr-16 py-3.5 border-b flex flex-wrap items-center justify-between gap-3 ${
+            ref={headerRef}
+            className={`relative pl-4 sm:pl-6 pr-16 sm:pr-18 py-2.5 border-b flex flex-wrap items-center justify-between gap-3 shrink-0 ${
               darkMode ? "bg-slate-900 border-slate-800" : "bg-slate-50/90 border-slate-200"
             }`}
           >
@@ -1527,10 +1651,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 <Receipt className="w-5 h-5" />
               </div>
               <div>
-                <h2 className="text-base sm:text-lg font-bold leading-tight">
+                <h2 className="text-lg sm:text-xl font-bold leading-tight">
                   Modul Facturare — Ochelari &amp; Consultații
                 </h2>
-                <p className={`text-xs ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
+                <p className={`text-sm ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
                   Facturare separată pe firmă, TVA individual pe fiecare produs și catalog memorat
                 </p>
               </div>
@@ -1541,7 +1665,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab("create")}
-                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors ${
+                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition-colors ${
                   activeTab === "create"
                     ? isOptical
                       ? "bg-teal-600 text-white shadow-sm"
@@ -1558,7 +1682,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab("drafts")}
-                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors ${
+                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition-colors ${
                   activeTab === "drafts"
                     ? "bg-indigo-600 text-white shadow-sm"
                     : darkMode
@@ -1573,7 +1697,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab("history")}
-                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors ${
+                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition-colors ${
                   activeTab === "history"
                     ? "bg-slate-800 text-white dark:bg-slate-100 dark:text-slate-900 shadow-sm"
                     : darkMode
@@ -1588,7 +1712,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab("monitoring")}
-                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors ${
+                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition-colors ${
                   activeTab === "monitoring"
                     ? "bg-sky-600 text-white shadow-sm"
                     : darkMode
@@ -1603,7 +1727,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab("catalog")}
-                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors ${
+                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition-colors ${
                   activeTab === "catalog"
                     ? "bg-amber-600 text-white shadow-sm"
                     : darkMode
@@ -1620,7 +1744,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 onClick={() => loadDataFromFirestore()}
                 disabled={isLoadingData}
                 title="Reîmprospătează din baza de date"
-                className={`p-2 rounded-lg transition-colors ${
+                className={`p-2.5 rounded-lg transition-colors ${
                   darkMode
                     ? "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
                     : "text-slate-500 hover:bg-slate-200/70 hover:text-slate-800"
@@ -1635,7 +1759,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               onClick={onClose}
               aria-label="Închide"
               title="Închide"
-              className="absolute top-3 right-3 sm:top-3.5 sm:right-4 p-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition-colors"
+              className="absolute top-2.5 right-3 sm:top-3 sm:right-4 p-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
@@ -1644,7 +1768,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           {/* Inline Notification Banner */}
           {banner && (
             <div
-              className={`px-4 sm:px-6 py-2.5 text-xs sm:text-sm font-medium flex items-center justify-between gap-2 border-b ${
+              ref={bannerRef}
+              className={`px-4 sm:px-6 py-2 text-sm font-medium flex items-center justify-between gap-2 border-b shrink-0 ${
                 banner.type === "success"
                   ? "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-800"
                   : banner.type === "error"
@@ -1670,20 +1795,20 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
             </div>
           )}
 
-          {/* Main Scrollable Content */}
-          <div className="flex-1 w-full min-w-0 overflow-y-auto [scrollbar-gutter:stable] p-4 sm:p-6 space-y-5">
+          {/* Main Zoom-Fit Content Area (zero vertical or horizontal scrollbars on modal) */}
+          <div className="flex-1 w-full min-w-0 min-h-0 overflow-hidden px-4 sm:px-5 py-3 flex flex-col">
             {/* ==================== TAB 1: CREATE / EDIT INVOICE ==================== */}
             {activeTab === "create" && (
-              <>
+              <div ref={createMeasureRef} className="flex flex-col gap-3 w-full min-w-0">
                 {workspaceError && (
-                  <div className="p-3 rounded-xl border bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/35 dark:border-rose-800 dark:text-rose-200 text-xs flex items-center gap-2">
+                  <div className="p-2.5 rounded-xl border bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/35 dark:border-rose-800 dark:text-rose-200 text-sm flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0" />
                     <span>{workspaceError}</span>
                   </div>
                 )}
 
                 {activeCompanyCfg && !activeCompanyCfg.realIssuingEnabled && (
-                  <div className="p-3 rounded-xl border bg-amber-50 border-amber-300 text-amber-950 dark:bg-amber-950/35 dark:border-amber-800 dark:text-amber-100 text-xs flex items-center gap-2">
+                  <div className="px-3.5 py-2 rounded-xl border bg-amber-50 border-amber-300 text-amber-950 dark:bg-amber-950/35 dark:border-amber-800 dark:text-amber-100 text-sm flex items-center gap-2">
                     <Lock className="w-4 h-4 text-amber-600 shrink-0" />
                     <span>
                       <strong>Emiterea reală este dezactivată (mod protejat)</strong> pentru{" "}
@@ -1694,7 +1819,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 )}
 
                 {activeDraftId && (
-                  <div className="p-3 rounded-xl border bg-indigo-50 border-indigo-200 text-indigo-900 dark:bg-indigo-950/35 dark:border-indigo-800 dark:text-indigo-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="px-3.5 py-2 rounded-xl border bg-indigo-50 border-indigo-200 text-indigo-900 dark:bg-indigo-950/35 dark:border-indigo-800 dark:text-indigo-200 flex flex-wrap items-center justify-between gap-2 text-sm">
                     <div className="flex items-center gap-2">
                       <FileText className="w-4 h-4 shrink-0" />
                       <span>
@@ -1704,7 +1829,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     <button
                       type="button"
                       onClick={() => resetFormForModule(moduleType)}
-                      className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold text-[11px] hover:bg-indigo-700"
+                      className="px-3 py-1 rounded-lg bg-indigo-600 text-white font-bold text-xs sm:text-sm hover:bg-indigo-700"
                     >
                       Document nou
                     </button>
@@ -1712,7 +1837,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 )}
 
                 {documentType === "storno" && originalInvoiceRef && (
-                  <div className="p-3.5 rounded-xl border bg-amber-50 border-amber-300 text-amber-950 dark:bg-amber-950/35 dark:border-amber-800 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="px-3.5 py-2 rounded-xl border bg-amber-50 border-amber-300 text-amber-950 dark:bg-amber-950/35 dark:border-amber-800 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2 text-sm">
                     <div className="flex items-center gap-2">
                       <RotateCcw className="w-4 h-4 text-amber-600 shrink-0" />
                       <span>
@@ -1724,7 +1849,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     <button
                       type="button"
                       onClick={() => resetFormForModule(moduleType)}
-                      className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-bold text-[11px] hover:bg-amber-700"
+                      className="px-3 py-1 rounded-lg bg-amber-600 text-white font-bold text-xs sm:text-sm hover:bg-amber-700"
                     >
                       Anulează stornarea
                     </button>
@@ -1732,11 +1857,11 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 )}
 
                 {/* Dual Company Module Switcher */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
                     onClick={() => handleSwitchModule("optical")}
-                    className={`text-left p-3.5 rounded-xl border-2 transition-all flex items-start gap-3 ${
+                    className={`text-left px-3.5 py-2.5 rounded-xl border-2 transition-all flex items-center gap-3 ${
                       moduleType === "optical"
                         ? darkMode
                           ? "border-teal-500 bg-teal-950/35 shadow-md"
@@ -1759,18 +1884,18 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold uppercase tracking-wide text-teal-600 dark:text-teal-400">
+                        <span className="text-sm font-bold uppercase tracking-wide text-teal-600 dark:text-teal-400">
                           Modul 1 • Comenzi Ochelari
                         </span>
-                        <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-teal-100 text-teal-800 dark:bg-teal-900/60 dark:text-teal-200">
+                        <span className="text-xs sm:text-sm font-mono font-bold px-2.5 py-0.5 rounded bg-teal-100 text-teal-800 dark:bg-teal-900/60 dark:text-teal-200">
                           Seria {INVOICE_SUPPLIERS.optical.defaultSeries}
                         </span>
                       </div>
-                      <div className="font-bold text-sm mt-0.5 truncate">
+                      <div className="font-bold text-base mt-0.5 truncate">
                         {INVOICE_SUPPLIERS.optical.name}
                       </div>
                       <div
-                        className={`text-[11px] mt-0.5 ${
+                        className={`text-xs sm:text-sm truncate ${
                           darkMode ? "text-slate-400" : "text-slate-600"
                         }`}
                       >
@@ -1783,7 +1908,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleSwitchModule("medical")}
-                    className={`text-left p-3.5 rounded-xl border-2 transition-all flex items-start gap-3 ${
+                    className={`text-left px-3.5 py-2.5 rounded-xl border-2 transition-all flex items-center gap-3 ${
                       moduleType === "medical"
                         ? darkMode
                           ? "border-blue-500 bg-blue-950/35 shadow-md"
@@ -1806,18 +1931,18 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold uppercase tracking-wide text-blue-600 dark:text-blue-400">
+                        <span className="text-sm font-bold uppercase tracking-wide text-blue-600 dark:text-blue-400">
                           Modul 2 • Consultații Oftalmologice
                         </span>
-                        <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200">
+                        <span className="text-xs sm:text-sm font-mono font-bold px-2.5 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200">
                           Seria {INVOICE_SUPPLIERS.medical.defaultSeries}
                         </span>
                       </div>
-                      <div className="font-bold text-sm mt-0.5 truncate">
+                      <div className="font-bold text-base mt-0.5 truncate">
                         {INVOICE_SUPPLIERS.medical.name}
                       </div>
                       <div
-                        className={`text-[11px] mt-0.5 ${
+                        className={`text-xs sm:text-sm truncate ${
                           darkMode ? "text-slate-400" : "text-slate-600"
                         }`}
                       >
@@ -1829,10 +1954,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 </div>
 
                 {/* Active Supplier Legal Details + Invoice Metadata */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div className="grid grid-cols-12 gap-3">
                   {/* Supplier Legal Card */}
                   <div
-                    className={`lg:col-span-5 p-4 rounded-xl border ${
+                    className={`col-span-5 px-4 py-3 rounded-xl border ${
                       isOptical
                         ? darkMode
                           ? "bg-teal-950/20 border-teal-800/60"
@@ -1842,9 +1967,9 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                           : "bg-blue-50/50 border-blue-200"
                     }`}
                   >
-                    <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center justify-between mb-1.5">
                       <span
-                        className={`text-[11px] font-bold uppercase tracking-wider ${
+                        className={`text-xs sm:text-sm font-bold uppercase tracking-wider ${
                           isOptical
                             ? "text-teal-700 dark:text-teal-300"
                             : "text-blue-700 dark:text-blue-300"
@@ -1853,7 +1978,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                         Date Furnizor (Emitent)
                       </span>
                       <span
-                        className={`text-[11px] px-2 py-0.5 rounded font-semibold ${
+                        className={`text-xs px-2.5 py-0.5 rounded font-semibold ${
                           supplier.isVatPayer
                             ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300"
                             : "bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300"
@@ -1862,29 +1987,29 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                         {supplier.isVatPayer ? "Plătitor de TVA" : "Neplătitor TVA / Scutit"}
                       </span>
                     </div>
-                    <div className="text-sm font-bold">{supplier.name}</div>
+                    <div className="text-base font-bold truncate">{supplier.name}</div>
                     <div
-                      className={`mt-1.5 text-xs space-y-1 ${
+                      className={`mt-1 text-sm space-y-0.5 ${
                         darkMode ? "text-slate-300" : "text-slate-700"
                       }`}
                     >
-                      <div>
+                      <div className="truncate">
                         <span className="opacity-70">Reg. com.:</span>{" "}
                         <strong>{supplier.regCom}</strong> &nbsp;|&nbsp;{" "}
                         <span className="opacity-70">CIF:</span> <strong>{supplier.cif}</strong>
                       </div>
-                      <div>
+                      <div className="truncate" title={supplier.address}>
                         <span className="opacity-70">Adresa:</span> {supplier.address}
                       </div>
-                      <div>
+                      <div className="truncate">
                         <span className="opacity-70">IBAN (RON):</span>{" "}
                         <span className="font-mono font-semibold">{supplier.iban}</span>
                       </div>
-                      <div>
+                      <div className="truncate">
                         <span className="opacity-70">Banca:</span> {supplier.bank}
                         {supplier.swift ? ` • SWIFT: ${supplier.swift}` : ""}
                       </div>
-                      <div>
+                      <div className="truncate">
                         <span className="opacity-70">Tel.:</span> {supplier.phone}
                         {supplier.email ? ` • Email: ${supplier.email}` : ""}
                       </div>
@@ -1892,42 +2017,42 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                   </div>
 
                   {/* Invoice Meta Fields */}
-                  <div className={`lg:col-span-7 p-4 rounded-xl border ${subSurfaceCls}`}>
-                    <div className="flex items-center justify-between mb-3">
-                      <span className="text-xs font-bold uppercase tracking-wider opacity-75">
+                  <div className={`col-span-7 px-4 py-3 rounded-xl border ${subSurfaceCls}`}>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-sm font-bold uppercase tracking-wider opacity-80">
                         Detalii Document Factură (Numerotare Atomică Server)
                       </span>
                       {(activeDraftId || lastIssuedNumber) && (
                         <button
                           type="button"
                           onClick={() => resetFormForModule(moduleType)}
-                          className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
+                          className="text-sm font-semibold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
                         >
-                          <RotateCcw className="w-3.5 h-3.5" /> Factură nouă
+                          <RotateCcw className="w-4 h-4" /> Factură nouă
                         </button>
                       )}
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="grid grid-cols-4 gap-3">
                       <div>
-                        <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
                           Serie (server)
                         </label>
                         <div
                           title="Seria este preluată exclusiv din configurarea societății din optical-facturare"
-                          className={`w-full px-2.5 py-1.5 rounded-lg border text-sm font-mono font-bold uppercase flex items-center justify-between opacity-90 ${inputCls}`}
+                          className={`w-full px-3 py-2 rounded-lg border text-base font-mono font-bold uppercase flex items-center justify-between opacity-90 ${inputCls}`}
                         >
                           <span>{activeSeries}</span>
-                          <Lock className="w-3.5 h-3.5 opacity-55" />
+                          <Lock className="w-4 h-4 opacity-55" />
                         </div>
                       </div>
                       <div>
-                        <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
                           Număr (atomic)
                         </label>
                         <div
                           title="Numărul este alocat atomic în Firestore (optical-facturare) în momentul emiterii definitive"
-                          className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-mono font-bold flex items-center justify-between opacity-90 ${inputCls}`}
+                          className={`w-full px-3 py-2 rounded-lg border text-sm sm:text-base font-mono font-bold flex items-center justify-between opacity-90 ${inputCls}`}
                         >
                           <span className="truncate">
                             {lastIssuedNumber
@@ -1936,42 +2061,42 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                 ? activeCompanyCfg.counter.nextFormattedPreview || "Alocat atomic"
                                 : "Neconfigurat"}
                           </span>
-                          <Lock className="w-3.5 h-3.5 opacity-55 shrink-0" />
+                          <Lock className="w-4 h-4 opacity-55 shrink-0" />
                         </div>
                       </div>
                       <div>
-                        <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
                           Data emiterii
                         </label>
                         <input
                           type="date"
                           value={issueDate}
                           onChange={(e) => setIssueDate(e.target.value)}
-                          className={`w-full px-2.5 py-1.5 rounded-lg border text-sm ${inputCls}`}
+                          className={`w-full px-3 py-2 rounded-lg border text-base ${inputCls}`}
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
                           Scadență
                         </label>
                         <input
                           type="date"
                           value={dueDate}
                           onChange={(e) => setDueDate(e.target.value)}
-                          className={`w-full px-2.5 py-1.5 rounded-lg border text-sm ${inputCls}`}
+                          className={`w-full px-3 py-2 rounded-lg border text-base ${inputCls}`}
                         />
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3">
+                    <div className="grid grid-cols-3 gap-3 mt-2.5">
                       <div>
-                        <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
                           Modalitate plată
                         </label>
                         <select
                           value={paymentMethod}
                           onChange={(e) => setPaymentMethod(e.target.value as InvoicePaymentMethod)}
-                          className={`w-full px-2.5 py-1.5 rounded-lg border text-sm ${inputCls}`}
+                          className={`w-full px-3 py-2 rounded-lg border text-base ${inputCls}`}
                         >
                           <option value="Numerar">Numerar</option>
                           <option value="Card">Card</option>
@@ -1980,26 +2105,26 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                         </select>
                       </div>
                       <div>
-                        <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
                           Status încasare
                         </label>
                         <select
                           value={status === "incasata" ? "incasata" : "emisa"}
                           onChange={(e) => setStatus(e.target.value as InvoiceStatus)}
-                          className={`w-full px-2.5 py-1.5 rounded-lg border text-sm ${inputCls}`}
+                          className={`w-full px-3 py-2 rounded-lg border text-base ${inputCls}`}
                         >
                           <option value="incasata">Încasată</option>
                           <option value="emisa">Emisă (neîncasată)</option>
                         </select>
                       </div>
                       <div>
-                        <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
                           Mod calcul prețuri
                         </label>
                         <select
                           value={pricesIncludeVat ? "gross" : "net"}
                           onChange={(e) => setPricesIncludeVat(e.target.value === "gross")}
-                          className={`w-full px-2.5 py-1.5 rounded-lg border text-sm ${inputCls}`}
+                          className={`w-full px-3 py-2 rounded-lg border text-base ${inputCls}`}
                         >
                           <option value="gross">Prețuri CU TVA inclus</option>
                           <option value="net">Prețuri FĂRĂ TVA</option>
@@ -2010,34 +2135,34 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 </div>
 
                 {/* Client / Buyer Section */}
-                <div className={`p-4 rounded-xl border ${subSurfaceCls}`}>
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div className={`px-4 py-3 rounded-xl border ${subSurfaceCls}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-bold uppercase tracking-wider opacity-75">
+                      <span className="text-sm font-bold uppercase tracking-wider opacity-80">
                         Cumpărător / Client
                       </span>
-                      <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 overflow-hidden text-xs">
+                      <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 overflow-hidden text-sm">
                         <button
                           type="button"
                           onClick={() => setClientType("pf")}
-                          className={`px-2.5 py-1 font-semibold flex items-center gap-1 ${
+                          className={`px-3 py-1.5 font-semibold flex items-center gap-1.5 ${
                             clientType === "pf"
                               ? "bg-slate-800 text-white dark:bg-slate-100 dark:text-slate-900"
-                              : "bg-transparent opacity-70 hover:opacity-100"
+                              : "bg-transparent opacity-75 hover:opacity-100"
                           }`}
                         >
-                          <User className="w-3.5 h-3.5" /> Persoană Fizică
+                          <User className="w-4 h-4" /> Persoană Fizică
                         </button>
                         <button
                           type="button"
                           onClick={() => setClientType("pj")}
-                          className={`px-2.5 py-1 font-semibold flex items-center gap-1 ${
+                          className={`px-3 py-1.5 font-semibold flex items-center gap-1.5 ${
                             clientType === "pj"
                               ? "bg-slate-800 text-white dark:bg-slate-100 dark:text-slate-900"
-                              : "bg-transparent opacity-70 hover:opacity-100"
+                              : "bg-transparent opacity-75 hover:opacity-100"
                           }`}
                         >
-                          <Building2 className="w-3.5 h-3.5" /> Firmă (PJ)
+                          <Building2 className="w-4 h-4" /> Firmă (PJ)
                         </button>
                       </div>
                       {clientType === "pj" && (
@@ -2046,16 +2171,16 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                           onClick={handleLookupCompanyFromAnaf}
                           disabled={isLookingUpAnafCui}
                           title="Preia automat denumirea, Reg. Com., adresa, telefonul și emailul din registrul ANAF pe baza CUI-ului introdus"
-                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-colors disabled:opacity-60 ${
+                          className={`px-3 py-1.5 rounded-lg text-sm font-semibold flex items-center gap-1.5 border transition-colors disabled:opacity-60 ${
                             isOptical
                               ? "bg-teal-600 hover:bg-teal-700 text-white border-teal-600"
                               : "bg-blue-600 hover:bg-blue-700 text-white border-blue-600"
                           }`}
                         >
                           {isLookingUpAnafCui ? (
-                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            <RefreshCw className="w-4 h-4 animate-spin" />
                           ) : (
-                            <Search className="w-3.5 h-3.5" />
+                            <Search className="w-4 h-4" />
                           )}
                           {isLookingUpAnafCui ? "Se preia ANAF..." : "Preia date ANAF"}
                         </button>
@@ -2064,8 +2189,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
                     {/* Quick Patient Lookup */}
                     {medicalRecords.length > 0 && (
-                      <div className="relative w-full sm:w-72">
-                        <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 opacity-50" />
+                      <div className="relative w-full sm:w-80">
+                        <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-50" />
                         <input
                           type="text"
                           value={patientSearch}
@@ -2075,7 +2200,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                           }}
                           onFocus={() => setShowPatientDropdown(true)}
                           placeholder="Preia rapid din pacienți (nume / tel / CNP)..."
-                          className={`w-full pl-8 pr-3 py-1.5 rounded-lg border text-xs ${inputCls}`}
+                          className={`w-full pl-9 pr-3 py-1.5 rounded-lg border text-sm ${inputCls}`}
                         />
                         {showPatientDropdown && filteredPatients.length > 0 && (
                           <div
@@ -2100,14 +2225,14 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                   setPatientSearch("");
                                   setShowPatientDropdown(false);
                                 }}
-                                className={`w-full text-left px-3 py-2 text-xs border-b last:border-b-0 transition-colors ${
+                                className={`w-full text-left px-3 py-2 text-sm border-b last:border-b-0 transition-colors ${
                                   darkMode
                                     ? "border-slate-800 hover:bg-slate-800"
                                     : "border-slate-100 hover:bg-slate-50"
                                 }`}
                               >
                                 <div className="font-semibold">{rec.patientName}</div>
-                                <div className="opacity-70 text-[11px]">
+                                <div className="opacity-70 text-xs">
                                   {[rec.patientPhone, rec.patientCnp].filter(Boolean).join(" • ")}
                                 </div>
                               </button>
@@ -2118,9 +2243,9 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div className="sm:col-span-2">
-                      <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                  <div className="grid grid-cols-4 gap-3">
+                    <div className="col-span-2">
+                      <label className="block text-sm font-semibold mb-1 opacity-85">
                         {clientType === "pj" ? "Denumire Firmă *" : "Nume și Prenume Client *"}
                       </label>
                       <input
@@ -2130,11 +2255,11 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                         placeholder={
                           clientType === "pj" ? "ex: S.C. EXEMPLU S.R.L." : "ex: Popescu Ion"
                         }
-                        className={`w-full px-3 py-1.5 rounded-lg border text-sm ${inputCls}`}
+                        className={`w-full px-3 py-2 rounded-lg border text-base ${inputCls}`}
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                      <label className="block text-sm font-semibold mb-1 opacity-85">
                         {clientType === "pj" ? "CIF / CUI" : "CNP (opțional)"}
                       </label>
                       <input
@@ -2148,12 +2273,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                           }
                         }}
                         placeholder={clientType === "pj" ? "RO12345678" : "CNP"}
-                        className={`w-full px-3 py-1.5 rounded-lg border text-sm ${inputCls}`}
+                        className={`w-full px-3 py-2 rounded-lg border text-base ${inputCls}`}
                       />
                     </div>
                     {clientType === "pj" ? (
                       <div>
-                        <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
                           Reg. Com.
                         </label>
                         <input
@@ -2161,12 +2286,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                           value={clientRegCom}
                           onChange={(e) => setClientRegCom(e.target.value)}
                           placeholder="J03/..."
-                          className={`w-full px-3 py-1.5 rounded-lg border text-sm ${inputCls}`}
+                          className={`w-full px-3 py-2 rounded-lg border text-base ${inputCls}`}
                         />
                       </div>
                     ) : (
                       <div>
-                        <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
                           Telefon
                         </label>
                         <input
@@ -2174,13 +2299,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                           value={clientPhone}
                           onChange={(e) => setClientPhone(e.target.value)}
                           placeholder="07xx..."
-                          className={`w-full px-3 py-1.5 rounded-lg border text-sm ${inputCls}`}
+                          className={`w-full px-3 py-2 rounded-lg border text-base ${inputCls}`}
                         />
                       </div>
                     )}
 
-                    <div className="sm:col-span-2">
-                      <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                    <div className="col-span-2">
+                      <label className="block text-sm font-semibold mb-1 opacity-85">
                         Adresă
                       </label>
                       <input
@@ -2188,13 +2313,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                         value={clientAddress}
                         onChange={(e) => setClientAddress(e.target.value)}
                         placeholder="Localitate, stradă, nr..."
-                        className={`w-full px-3 py-1.5 rounded-lg border text-sm ${inputCls}`}
+                        className={`w-full px-3 py-2 rounded-lg border text-base ${inputCls}`}
                       />
                     </div>
 
                     {clientType === "pj" && (
                       <div>
-                        <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
                           Telefon
                         </label>
                         <input
@@ -2202,13 +2327,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                           value={clientPhone}
                           onChange={(e) => setClientPhone(e.target.value)}
                           placeholder="07xx..."
-                          className={`w-full px-3 py-1.5 rounded-lg border text-sm ${inputCls}`}
+                          className={`w-full px-3 py-2 rounded-lg border text-base ${inputCls}`}
                         />
                       </div>
                     )}
 
                     <div>
-                      <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                      <label className="block text-sm font-semibold mb-1 opacity-85">
                         Email (opțional)
                       </label>
                       <input
@@ -2216,20 +2341,20 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                         value={clientEmail}
                         onChange={(e) => setClientEmail(e.target.value)}
                         placeholder="client@email.ro"
-                        className={`w-full px-3 py-1.5 rounded-lg border text-sm ${inputCls}`}
+                        className={`w-full px-3 py-2 rounded-lg border text-base ${inputCls}`}
                       />
                     </div>
 
                     {linkedOrderNumber && (
                       <div>
-                        <label className="block text-[11px] font-semibold mb-1 opacity-80">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
                           Nr. Comandă asociată
                         </label>
                         <input
                           type="text"
                           value={linkedOrderNumber}
                           onChange={(e) => setLinkedOrderNumber(e.target.value)}
-                          className={`w-full px-3 py-1.5 rounded-lg border text-sm font-mono ${inputCls}`}
+                          className={`w-full px-3 py-2 rounded-lg border text-base font-mono ${inputCls}`}
                         />
                       </div>
                     )}
@@ -2237,52 +2362,52 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 </div>
 
                 {/* Quick-Add Memorized Products Bar */}
-                <div className={`p-3.5 rounded-xl border ${subSurfaceCls}`}>
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <div className={`px-4 py-2.5 rounded-xl border ${subSurfaceCls}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                     <div className="flex items-center gap-2">
                       <Package className="w-4 h-4 text-amber-500" />
-                      <span className="text-xs font-bold uppercase tracking-wider">
+                      <span className="text-sm font-bold uppercase tracking-wider">
                         Adăugare rapidă din produse/servicii memorate ({activeModuleProducts.length})
                       </span>
                     </div>
-                    <div className="relative w-full sm:w-64">
-                      <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 opacity-50" />
+                    <div className="relative w-full sm:w-72">
+                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-50" />
                       <input
                         type="text"
                         value={quickProductSearch}
                         onChange={(e) => setQuickProductSearch(e.target.value)}
                         placeholder="Caută produs memorat..."
-                        className={`w-full pl-8 pr-2.5 py-1 rounded-lg border text-xs ${inputCls}`}
+                        className={`w-full pl-9 pr-3 py-1.5 rounded-lg border text-sm ${inputCls}`}
                       />
                     </div>
                   </div>
 
                   {activeModuleProducts.length === 0 ? (
-                    <p className="text-xs opacity-65">
+                    <p className="text-sm opacity-75">
                       Nu există încă produse memorate pentru{" "}
                       {isOptical ? "Ochelari" : "Consultații"}. Adăugați produse în tabelul de mai
                       jos — acestea se vor memora automat cu cota lor de TVA la salvarea facturii!
                     </p>
                   ) : (
-                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-1">
                       {activeModuleProducts.map((prod) => (
                         <button
                           key={prod.id || prod.name}
                           type="button"
                           onClick={() => handleInsertProductFromCatalog(prod)}
-                          className={`px-2.5 py-1 rounded-lg border text-xs flex items-center gap-1.5 transition-colors ${
+                          className={`px-3 py-1.5 rounded-lg border text-sm flex items-center gap-1.5 transition-colors ${
                             darkMode
                               ? "bg-slate-800 border-slate-700 hover:border-teal-500 text-slate-200"
                               : "bg-white border-slate-200 hover:border-teal-500 text-slate-800 shadow-xs"
                           }`}
                         >
-                          <Plus className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                          <span className="font-medium truncate max-w-[200px]">{prod.name}</span>
-                          <span className="text-[11px] font-mono opacity-75">
+                          <Plus className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+                          <span className="font-medium truncate max-w-[220px]">{prod.name}</span>
+                          <span className="text-xs sm:text-sm font-mono opacity-80">
                             {formatMoney(prod.defaultPrice)} RON
                           </span>
                           <span
-                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                            className={`text-xs font-bold px-2 py-0.5 rounded ${
                               prod.vatRate > 0
                                 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200"
                                 : "bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300"
@@ -2298,45 +2423,45 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
                 {/* Line Items Table (Each product has its own VAT %) */}
                 <div className={`rounded-xl border overflow-hidden ${subSurfaceCls}`}>
-                  <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold uppercase tracking-wider">
+                  <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-bold uppercase tracking-wider">
                       Produse / Servicii pe Factură (TVA individual per rând)
                     </span>
                     <button
                       type="button"
                       onClick={handleAddLine}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold text-white flex items-center gap-1.5 shadow-sm transition-colors ${
+                      className={`px-3.5 py-1.5 rounded-lg text-sm font-semibold text-white flex items-center gap-1.5 shadow-sm transition-colors ${
                         isOptical
                           ? "bg-teal-600 hover:bg-teal-700"
                           : "bg-blue-600 hover:bg-blue-700"
                       }`}
                     >
-                      <Plus className="w-3.5 h-3.5" /> Adaugă produs / serviciu
+                      <Plus className="w-4 h-4" /> Adaugă produs / serviciu
                     </button>
                   </div>
 
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs">
-                      <thead>
+                  <div className="max-h-[255px] overflow-y-auto overflow-x-hidden">
+                    <table className="w-full table-fixed text-sm">
+                      <thead className="sticky top-0 z-10">
                         <tr
-                          className={`border-b text-left ${
+                          className={`border-b text-left text-xs sm:text-sm ${
                             darkMode
-                              ? "bg-slate-800/90 border-slate-700 text-slate-300"
-                              : "bg-slate-100/90 border-slate-200 text-slate-600"
+                              ? "bg-slate-800 border-slate-700 text-slate-300"
+                              : "bg-slate-100 border-slate-200 text-slate-700"
                           }`}
                         >
-                          <th className="py-2 px-2.5 w-8 text-center">#</th>
-                          <th className="py-2 px-2.5 min-w-[210px]">Denumire produs / serviciu</th>
-                          <th className="py-2 px-2 w-20">U.M.</th>
-                          <th className="py-2 px-2 w-20 text-right">Cant.</th>
-                          <th className="py-2 px-2 w-28 text-right">
+                          <th className="py-2 px-2 w-[3%] text-center">#</th>
+                          <th className="py-2 px-2 w-[28%]">Denumire produs / serviciu</th>
+                          <th className="py-2 px-1.5 w-[7%]">U.M.</th>
+                          <th className="py-2 px-1.5 w-[7%] text-right">Cant.</th>
+                          <th className="py-2 px-1.5 w-[11%] text-right">
                             {pricesIncludeVat ? "Preț (cu TVA)" : "Preț (fără TVA)"}
                           </th>
-                          <th className="py-2 px-2 w-28 text-center">TVA %</th>
-                          <th className="py-2 px-2 w-24 text-right">Fără TVA</th>
-                          <th className="py-2 px-2 w-20 text-right">TVA</th>
-                          <th className="py-2 px-2 w-24 text-right">Total RON</th>
-                          <th className="py-2 px-2 w-20 text-center">Acțiuni</th>
+                          <th className="py-2 px-1.5 w-[13%] text-center">TVA %</th>
+                          <th className="py-2 px-2 w-[8%] text-right">Fără TVA</th>
+                          <th className="py-2 px-2 w-[7%] text-right">TVA</th>
+                          <th className="py-2 px-2 w-[9%] text-right">Total RON</th>
+                          <th className="py-2 px-2 w-[7%] text-center">Acțiuni</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-700/70">
@@ -2353,10 +2478,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                 darkMode ? "hover:bg-slate-800/40" : "hover:bg-white/80"
                               }
                             >
-                              <td className="py-2 px-2 text-center font-semibold opacity-60">
+                              <td className="py-1.5 px-2 text-center font-semibold opacity-65">
                                 {index + 1}
                               </td>
-                              <td className="py-2 px-2">
+                              <td className="py-1.5 px-2">
                                 <input
                                   type="text"
                                   value={line.name}
@@ -2368,16 +2493,16 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                       ? "ex: Ramă ochelari / Lentile / Soluție curățare..."
                                       : "ex: Consultație oftalmologică / OCT / Câmp vizual..."
                                   }
-                                  className={`w-full px-2.5 py-1.5 rounded-lg border text-xs ${inputCls}`}
+                                  className={`w-full px-3 py-1.5 rounded-lg border text-sm sm:text-base ${inputCls}`}
                                 />
                               </td>
-                              <td className="py-2 px-1.5">
+                              <td className="py-1.5 px-1.5">
                                 <select
                                   value={STANDARD_UNITS.includes(line.unit) ? line.unit : "buc"}
                                   onChange={(e) =>
                                     handleUpdateLine(line.id, { unit: e.target.value })
                                   }
-                                  className={`w-full px-1.5 py-1.5 rounded-lg border text-xs ${inputCls}`}
+                                  className={`w-full px-2 py-1.5 rounded-lg border text-sm sm:text-base ${inputCls}`}
                                 >
                                   {STANDARD_UNITS.map((u) => (
                                     <option key={u} value={u}>
@@ -2386,7 +2511,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                   ))}
                                 </select>
                               </td>
-                              <td className="py-2 px-1.5">
+                              <td className="py-1.5 px-1.5">
                                 <input
                                   type="number"
                                   min={0.01}
@@ -2397,10 +2522,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                       quantity: Math.max(0, Number(e.target.value) || 0),
                                     })
                                   }
-                                  className={`w-full px-2 py-1.5 rounded-lg border text-xs text-right font-mono ${inputCls}`}
+                                  className={`w-full px-2 py-1.5 rounded-lg border text-sm sm:text-base text-right font-mono ${inputCls}`}
                                 />
                               </td>
-                              <td className="py-2 px-1.5">
+                              <td className="py-1.5 px-1.5">
                                 <input
                                   type="number"
                                   min={0}
@@ -2412,10 +2537,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                       unitPrice: Math.max(0, Number(e.target.value) || 0),
                                     })
                                   }
-                                  className={`w-full px-2 py-1.5 rounded-lg border text-xs text-right font-mono ${inputCls}`}
+                                  className={`w-full px-2 py-1.5 rounded-lg border text-sm sm:text-base text-right font-mono ${inputCls}`}
                                 />
                               </td>
-                              <td className="py-2 px-1.5">
+                              <td className="py-1.5 px-1.5">
                                 <div className="flex items-center gap-1">
                                   <select
                                     value={isCustomVat ? "custom" : String(line.vatRate)}
@@ -2428,7 +2553,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                         });
                                       }
                                     }}
-                                    className={`w-full px-1.5 py-1.5 rounded-lg border text-xs font-semibold ${inputCls}`}
+                                    className={`w-full min-w-0 px-2 py-1.5 rounded-lg border text-sm sm:text-base font-semibold ${inputCls}`}
                                   >
                                     {STANDARD_VAT_RATES.map((r) => (
                                       <option key={r} value={String(r)}>
@@ -2452,21 +2577,21 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                           ),
                                         })
                                       }
-                                      className={`w-14 px-1.5 py-1.5 rounded-lg border text-xs text-right font-mono ${inputCls}`}
+                                      className={`w-16 shrink-0 px-1.5 py-1.5 rounded-lg border text-sm sm:text-base text-right font-mono ${inputCls}`}
                                     />
                                   )}
                                 </div>
                               </td>
-                              <td className="py-2 px-2 text-right font-mono opacity-85">
+                              <td className="py-1.5 px-2 text-right font-mono opacity-90 truncate">
                                 {formatMoney(line.netAmount)}
                               </td>
-                              <td className="py-2 px-2 text-right font-mono opacity-85">
+                              <td className="py-1.5 px-2 text-right font-mono opacity-90 truncate">
                                 {formatMoney(line.vatAmount)}
                               </td>
-                              <td className="py-2 px-2 text-right font-mono font-bold">
+                              <td className="py-1.5 px-2 text-right font-mono font-bold text-base truncate">
                                 {formatMoney(line.totalAmount)}
                               </td>
-                              <td className="py-2 px-2">
+                              <td className="py-1.5 px-2">
                                 <div className="flex items-center justify-center gap-1">
                                   <button
                                     type="button"
@@ -2506,20 +2631,20 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                   </div>
 
                   {/* Auto-memorize toggle bar */}
-                  <div className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-2 text-xs cursor-pointer select-none">
+                  <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 text-sm cursor-pointer select-none">
                       <input
                         type="checkbox"
                         checked={autoSaveNewProducts}
                         onChange={(e) => setAutoSaveNewProducts(e.target.checked)}
-                        className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                        className="w-4 h-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
                       />
                       <span className="font-medium">
                         Memorează automat produsele/serviciile noi (cu prețul și TVA-ul lor) pentru
                         facturile viitoare
                       </span>
                     </label>
-                    <span className="text-[11px] opacity-65">
+                    <span className="text-sm opacity-75">
                       Serie server:{" "}
                       <strong className="font-mono">
                         {activeSeries} ({activeCompanyCfg?.counter.nextFormattedPreview || "alocat atomic"})
@@ -2529,11 +2654,11 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 </div>
 
                 {/* Notes + VAT Breakdown + Grand Totals */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div className="grid grid-cols-12 gap-3">
                   {/* Left: Notes & VAT Breakdown */}
-                  <div className="lg:col-span-7 space-y-3">
+                  <div className="col-span-7 space-y-2.5">
                     <div>
-                      <label className="block text-xs font-semibold mb-1 opacity-80">
+                      <label className="block text-sm font-semibold mb-1 opacity-85">
                         Observații / Mențiuni pe factură (opțional)
                       </label>
                       <textarea
@@ -2541,16 +2666,16 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                         value={notes}
                         onChange={(e) => setNotes(e.target.value)}
                         placeholder="ex: Conform comenzii nr..., termen garanție, medic examinator..."
-                        className={`w-full px-3 py-2 rounded-xl border text-xs ${inputCls}`}
+                        className={`w-full px-3 py-2 rounded-xl border text-base ${inputCls}`}
                       />
                     </div>
 
                     {totals.vatBreakdown.length > 0 && (
                       <div className={`p-3 rounded-xl border ${subSurfaceCls}`}>
-                        <div className="text-[11px] font-bold uppercase tracking-wider opacity-70 mb-2">
+                        <div className="text-xs sm:text-sm font-bold uppercase tracking-wider opacity-75 mb-1.5">
                           Defalcare pe cote de TVA
                         </div>
-                        <div className="grid grid-cols-4 gap-2 text-[11px] font-semibold opacity-70 pb-1 border-b border-slate-200 dark:border-slate-700">
+                        <div className="grid grid-cols-4 gap-2 text-xs sm:text-sm font-semibold opacity-75 pb-1 border-b border-slate-200 dark:border-slate-700">
                           <div>Cotă TVA</div>
                           <div className="text-right">Bază impozabilă</div>
                           <div className="text-right">Valoare TVA</div>
@@ -2559,7 +2684,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                         {totals.vatBreakdown.map((vb) => (
                           <div
                             key={vb.rate}
-                            className="grid grid-cols-4 gap-2 text-xs py-1 font-mono"
+                            className="grid grid-cols-4 gap-2 text-sm py-1 font-mono"
                           >
                             <div className="font-bold">{vb.rate}%</div>
                             <div className="text-right">{formatMoney(vb.baseNet)} RON</div>
@@ -2575,7 +2700,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
                   {/* Right: Totals Card */}
                   <div
-                    className={`lg:col-span-5 p-4 rounded-xl border flex flex-col justify-between ${
+                    className={`col-span-5 px-4 py-3 rounded-xl border flex flex-col justify-between ${
                       isOptical
                         ? darkMode
                           ? "bg-teal-950/30 border-teal-800"
@@ -2585,23 +2710,23 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                           : "bg-blue-50/70 border-blue-200"
                     }`}
                   >
-                    <div className="space-y-2 text-sm">
+                    <div className="space-y-1.5 text-base">
                       <div className="flex items-center justify-between">
-                        <span className="opacity-75">Total fără TVA:</span>
+                        <span className="opacity-80">Total fără TVA:</span>
                         <span className="font-mono font-semibold">
                           {formatMoney(totals.subtotalNet)} RON
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="opacity-75">Total TVA:</span>
+                        <span className="opacity-80">Total TVA:</span>
                         <span className="font-mono font-semibold">
                           {formatMoney(totals.totalVat)} RON
                         </span>
                       </div>
-                      <div className="pt-2.5 mt-2 border-t border-slate-300/70 dark:border-slate-700 flex items-center justify-between">
-                        <span className="text-base font-bold">TOTAL DE PLATĂ:</span>
+                      <div className="pt-2 mt-1.5 border-t border-slate-300/70 dark:border-slate-700 flex items-center justify-between">
+                        <span className="text-lg font-bold">TOTAL DE PLATĂ:</span>
                         <span
-                          className={`text-xl font-black font-mono ${
+                          className={`text-2xl font-black font-mono ${
                             isOptical
                               ? "text-teal-700 dark:text-teal-300"
                               : "text-blue-700 dark:text-blue-300"
@@ -2613,12 +2738,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     </div>
 
                     {/* Action Buttons */}
-                    <div className="mt-4 pt-3 border-t border-slate-300/60 dark:border-slate-700/70 space-y-2">
+                    <div className="mt-3 pt-2.5 border-t border-slate-300/60 dark:border-slate-700/70 space-y-2">
                       <button
                         type="button"
                         disabled={isSavingDraft || isSaving}
                         onClick={() => void handleSaveDraft()}
-                        className={`w-full px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold border flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 ${
+                        className={`w-full px-3.5 py-2 rounded-xl text-sm sm:text-base font-semibold border flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 ${
                           darkMode
                             ? "bg-indigo-950/50 border-indigo-700 hover:bg-indigo-900/60 text-indigo-200"
                             : "bg-indigo-50 border-indigo-200 hover:bg-indigo-100 text-indigo-800"
@@ -2648,7 +2773,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                               : "Emite factura atomic în optical-facturare și printează"
                           }
                           onClick={() => void handleSaveInvoice("print")}
-                          className={`flex-1 min-w-[155px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-white flex items-center justify-center gap-2 shadow-sm transition-colors disabled:opacity-50 ${
+                          className={`flex-1 min-w-[155px] px-4 py-2.5 rounded-xl text-sm sm:text-base font-bold text-white flex items-center justify-center gap-2 shadow-sm transition-colors disabled:opacity-50 ${
                             isOptical
                               ? "bg-teal-600 hover:bg-teal-700"
                               : "bg-blue-600 hover:bg-blue-700"
@@ -2666,7 +2791,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                             Boolean(activeCompanyCfg && !activeCompanyCfg.realIssuingEnabled)
                           }
                           onClick={() => void handleSaveInvoice("download")}
-                          className={`px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
+                          className={`px-3.5 py-2.5 rounded-xl text-sm sm:text-base font-semibold border flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
                             darkMode
                               ? "bg-slate-800 border-slate-600 hover:bg-slate-700 text-slate-100"
                               : "bg-white border-slate-300 hover:bg-slate-100 text-slate-800"
@@ -2683,7 +2808,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                             Boolean(activeCompanyCfg && !activeCompanyCfg.realIssuingEnabled)
                           }
                           onClick={() => void handleSaveInvoice("save")}
-                          className={`px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
+                          className={`px-3.5 py-2.5 rounded-xl text-sm sm:text-base font-semibold border flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
                             darkMode
                               ? "bg-slate-800 border-slate-600 hover:bg-slate-700 text-slate-100"
                               : "bg-white border-slate-300 hover:bg-slate-100 text-slate-800"
@@ -2695,15 +2820,18 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     </div>
                   </div>
                 </div>
-              </>
+              </div>
             )}
 
             {/* ==================== TAB 1B: DRAFTS (CIORNE) ==================== */}
             {activeTab === "drafts" && (
-              <div className="space-y-4">
-                <div className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${subSurfaceCls}`}>
+              <div className="flex-1 min-h-0 flex flex-col gap-3 w-full min-w-0">
+                <div
+                  ref={tabFixedHeaderRef}
+                  className={`px-4 py-3 rounded-xl border text-sm flex flex-wrap items-center justify-between gap-3 shrink-0 ${subSurfaceCls}`}
+                >
                   <div className="flex items-center gap-2">
-                    <FileText className="w-4 h-4 text-indigo-500 shrink-0" />
+                    <FileText className="w-5 h-5 text-indigo-500 shrink-0" />
                     <span>
                       <strong>Ciornele (Drafts)</strong> sunt stocate separat în{" "}
                       <code>optical-facturare / invoice_drafts</code>, NU consumă numere OFT/OPT și pot fi editate sau șterse liber înainte de emiterea definitivă.
@@ -2715,33 +2843,33 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       resetFormForModule(moduleType);
                       setActiveTab("create");
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shrink-0"
+                    className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shrink-0"
                   >
                     + Ciornă nouă
                   </button>
                 </div>
 
-                <div className={`rounded-xl border overflow-hidden ${subSurfaceCls}`}>
+                <div className={`flex-1 min-h-0 rounded-xl border flex flex-col overflow-hidden ${subSurfaceCls}`}>
                   {drafts.length === 0 ? (
-                    <div className="p-8 text-center text-sm opacity-65">
+                    <div className="p-8 text-center text-base opacity-70">
                       Nu există ciorne salvate. Puteți salva o ciornă din tab-ul „Emitere Factură”.
                     </div>
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-xs">
-                        <thead>
+                    <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+                      <table className="w-full table-fixed text-sm">
+                        <thead className="sticky top-0 z-10">
                           <tr
-                            className={`border-b text-left ${
+                            className={`border-b text-left text-xs sm:text-sm ${
                               darkMode
                                 ? "bg-slate-800 border-slate-700 text-slate-300"
-                                : "bg-slate-100 border-slate-200 text-slate-600"
+                                : "bg-slate-100 border-slate-200 text-slate-700"
                             }`}
                           >
-                            <th className="py-2.5 px-3">Firmă Emitentă</th>
-                            <th className="py-2.5 px-3">Data</th>
-                            <th className="py-2.5 px-3">Client</th>
-                            <th className="py-2.5 px-3 text-right">Total estimat</th>
-                            <th className="py-2.5 px-3 text-right">Acțiuni</th>
+                            <th className="py-2.5 px-3 w-[22%]">Firmă Emitentă</th>
+                            <th className="py-2.5 px-3 w-[13%]">Data</th>
+                            <th className="py-2.5 px-3 w-[32%]">Client</th>
+                            <th className="py-2.5 px-3 w-[16%] text-right">Total estimat</th>
+                            <th className="py-2.5 px-3 w-[17%] text-right">Acțiuni</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200 dark:divide-slate-700/70">
@@ -2754,7 +2882,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                               >
                                 <td className="py-2.5 px-3">
                                   <span
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs sm:text-sm font-semibold ${
                                       isOpt
                                         ? "bg-teal-100 text-teal-800 dark:bg-teal-900/50 dark:text-teal-200"
                                         : "bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200"
@@ -2762,20 +2890,20 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                   >
                                     {isOpt ? "Opticenter Style" : "Optinoe Oftalmo"}
                                   </span>
-                                  <div className="text-[10px] opacity-60 mt-0.5">
+                                  <div className="text-xs opacity-65 mt-0.5">
                                     Fără număr fiscal alocat
                                   </div>
                                 </td>
-                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                <td className="py-2.5 px-3 whitespace-nowrap font-mono">
                                   {draft.issueDate
                                     ? draft.issueDate.split("-").reverse().join(".")
                                     : "-"}
                                 </td>
                                 <td className="py-2.5 px-3">
-                                  <div className="font-semibold">
+                                  <div className="font-semibold truncate">
                                     {draft.clientName || "(Fără client)"}
                                   </div>
-                                  <div className="text-[10px] opacity-65">
+                                  <div className="text-xs opacity-70">
                                     {draft.items?.length || 0} linii
                                   </div>
                                 </td>
@@ -2787,7 +2915,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => handleLoadDraft(draft)}
-                                      className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold"
+                                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold"
                                     >
                                       Deschide
                                     </button>
@@ -2797,14 +2925,14 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                           type="button"
                                           disabled={deletingDraftId === draft.id}
                                           onClick={() => void handleDeleteDraft(draft)}
-                                          className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold disabled:opacity-50"
+                                          className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50"
                                         >
                                           {deletingDraftId === draft.id ? "..." : "Șterge"}
                                         </button>
                                         <button
                                           type="button"
                                           onClick={() => setConfirmDeleteDraftId(null)}
-                                          className="px-1.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-[10px] font-bold"
+                                          className="px-2 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-xs font-bold"
                                         >
                                           Nu
                                         </button>
@@ -2814,7 +2942,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                         type="button"
                                         onClick={() => setConfirmDeleteDraftId(draft.id)}
                                         title="Șterge ciorna"
-                                        className="p-1.5 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                        className="p-2 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                                       >
                                         <Trash2 className="w-4 h-4" />
                                       </button>
@@ -2834,101 +2962,103 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
             {/* ==================== TAB 2: INVOICES HISTORY ==================== */}
             {activeTab === "history" && (
-              <div className="space-y-4">
-                {/* KPI Strip */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className={`p-3.5 rounded-xl border ${subSurfaceCls}`}>
-                    <div className="text-[11px] font-semibold uppercase opacity-70">
-                      Facturi afișate
+              <div className="flex-1 min-h-0 flex flex-col gap-3 w-full min-w-0">
+                <div ref={tabFixedHeaderRef} className="space-y-3 shrink-0">
+                  {/* KPI Strip */}
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className={`px-4 py-3 rounded-xl border ${subSurfaceCls}`}>
+                      <div className="text-xs sm:text-sm font-semibold uppercase opacity-75">
+                        Facturi afișate
+                      </div>
+                      <div className="text-2xl font-bold mt-0.5">
+                        {historyStats.activeCount}{" "}
+                        <span className="text-sm font-normal opacity-70">
+                          active din {historyStats.count}
+                        </span>
+                      </div>
                     </div>
-                    <div className="text-xl font-bold mt-0.5">
-                      {historyStats.activeCount}{" "}
-                      <span className="text-xs font-normal opacity-65">
-                        active din {historyStats.count}
-                      </span>
+                    <div className={`px-4 py-3 rounded-xl border ${subSurfaceCls}`}>
+                      <div className="text-xs sm:text-sm font-semibold uppercase opacity-75">
+                        Total facturat (activ)
+                      </div>
+                      <div className="text-2xl font-bold font-mono mt-0.5 text-teal-600 dark:text-teal-400">
+                        {formatMoney(historyStats.totalIssued)} RON
+                      </div>
                     </div>
-                  </div>
-                  <div className={`p-3.5 rounded-xl border ${subSurfaceCls}`}>
-                    <div className="text-[11px] font-semibold uppercase opacity-70">
-                      Total facturat (activ)
+                    <div className={`px-4 py-3 rounded-xl border ${subSurfaceCls}`}>
+                      <div className="text-xs sm:text-sm font-semibold uppercase opacity-75">
+                        Total încasat
+                      </div>
+                      <div className="text-2xl font-bold font-mono mt-0.5 text-emerald-600 dark:text-emerald-400">
+                        {formatMoney(historyStats.totalCollected)} RON
+                      </div>
                     </div>
-                    <div className="text-xl font-bold font-mono mt-0.5 text-teal-600 dark:text-teal-400">
-                      {formatMoney(historyStats.totalIssued)} RON
-                    </div>
-                  </div>
-                  <div className={`p-3.5 rounded-xl border ${subSurfaceCls}`}>
-                    <div className="text-[11px] font-semibold uppercase opacity-70">
-                      Total încasat
-                    </div>
-                    <div className="text-xl font-bold font-mono mt-0.5 text-emerald-600 dark:text-emerald-400">
-                      {formatMoney(historyStats.totalCollected)} RON
-                    </div>
-                  </div>
-                </div>
-
-                {/* Filters */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {(
-                      [
-                        { id: "all", label: "Toate firmele" },
-                        { id: "optical", label: "Ochelari (Opticenter Style)" },
-                        { id: "medical", label: "Consultații (Optinoe Oftalmo)" },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setHistoryFilterModule(opt.id)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                          historyFilterModule === opt.id
-                            ? "bg-slate-800 text-white dark:bg-slate-100 dark:text-slate-900"
-                            : darkMode
-                              ? "bg-slate-800 text-slate-300 hover:bg-slate-700"
-                              : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
                   </div>
 
-                  <div className="relative w-full sm:w-72">
-                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-50" />
-                    <input
-                      type="text"
-                      value={historySearch}
-                      onChange={(e) => setHistorySearch(e.target.value)}
-                      placeholder="Caută nr. factură, client, CUI, comandă..."
-                      className={`w-full pl-9 pr-3 py-1.5 rounded-lg border text-xs ${inputCls}`}
-                    />
+                  {/* Filters */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: "all", label: "Toate firmele" },
+                          { id: "optical", label: "Ochelari (Opticenter Style)" },
+                          { id: "medical", label: "Consultații (Optinoe Oftalmo)" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setHistoryFilterModule(opt.id)}
+                          className={`px-3.5 py-2 rounded-lg text-sm font-semibold transition-colors ${
+                            historyFilterModule === opt.id
+                              ? "bg-slate-800 text-white dark:bg-slate-100 dark:text-slate-900"
+                              : darkMode
+                                ? "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                                : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="relative w-full sm:w-80">
+                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-50" />
+                      <input
+                        type="text"
+                        value={historySearch}
+                        onChange={(e) => setHistorySearch(e.target.value)}
+                        placeholder="Caută nr. factură, client, CUI, comandă..."
+                        className={`w-full pl-9 pr-3 py-2 rounded-lg border text-sm ${inputCls}`}
+                      />
+                    </div>
                   </div>
                 </div>
 
                 {/* History Table */}
-                <div className={`rounded-xl border overflow-hidden ${subSurfaceCls}`}>
+                <div className={`flex-1 min-h-0 rounded-xl border flex flex-col overflow-hidden ${subSurfaceCls}`}>
                   {filteredHistory.length === 0 ? (
-                    <div className="p-8 text-center text-sm opacity-65">
+                    <div className="p-8 text-center text-base opacity-70">
                       Nu există facturi emise care să corespundă criteriilor selectate.
                     </div>
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-xs">
-                        <thead>
+                    <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+                      <table className="w-full table-fixed text-sm">
+                        <thead className="sticky top-0 z-10">
                           <tr
-                            className={`border-b text-left ${
+                            className={`border-b text-left text-xs sm:text-sm ${
                               darkMode
                                 ? "bg-slate-800 border-slate-700 text-slate-300"
-                                : "bg-slate-100 border-slate-200 text-slate-600"
+                                : "bg-slate-100 border-slate-200 text-slate-700"
                             }`}
                           >
-                            <th className="py-2.5 px-3">Nr. Factură</th>
-                            <th className="py-2.5 px-3">Firmă Emitentă</th>
-                            <th className="py-2.5 px-3">Data</th>
-                            <th className="py-2.5 px-3">Client</th>
-                            <th className="py-2.5 px-3 text-right">Total</th>
-                            <th className="py-2.5 px-3 text-center">Status</th>
-                            <th className="py-2.5 px-3 text-right">Acțiuni</th>
+                            <th className="py-2.5 px-3 w-[15%]">Nr. Factură</th>
+                            <th className="py-2.5 px-3 w-[16%]">Firmă Emitentă</th>
+                            <th className="py-2.5 px-3 w-[10%]">Data</th>
+                            <th className="py-2.5 px-3 w-[23%]">Client</th>
+                            <th className="py-2.5 px-3 w-[13%] text-right">Total</th>
+                            <th className="py-2.5 px-3 w-[10%] text-center">Status</th>
+                            <th className="py-2.5 px-3 w-[13%] text-right">Acțiuni</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200 dark:divide-slate-700/70">
@@ -2946,57 +3076,61 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                       : "hover:bg-white"
                                 }
                               >
-                                <td className="py-2.5 px-3 font-mono font-bold whitespace-nowrap">
-                                  {inv.invoiceNumberFormatted}
-                                  <div className="text-[9px] font-sans font-semibold opacity-65 mt-0.5">
+                                <td className="py-2.5 px-3 font-mono font-bold">
+                                  <div className="truncate">{inv.invoiceNumberFormatted}</div>
+                                  <div className="text-xs font-sans font-semibold opacity-70 mt-0.5 truncate">
                                     {inv.storageSource === "optical_facturare"
                                       ? "optical-facturare"
                                       : "Arhivă istorică (consultare)"}
                                   </div>
                                   {inv.linkedOrderNumber && (
-                                    <div className="text-[10px] font-normal opacity-70">
+                                    <div className="text-xs font-normal opacity-75 truncate">
                                       Cmd: {inv.linkedOrderNumber}
                                     </div>
                                   )}
                                 </td>
                                 <td className="py-2.5 px-3">
                                   <span
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs sm:text-sm font-semibold ${
                                       isOpt
                                         ? "bg-teal-100 text-teal-800 dark:bg-teal-900/50 dark:text-teal-200"
                                         : "bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200"
                                     }`}
                                   >
                                     {isOpt ? (
-                                      <Glasses className="w-3 h-3" />
+                                      <Glasses className="w-3.5 h-3.5 shrink-0" />
                                     ) : (
-                                      <Stethoscope className="w-3 h-3" />
+                                      <Stethoscope className="w-3.5 h-3.5 shrink-0" />
                                     )}
-                                    {isOpt ? "Opticenter Style" : "Optinoe Oftalmo"}
+                                    <span className="truncate">
+                                      {isOpt ? "Opticenter Style" : "Optinoe Oftalmo"}
+                                    </span>
                                   </span>
                                 </td>
-                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                <td className="py-2.5 px-3 whitespace-nowrap font-mono">
                                   {inv.issueDate
                                     ? inv.issueDate.split("-").reverse().join(".")
                                     : "-"}
                                 </td>
                                 <td className="py-2.5 px-3">
-                                  <div className="font-semibold">{inv.clientName}</div>
+                                  <div className="font-semibold truncate" title={inv.clientName}>
+                                    {inv.clientName}
+                                  </div>
                                   {inv.clientCuiOrCnp && (
-                                    <div className="text-[11px] opacity-65">
+                                    <div className="text-xs opacity-70 truncate">
                                       {inv.clientCuiOrCnp}
                                     </div>
                                   )}
                                 </td>
                                 <td className="py-2.5 px-3 text-right font-mono font-bold whitespace-nowrap">
                                   {formatMoney(inv.grandTotal)} RON
-                                  <div className="text-[10px] font-normal opacity-65">
+                                  <div className="text-xs font-normal opacity-70">
                                     TVA: {formatMoney(inv.totalVat)}
                                   </div>
                                 </td>
                                 <td className="py-2.5 px-3 text-center">
                                   <span
-                                    className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                    className={`px-2.5 py-0.5 rounded text-xs sm:text-sm font-semibold ${
                                       inv.status === "incasata"
                                         ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200"
                                         : inv.status === "anulata"
@@ -3015,9 +3149,9 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                   <div className="flex items-center justify-end gap-1">
                                     <span
                                       title="Document fiscal emis definitiv — imutabil (nu poate fi suprascris sau șters)"
-                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-500 dark:text-slate-400 mr-1"
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-500 dark:text-slate-400 mr-0.5"
                                     >
-                                      <Lock className="w-3 h-3" />
+                                      <Lock className="w-3.5 h-3.5" />
                                     </span>
                                     <button
                                       type="button"
@@ -3090,199 +3224,203 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
             {/* ==================== TAB 2B: MONITORING & ANAF ==================== */}
             {activeTab === "monitoring" && (
-              <InvoiceMonitoringPanel
-                darkMode={darkMode}
-                primaryInvoices={invoices.filter((i) => i.storageSource !== "optical_facturare")}
-                logoUrl={clinicConfig?.logoUrl}
-                triggerPdfPrint={triggerPdfPrint}
-                onRefreshPrimary={() => void loadDataFromFirestore()}
-                compactHeader
-              />
+              <div className="flex-1 min-h-0 flex flex-col w-full min-w-0">
+                <InvoiceMonitoringPanel
+                  darkMode={darkMode}
+                  primaryInvoices={invoices.filter((i) => i.storageSource !== "optical_facturare")}
+                  logoUrl={clinicConfig?.logoUrl}
+                  triggerPdfPrint={triggerPdfPrint}
+                  onRefreshPrimary={() => void loadDataFromFirestore()}
+                  compactHeader
+                />
+              </div>
             )}
 
             {/* ==================== TAB 3: SAVED PRODUCTS CATALOG ==================== */}
             {activeTab === "catalog" && (
-              <div className="space-y-4">
-                {/* Add / Edit Memorized Product Form */}
-                <form
-                  onSubmit={handleSaveCatalogProduct}
-                  className={`p-4 rounded-xl border ${subSurfaceCls}`}
-                >
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="text-xs font-bold uppercase tracking-wider">
-                      {editingProductId
-                        ? "Modifică produs / serviciu memorat"
-                        : "Adaugă produs / serviciu nou în catalog (cu TVA individual)"}
-                    </span>
-                    {editingProductId && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingProductId(null);
-                          setProdName("");
-                          setProdPrice("");
-                        }}
-                        className="text-xs text-slate-500 hover:underline"
-                      >
-                        Renunță la editare
-                      </button>
-                    )}
-                  </div>
+              <div className="flex-1 min-h-0 flex flex-col gap-3 w-full min-w-0">
+                <div ref={tabFixedHeaderRef} className="space-y-3 shrink-0">
+                  {/* Add / Edit Memorized Product Form */}
+                  <form
+                    onSubmit={handleSaveCatalogProduct}
+                    className={`p-4 rounded-xl border ${subSurfaceCls}`}
+                  >
+                    <div className="flex items-center justify-between mb-2.5">
+                      <span className="text-sm font-bold uppercase tracking-wider">
+                        {editingProductId
+                          ? "Modifică produs / serviciu memorat"
+                          : "Adaugă produs / serviciu nou în catalog (cu TVA individual)"}
+                      </span>
+                      {editingProductId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingProductId(null);
+                            setProdName("");
+                            setProdPrice("");
+                          }}
+                          className="text-sm text-slate-500 hover:underline"
+                        >
+                          Renunță la editare
+                        </button>
+                      )}
+                    </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
-                    <div className="lg:col-span-4">
-                      <label className="block text-[11px] font-semibold mb-1 opacity-80">
-                        Denumire produs / serviciu *
-                      </label>
+                    <div className="grid grid-cols-12 gap-3">
+                      <div className="col-span-4">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
+                          Denumire produs / serviciu *
+                        </label>
+                        <input
+                          type="text"
+                          value={prodName}
+                          onChange={(e) => setProdName(e.target.value)}
+                          placeholder="ex: Consultație oftalmologică / Ramă / Spray curățare"
+                          className={`w-full px-3 py-2 rounded-lg border text-base ${inputCls}`}
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
+                          Modul / Firmă
+                        </label>
+                        <select
+                          value={prodScope}
+                          onChange={(e) => {
+                            const sc = e.target.value as InvoiceProductScope;
+                            setProdScope(sc);
+                            if (!editingProductId) {
+                              setProdVatRate(sc === "medical" ? "0" : "19");
+                              setProdUnit(sc === "medical" ? "serv" : "buc");
+                            }
+                          }}
+                          className={`w-full px-2.5 py-2 rounded-lg border text-base ${inputCls}`}
+                        >
+                          <option value="optical">Ochelari (Opticenter)</option>
+                          <option value="medical">Consultații (Optinoe)</option>
+                          <option value="both">Ambele firme</option>
+                        </select>
+                      </div>
+                      <div className="col-span-1">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
+                          U.M.
+                        </label>
+                        <select
+                          value={prodUnit}
+                          onChange={(e) => setProdUnit(e.target.value)}
+                          className={`w-full px-2 py-2 rounded-lg border text-base ${inputCls}`}
+                        >
+                          {STANDARD_UNITS.map((u) => (
+                            <option key={u} value={u}>
+                              {u}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="col-span-2">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
+                          Preț implicit (RON)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={prodPrice}
+                          onChange={(e) => setProdPrice(e.target.value)}
+                          placeholder="0.00"
+                          className={`w-full px-3 py-2 rounded-lg border text-base font-mono ${inputCls}`}
+                        />
+                      </div>
+                      <div className="col-span-1">
+                        <label className="block text-sm font-semibold mb-1 opacity-85">
+                          TVA %
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step="0.5"
+                          value={prodVatRate}
+                          onChange={(e) => setProdVatRate(e.target.value)}
+                          className={`w-full px-2.5 py-2 rounded-lg border text-base font-mono ${inputCls}`}
+                        />
+                      </div>
+                      <div className="col-span-2 flex items-end">
+                        <button
+                          type="submit"
+                          className="w-full px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-base font-bold flex items-center justify-center gap-1.5 shadow-sm"
+                        >
+                          <Save className="w-4 h-4" />
+                          <span>{editingProductId ? "Actualizează" : "Memorează"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+
+                  {/* Catalog Filters */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: "all", label: "Toate" },
+                          { id: "optical", label: "Ochelari" },
+                          { id: "medical", label: "Consultații" },
+                          { id: "both", label: "Ambele" },
+                        ] as const
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setCatalogFilterScope(f.id)}
+                          className={`px-3.5 py-2 rounded-lg text-sm font-semibold ${
+                            catalogFilterScope === f.id
+                              ? "bg-amber-600 text-white"
+                              : darkMode
+                                ? "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                                : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="relative w-full sm:w-72">
+                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-50" />
                       <input
                         type="text"
-                        value={prodName}
-                        onChange={(e) => setProdName(e.target.value)}
-                        placeholder="ex: Consultație oftalmologică / Ramă / Spray curățare"
-                        className={`w-full px-3 py-1.5 rounded-lg border text-sm ${inputCls}`}
+                        value={catalogSearch}
+                        onChange={(e) => setCatalogSearch(e.target.value)}
+                        placeholder="Caută în catalog..."
+                        className={`w-full pl-9 pr-3 py-2 rounded-lg border text-sm ${inputCls}`}
                       />
                     </div>
-                    <div className="lg:col-span-2">
-                      <label className="block text-[11px] font-semibold mb-1 opacity-80">
-                        Modul / Firmă
-                      </label>
-                      <select
-                        value={prodScope}
-                        onChange={(e) => {
-                          const sc = e.target.value as InvoiceProductScope;
-                          setProdScope(sc);
-                          if (!editingProductId) {
-                            setProdVatRate(sc === "medical" ? "0" : "19");
-                            setProdUnit(sc === "medical" ? "serv" : "buc");
-                          }
-                        }}
-                        className={`w-full px-2.5 py-1.5 rounded-lg border text-sm ${inputCls}`}
-                      >
-                        <option value="optical">Ochelari (Opticenter)</option>
-                        <option value="medical">Consultații (Optinoe)</option>
-                        <option value="both">Ambele firme</option>
-                      </select>
-                    </div>
-                    <div className="lg:col-span-1">
-                      <label className="block text-[11px] font-semibold mb-1 opacity-80">
-                        U.M.
-                      </label>
-                      <select
-                        value={prodUnit}
-                        onChange={(e) => setProdUnit(e.target.value)}
-                        className={`w-full px-2 py-1.5 rounded-lg border text-sm ${inputCls}`}
-                      >
-                        {STANDARD_UNITS.map((u) => (
-                          <option key={u} value={u}>
-                            {u}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="lg:col-span-2">
-                      <label className="block text-[11px] font-semibold mb-1 opacity-80">
-                        Preț implicit (RON)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={prodPrice}
-                        onChange={(e) => setProdPrice(e.target.value)}
-                        placeholder="0.00"
-                        className={`w-full px-2.5 py-1.5 rounded-lg border text-sm font-mono ${inputCls}`}
-                      />
-                    </div>
-                    <div className="lg:col-span-1">
-                      <label className="block text-[11px] font-semibold mb-1 opacity-80">
-                        TVA %
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        step="0.5"
-                        value={prodVatRate}
-                        onChange={(e) => setProdVatRate(e.target.value)}
-                        className={`w-full px-2 py-1.5 rounded-lg border text-sm font-mono ${inputCls}`}
-                      />
-                    </div>
-                    <div className="lg:col-span-2 flex items-end">
-                      <button
-                        type="submit"
-                        className="w-full px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-bold flex items-center justify-center gap-1.5 shadow-sm"
-                      >
-                        <Save className="w-4 h-4" />
-                        <span>{editingProductId ? "Actualizează" : "Memorează"}</span>
-                      </button>
-                    </div>
-                  </div>
-                </form>
-
-                {/* Catalog Filters */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        { id: "all", label: "Toate" },
-                        { id: "optical", label: "Ochelari" },
-                        { id: "medical", label: "Consultații" },
-                        { id: "both", label: "Ambele" },
-                      ] as const
-                    ).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => setCatalogFilterScope(f.id)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
-                          catalogFilterScope === f.id
-                            ? "bg-amber-600 text-white"
-                            : darkMode
-                              ? "bg-slate-800 text-slate-300 hover:bg-slate-700"
-                              : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="relative w-full sm:w-64">
-                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-50" />
-                    <input
-                      type="text"
-                      value={catalogSearch}
-                      onChange={(e) => setCatalogSearch(e.target.value)}
-                      placeholder="Caută în catalog..."
-                      className={`w-full pl-9 pr-3 py-1.5 rounded-lg border text-xs ${inputCls}`}
-                    />
                   </div>
                 </div>
 
                 {/* Catalog List */}
-                <div className={`rounded-xl border overflow-hidden ${subSurfaceCls}`}>
+                <div className={`flex-1 min-h-0 rounded-xl border flex flex-col overflow-hidden ${subSurfaceCls}`}>
                   {filteredCatalog.length === 0 ? (
-                    <div className="p-8 text-center text-sm opacity-65">
+                    <div className="p-8 text-center text-base opacity-70">
                       Nu există produse memorate încă. Puteți adăuga produse aici sau direct în timp
                       ce emiteți o factură.
                     </div>
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-xs">
-                        <thead>
+                    <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+                      <table className="w-full table-fixed text-sm">
+                        <thead className="sticky top-0 z-10">
                           <tr
-                            className={`border-b text-left ${
+                            className={`border-b text-left text-xs sm:text-sm ${
                               darkMode
                                 ? "bg-slate-800 border-slate-700 text-slate-300"
-                                : "bg-slate-100 border-slate-200 text-slate-600"
+                                : "bg-slate-100 border-slate-200 text-slate-700"
                             }`}
                           >
-                            <th className="py-2.5 px-3">Denumire</th>
-                            <th className="py-2.5 px-3">Modul</th>
-                            <th className="py-2.5 px-3">U.M.</th>
-                            <th className="py-2.5 px-3 text-right">Preț implicit</th>
-                            <th className="py-2.5 px-3 text-center">Cotă TVA</th>
-                            <th className="py-2.5 px-3 text-right">Acțiuni</th>
+                            <th className="py-2.5 px-3 w-[34%]">Denumire</th>
+                            <th className="py-2.5 px-3 w-[14%]">Modul</th>
+                            <th className="py-2.5 px-3 w-[8%]">U.M.</th>
+                            <th className="py-2.5 px-3 w-[14%] text-right">Preț implicit</th>
+                            <th className="py-2.5 px-3 w-[10%] text-center">Cotă TVA</th>
+                            <th className="py-2.5 px-3 w-[20%] text-right">Acțiuni</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200 dark:divide-slate-700/70">
@@ -3291,10 +3429,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                               key={prod.id}
                               className={darkMode ? "hover:bg-slate-800/40" : "hover:bg-white"}
                             >
-                              <td className="py-2.5 px-3 font-semibold">{prod.name}</td>
+                              <td className="py-2.5 px-3 font-semibold truncate" title={prod.name}>
+                                {prod.name}
+                              </td>
                               <td className="py-2.5 px-3">
                                 <span
-                                  className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                  className={`px-2.5 py-0.5 rounded text-xs sm:text-sm font-semibold ${
                                     prod.moduleType === "optical"
                                       ? "bg-teal-100 text-teal-800 dark:bg-teal-900/50 dark:text-teal-200"
                                       : prod.moduleType === "medical"
@@ -3310,7 +3450,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                 </span>
                               </td>
                               <td className="py-2.5 px-3">{prod.unit}</td>
-                              <td className="py-2.5 px-3 text-right font-mono font-semibold">
+                              <td className="py-2.5 px-3 text-right font-mono font-semibold whitespace-nowrap">
                                 {formatMoney(prod.defaultPrice)} RON
                               </td>
                               <td className="py-2.5 px-3 text-center font-mono font-bold">
@@ -3322,14 +3462,14 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => handleDeleteCatalogProduct(prod)}
-                                      className="px-2 py-1 rounded bg-rose-600 text-white text-[11px] font-bold"
+                                      className="px-2.5 py-1 rounded bg-rose-600 text-white text-xs font-bold"
                                     >
                                       Șterge
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => setConfirmDeleteProdId(null)}
-                                      className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-700 text-[11px]"
+                                      className="px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-700 text-xs"
                                     >
                                       Nu
                                     </button>
@@ -3346,9 +3486,9 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                                         setActiveTab("create");
                                       }}
                                       title="Adaugă pe factura curentă"
-                                      className="px-2 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-semibold flex items-center gap-1"
+                                      className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-semibold flex items-center gap-1"
                                     >
-                                      <Plus className="w-3 h-3" /> Pe factură
+                                      <Plus className="w-3.5 h-3.5" /> Pe factură
                                     </button>
                                     <button
                                       type="button"
@@ -3384,17 +3524,19 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
           {/* Bottom Bar with Cancel Button */}
           <div
-            className={`px-4 sm:px-6 py-2.5 border-t flex items-center justify-start ${
+            ref={footerRef}
+            className={`px-4 sm:px-6 py-2 border-t flex items-center justify-start shrink-0 ${
               darkMode ? "bg-slate-900 border-slate-800" : "bg-slate-50/90 border-slate-200"
             }`}
           >
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-bold tracking-wide flex items-center gap-1.5 shadow-sm transition-colors"
+              className="px-5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm sm:text-base font-bold tracking-wide flex items-center gap-1.5 shadow-sm transition-colors"
             >
               <X className="w-4 h-4" /> ANULEAZĂ
             </button>
+          </div>
           </div>
         </motion.div>
       </div>

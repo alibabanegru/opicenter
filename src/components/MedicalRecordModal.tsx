@@ -1445,8 +1445,8 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                   : "bg-white border-slate-200 text-slate-900",
               )}
             >
-              <div className="border-b border-slate-100 dark:border-slate-800/60 pb-2.5 mb-3 space-y-1.5">
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="border-b border-slate-100 dark:border-slate-800/60 pb-2 mb-2.5">
+                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
                 {/* Left side: Title and Name */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap mb-1">
@@ -1634,7 +1634,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                           )}
                         >
                           <span className="inline-flex items-center gap-1.5 shrink-0">
-                            <span className="break-words whitespace-nowrap select-text">{currentMedicalRecord.patientName}</span>
+                            <span className="break-words select-text">{currentMedicalRecord.patientName}</span>
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1934,72 +1934,19 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                             );
                           })()}
 
-                          {/* Data curentă + Numele Medicului + Data Consultului pe aceeași linie orizontală cu numele pacientului și simptomele */}
-                          <span className="inline-flex items-center gap-2.5 ml-2 align-middle normal-case font-sans tracking-normal select-none shrink-0">
-                            {/* Pastila Data Curentă */}
-                            <span
-                              className={cn(
-                                "inline-flex items-center gap-1.5 px-3 py-1 rounded-full border shadow-xs transition-all shrink-0",
-                                darkMode
-                                  ? "bg-slate-800/90 border-slate-700 text-slate-200"
-                                  : "bg-blue-50 border-blue-200 text-blue-900"
-                              )}
-                            >
-                              <Calendar className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                              <span className="text-xs font-black tracking-tight">
-                                {(() => {
-                                  const now = new Date();
-                                  const dayName = format(now, "eeee", { locale: ro });
-                                  const capitalizedDay = dayName.charAt(0).toUpperCase() + dayName.slice(1);
-                                  return `Azi: ${format(now, "d MMMM", { locale: ro })} ${capitalizedDay}  ora: ${format(now, "HH:mm")}`;
-                                })()}
-                              </span>
-                            </span>
-
-                            {/* Numele Medicului */}
-                            {examiningDoctorName && (
-                              <span className="inline-flex items-center gap-1 shrink-0">
-                                <span className="text-[10px] font-black text-rose-500 uppercase tracking-widest leading-none">
-                                  Medic:
-                                </span>
-                                <span className="text-base font-extrabold italic font-signature text-rose-600 tracking-wide leading-none">
-                                  {examiningDoctorName}
-                                </span>
-                              </span>
-                            )}
-
-                            {/* Data Consultului */}
-                            {currentMedicalRecord.prescriptionHistory?.[
-                              activePrescriptionIndex
-                            ] && (
-                              <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-400 dark:text-slate-500 shrink-0">
-                                <CalendarClock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                <span>
-                                  Consult:{" "}
-                                  {format(
-                                    new Date(
-                                      currentMedicalRecord.prescriptionHistory[
-                                        activePrescriptionIndex
-                                      ].date,
-                                    ),
-                                    "dd.MM.yyyy HH:mm",
-                                  )}
-                                </span>
-                              </span>
-                            )}
-                          </span>
                         </h2>
                       </div>
                     )}
                   </div>
                 </div>
 
-                {/* Right side: The 4 metadata cards & Close button nestled into a single row to the right of the name card */}
-                <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 max-w-full lg:max-w-4xl">
+                {/* Right side: Metadata cards & Close button + Azi/Medic/Consult row aligned right immediately underneath */}
+                <div className="flex flex-col items-end gap-1.5 shrink-0 max-w-full">
+                  <div className="flex flex-wrap xl:flex-nowrap items-center justify-end gap-2 max-w-full">
                   {/* Phone & Age Card */}
                   <div
                     className={cn(
-                      "p-2 rounded-xl border flex flex-col justify-center gap-0.5 min-w-[124px] sm:min-w-[150px] flex-1",
+                      "p-2 rounded-xl border flex flex-col justify-center gap-0.5 min-w-[132px] sm:min-w-[155px] shrink-0",
                       darkMode
                         ? "bg-slate-800/40 border-slate-800"
                         : "bg-slate-50 border-slate-100 shadow-sm",
@@ -2017,7 +1964,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                               )
                             : `${currentMedicalRecord.patientAge} ani`;
                           return (
-                            <span className="text-[21px] sm:text-[23px] font-black tracking-tight leading-none">
+                            <span className="text-[27px] sm:text-[30px] font-black tracking-tight leading-none whitespace-nowrap">
                               {age}
                             </span>
                           );
@@ -2298,6 +2245,62 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                   >
                     <X className="w-4 h-4" />
                   </button>
+                  </div>
+
+                  {/* Data curentă + Numele Medicului + Data Consultului aliniate la dreapta imediat sub carduri */}
+                  <div className="flex flex-wrap items-center justify-end gap-2.5 select-none">
+                    {/* Pastila Data Curentă */}
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full border shadow-xs transition-all shrink-0",
+                        darkMode
+                          ? "bg-slate-800/90 border-slate-700 text-slate-200"
+                          : "bg-blue-50 border-blue-200 text-blue-900"
+                      )}
+                    >
+                      <Calendar className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                      <span className="text-xs font-black tracking-tight">
+                        {(() => {
+                          const now = new Date();
+                          const dayName = format(now, "eeee", { locale: ro });
+                          const capitalizedDay = dayName.charAt(0).toUpperCase() + dayName.slice(1);
+                          return `Azi: ${format(now, "d MMMM", { locale: ro })} ${capitalizedDay}  ora: ${format(now, "HH:mm")}`;
+                        })()}
+                      </span>
+                    </span>
+
+                    {/* Numele Medicului */}
+                    {examiningDoctorName && (
+                      <span className="inline-flex items-center gap-1 shrink-0">
+                        <span className="text-[10px] font-black text-rose-500 uppercase tracking-widest leading-none">
+                          Medic:
+                        </span>
+                        <span className="text-base font-extrabold italic font-signature text-rose-600 tracking-wide leading-none">
+                          {examiningDoctorName}
+                        </span>
+                      </span>
+                    )}
+
+                    {/* Data Consultului */}
+                    {currentMedicalRecord.prescriptionHistory?.[
+                      activePrescriptionIndex
+                    ] && (
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-400 dark:text-slate-500 shrink-0">
+                        <CalendarClock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span>
+                          Consult:{" "}
+                          {format(
+                            new Date(
+                              currentMedicalRecord.prescriptionHistory[
+                                activePrescriptionIndex
+                              ].date,
+                            ),
+                            "dd.MM.yyyy HH:mm",
+                          )}
+                        </span>
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -2541,8 +2544,8 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                       </button>
                     )}
 
-                    {profile?.role !== "tv" &&
-                      profile?.uid !== "tv" &&
+                    {(profile?.role === "admin" ||
+                      profile?.role === "frontdesk") &&
                       onOpenConsultationInvoice && (
                         <button
                           type="button"
@@ -9995,15 +9998,24 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                         <Stethoscope className="w-4 h-4" />
                         Tratament Complementar
                         <button
-                          onClick={() => {
-                            flushAllBufferedInputs();
-                            printTreatment();
+                          type="button"
+                          disabled={loading || isSavingAndPrinting}
+                          onClick={async () => {
+                            if (isSavingAndPrinting || loading) return;
+                            setIsSavingAndPrinting(true);
+                            try {
+                              flushAllBufferedInputs();
+                              setBookingError?.(null);
+                              await printTreatment();
+                            } finally {
+                              setIsSavingAndPrinting(false);
+                            }
                           }}
-                          className="ml-auto flex items-center gap-1 px-2 py-1 text-[10px] font-black bg-emerald-50 border border-emerald-100 dark:bg-emerald-950/30 dark:border-emerald-900/30 text-emerald-600 dark:text-emerald-400 rounded-lg hover:bg-emerald-100 transition-all uppercase tracking-widest shadow-sm"
-                          title="Printează schema de tratament"
+                          className="ml-auto flex items-center gap-1 px-2 py-1 text-[10px] font-black bg-emerald-50 border border-emerald-100 dark:bg-emerald-950/30 dark:border-emerald-900/30 text-emerald-600 dark:text-emerald-400 rounded-lg hover:bg-emerald-100 transition-all uppercase tracking-widest shadow-sm disabled:opacity-50 cursor-pointer"
+                          title="Salvează fișa, printează schema de tratament și închide"
                         >
                           <Printer className="w-3.5 h-3.5" />
-                          Printează Tratament
+                          {loading || isSavingAndPrinting ? "Se salvează..." : "Printează Tratament"}
                         </button>
                       </h3>
 
