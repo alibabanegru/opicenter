@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   X,
@@ -149,6 +149,16 @@ type ManagedInvoiceRecord = InvoiceRecord & {
 
 const CACHE_KEY_INVOICES = "optinoe_invoices_cache_v2";
 const CACHE_KEY_PRODUCTS = "optinoe_invoice_products_cache_v2";
+const STAFF_TOKEN_SESSION_KEY = "clinic_staff_role_token";
+
+const purgeLegacyInvoiceLocalStorage = () => {
+  try {
+    localStorage.removeItem(CACHE_KEY_INVOICES);
+    localStorage.removeItem(CACHE_KEY_PRODUCTS);
+  } catch {
+    // ignore storage errors
+  }
+};
 
 const getTodayIso = () => {
   const now = new Date();
@@ -302,9 +312,11 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const [moduleType, setModuleType] = useState<InvoiceModuleType>("optical");
 
   // Stored data: optical-facturare invoices + read-only historical primary archive, drafts & catalog
+  // Kept strictly in memory / sessionStorage (never persisted in localStorage)
   const [invoices, setInvoices] = useState<ManagedInvoiceRecord[]>(() => {
+    purgeLegacyInvoiceLocalStorage();
     try {
-      const raw = localStorage.getItem(CACHE_KEY_INVOICES);
+      const raw = sessionStorage.getItem(CACHE_KEY_INVOICES);
       return raw ? JSON.parse(raw) : [];
     } catch {
       return [];
@@ -316,8 +328,9 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   >({});
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [products, setProducts] = useState<InvoiceProductTemplate[]>(() => {
+    purgeLegacyInvoiceLocalStorage();
     try {
-      const raw = localStorage.getItem(CACHE_KEY_PRODUCTS);
+      const raw = sessionStorage.getItem(CACHE_KEY_PRODUCTS);
       return raw ? JSON.parse(raw) : [];
     } catch {
       return [];
@@ -327,10 +340,17 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
 
-  // Feedback banner
+  // Feedback banner & section-level fiscal validation errors
   const [banner, setBanner] = useState<{ type: "success" | "error" | "info"; text: string } | null>(
     null,
   );
+  const [fiscalErrors, setFiscalErrors] = useState<{
+    client: string[];
+    items: string[];
+    notes: string[];
+    other: string[];
+  }>({ client: [], items: [], notes: [], other: [] });
+  const [isDirtyDraft, setIsDirtyDraft] = useState<boolean>(false);
 
   // Active draft & idempotency key (per-submission atomic issuance token)
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
@@ -426,10 +446,58 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     return () => clearTimeout(t);
   }, [banner]);
 
-  // Reset pending idempotency key whenever form content changes so each distinct invoice gets a unique key,
-  // while retries of an identical in-flight attempt safely reuse the same key.
+  const categorizeFiscalErrors = useCallback((rawErrors: string[], piiFlags: string[] = []) => {
+    const client: string[] = [];
+    const items: string[] = [];
+    const notes: string[] = [];
+    const other: string[] = [];
+    const pushUnique = (target: string[], msg: string) => {
+      const clean = msg.trim();
+      if (clean && !target.includes(clean)) target.push(clean);
+    };
+    [...rawErrors, ...piiFlags.map((f) => `Date medicale detectate: ${f}`)].forEach((msg) => {
+      const lower = String(msg || "").toLowerCase();
+      if (
+        lower.includes("client") ||
+        lower.includes("cumpărător") ||
+        lower.includes("cumparator") ||
+        lower.includes("cui") ||
+        lower.includes("adres")
+      ) {
+        pushUnique(client, msg);
+      } else if (
+        lower.includes("linie") ||
+        lower.includes("linia") ||
+        lower.includes("produs") ||
+        lower.includes("cantitat") ||
+        lower.includes("preț") ||
+        lower.includes("pret")
+      ) {
+        pushUnique(items, msg);
+      } else if (lower.includes("observaț") || lower.includes("observat") || lower.includes("motiv")) {
+        pushUnique(notes, msg);
+      } else {
+        pushUnique(other, msg);
+      }
+    });
+    return { client, items, notes, other };
+  }, []);
+
+  // Reset pending idempotency key and section errors whenever form content changes
   useEffect(() => {
     pendingIdempotencyKeyRef.current = null;
+    setFiscalErrors((prev) =>
+      prev.client.length || prev.items.length || prev.notes.length || prev.other.length
+        ? { client: [], items: [], notes: [], other: [] }
+        : prev,
+    );
+    const hasMeaningfulInput =
+      clientName.trim().length > 0 ||
+      clientCuiOrCnp.trim().length > 0 ||
+      clientAddress.trim().length > 0 ||
+      notes.trim().length > 0 ||
+      items.some((it) => it.name.trim().length > 0 || Number(it.unitPrice) > 0);
+    setIsDirtyDraft(hasMeaningfulInput && !lastIssuedNumber);
   }, [
     moduleType,
     activeDraftId,
@@ -445,6 +513,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     clientAddress,
     notes,
     items,
+    lastIssuedNumber,
   ]);
 
   const getBackendAuthHeaders = useCallback(async () => {
@@ -458,11 +527,16 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       "Content-Type": "application/json",
       "X-Clinic-App": "1",
     };
-    if (profile?.role) {
-      headers["X-Clinic-Role"] = String(profile.role);
+    try {
+      const signedToken = sessionStorage.getItem(STAFF_TOKEN_SESSION_KEY);
+      if (signedToken) {
+        headers["X-Clinic-Staff-Token"] = signedToken;
+      }
+    } catch {
+      // ignore sessionStorage read errors
     }
     return headers;
-  }, [profile?.role]);
+  }, []);
 
   // Load authoritative optical-facturare workspace (counters, invoices, drafts, catalog)
   // + read-only historical archive from primary Firebase (consultation & printing only).
@@ -547,9 +621,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       }
 
       try {
-        localStorage.setItem(CACHE_KEY_INVOICES, JSON.stringify(mergedInvoices.slice(0, 100)));
+        purgeLegacyInvoiceLocalStorage();
+        sessionStorage.setItem(CACHE_KEY_INVOICES, JSON.stringify(mergedInvoices.slice(0, 100)));
         if (workspaceResp.ok && workspacePayload?.success) {
-          localStorage.setItem(CACHE_KEY_PRODUCTS, JSON.stringify(loadedProducts.slice(0, 200)));
+          sessionStorage.setItem(CACHE_KEY_PRODUCTS, JSON.stringify(loadedProducts.slice(0, 200)));
         }
       } catch {
         // Ignore storage quota errors
@@ -863,7 +938,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
             ? prev.map((p) => (p.id === saved.id ? saved : p))
             : [saved, ...prev];
           try {
-            localStorage.setItem(CACHE_KEY_PRODUCTS, JSON.stringify(next.slice(0, 200)));
+            sessionStorage.setItem(CACHE_KEY_PRODUCTS, JSON.stringify(next.slice(0, 200)));
           } catch {
             // ignore
           }
@@ -962,6 +1037,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           ? prev.map((d) => (d.id === savedDraft.id ? savedDraft : d))
           : [savedDraft, ...prev];
       });
+      setIsDirtyDraft(false);
       showNotice(
         "success",
         "Ciorna a fost salvată în optical-facturare (fără consum de număr fiscal).",
@@ -1055,31 +1131,51 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const handleSaveInvoice = async (mode: "save" | "print" | "download") => {
     const cleanClient = clientName.trim();
     if (!cleanClient) {
+      setFiscalErrors({
+        client: ["Introduceți numele cumpărătorului / pacientului."],
+        items: [],
+        notes: [],
+        other: [],
+      });
       showNotice("error", "Introduceți numele cumpărătorului / pacientului.");
       return;
     }
 
     if (clientType === "pj" && !clientCuiOrCnp.trim()) {
+      setFiscalErrors({
+        client: ["Pentru persoană juridică (PJ), CUI-ul clientului este obligatoriu."],
+        items: [],
+        notes: [],
+        other: [],
+      });
       showNotice("error", "Pentru persoană juridică (PJ), CUI-ul clientului este obligatoriu.");
       return;
     }
 
     const validItems = totals.computedItems.filter((it) => it.name.trim().length > 0);
     if (validItems.length === 0) {
+      setFiscalErrors({
+        client: [],
+        items: ["Adăugați cel puțin un produs sau serviciu pe factură."],
+        notes: [],
+        other: [],
+      });
       showNotice("error", "Adăugați cel puțin un produs sau serviciu pe factură.");
       return;
     }
 
-    // Strictly block medical diagnoses or clinical data from fiscal documents
+    // Strictly block medical diagnoses or clinical data from fiscal documents (including clientAddress)
     const piiFlags: string[] = [];
     const scanText = (label: string, val: string) => {
       const hits = detectMedicalPiiInText(val);
       if (hits.length > 0) piiFlags.push(`${label} (${hits.join(", ")})`);
     };
     scanText("Client", cleanClient);
+    scanText("Adresă client", clientAddress);
     scanText("Observații", notes);
     validItems.forEach((it, idx) => scanText(`Linia ${idx + 1}`, it.name));
     if (piiFlags.length > 0) {
+      setFiscalErrors(categorizeFiscalErrors([], piiFlags));
       showNotice(
         "error",
         `Documentele fiscale nu pot conține date medicale sau diagnostice: ${piiFlags.join("; ")}.`,
@@ -1155,12 +1251,18 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !data?.success || !data?.invoice) {
+        const srvErrors = Array.isArray(data?.validationErrors) ? data.validationErrors : [];
+        const srvPii = Array.isArray(data?.medicalPiiFlags) ? data.medicalPiiFlags : [];
+        if (srvErrors.length > 0 || srvPii.length > 0) {
+          setFiscalErrors(categorizeFiscalErrors(srvErrors, srvPii));
+        }
         showNotice(
           "error",
           data?.error || "Emiterea atomică a facturii în optical-facturare a eșuat.",
         );
         return;
       }
+      setFiscalErrors({ client: [], items: [], notes: [], other: [] });
 
       const savedRecord = mapOpticalInvoiceToRecord({
         ...data.invoice,
@@ -1204,7 +1306,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         const withoutDup = prev.filter((item) => item.id !== savedRecord.id);
         const updatedList = [savedRecord, ...withoutDup];
         try {
-          localStorage.setItem(CACHE_KEY_INVOICES, JSON.stringify(updatedList.slice(0, 100)));
+          sessionStorage.setItem(CACHE_KEY_INVOICES, JSON.stringify(updatedList.slice(0, 100)));
         } catch {
           // ignore
         }
@@ -1215,6 +1317,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         setDrafts((prev) => prev.filter((d) => d.id !== activeDraftId));
         setActiveDraftId(null);
       }
+      setIsDirtyDraft(false);
       pendingIdempotencyKeyRef.current = null;
       setLastIssuedNumber(savedRecord.invoiceNumberFormatted);
       setDocumentType("standard");
@@ -1368,7 +1471,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       );
       setInvoices(updatedList);
       try {
-        localStorage.setItem(CACHE_KEY_INVOICES, JSON.stringify(updatedList.slice(0, 100)));
+        sessionStorage.setItem(CACHE_KEY_INVOICES, JSON.stringify(updatedList.slice(0, 100)));
       } catch {
         // ignore
       }
@@ -1435,7 +1538,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       const updated = products.filter((item) => item.id !== p.id);
       setProducts(updated);
       try {
-        localStorage.setItem(CACHE_KEY_PRODUCTS, JSON.stringify(updated.slice(0, 200)));
+        sessionStorage.setItem(CACHE_KEY_PRODUCTS, JSON.stringify(updated.slice(0, 200)));
       } catch {
         // ignore
       }
@@ -1486,111 +1589,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     });
   }, [products, catalogFilterScope, catalogSearch]);
 
-  // Zoom-proof auto-fit stage refs & state (prevents vertical/horizontal scrollbars at any browser zoom)
+  // Layout refs (fixed 1:1 full-size modal across all tabs so nothing shrinks or jumps on tab switch)
   const modalBoxRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLDivElement | null>(null);
   const bannerRef = useRef<HTMLDivElement | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
   const createMeasureRef = useRef<HTMLDivElement | null>(null);
   const tabFixedHeaderRef = useRef<HTMLDivElement | null>(null);
-  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
-  const [fitScale, setFitScale] = useState<number>(1);
-  const fitScaleLoopGuardRef = useRef<{ sig: string; steps: number }>({ sig: "", steps: 0 });
-
-  useEffect(() => {
-    if (!isOpen) {
-      setFitScale(1);
-      setViewportSize({ w: 0, h: 0 });
-      fitScaleLoopGuardRef.current = { sig: "", steps: 0 };
-      return;
-    }
-
-    const updateSize = () => {
-      const el = modalBoxRef.current;
-      if (!el) return;
-      const w = el.clientWidth;
-      const h = el.clientHeight;
-      if (w > 0 && h > 0) {
-        setViewportSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-      }
-    };
-
-    updateSize();
-    const rafId = requestAnimationFrame(updateSize);
-    const ro =
-      typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => updateSize()) : null;
-    if (ro && modalBoxRef.current) {
-      ro.observe(modalBoxRef.current);
-    }
-    window.addEventListener("resize", updateSize);
-    window.visualViewport?.addEventListener("resize", updateSize);
-
-    return () => {
-      cancelAnimationFrame(rafId);
-      ro?.disconnect();
-      window.removeEventListener("resize", updateSize);
-      window.visualViewport?.removeEventListener("resize", updateSize);
-    };
-  }, [isOpen]);
-
-  useLayoutEffect(() => {
-    if (!isOpen || viewportSize.w <= 0 || viewportSize.h <= 0) return;
-
-    const availW = viewportSize.w;
-    const availH = viewportSize.h;
-    const MIN_STAGE_W = 1360;
-    const scaleByW = availW / MIN_STAGE_W;
-
-    const headerH = headerRef.current?.offsetHeight || 66;
-    const bannerH = bannerRef.current?.offsetHeight || 0;
-    const footerH = footerRef.current?.offsetHeight || 52;
-    const bodyChromeY = 24;
-
-    let requiredBodyH = 0;
-    if (activeTab === "create") {
-      requiredBodyH = createMeasureRef.current?.scrollHeight || 820;
-    } else {
-      const fixedTopH = tabFixedHeaderRef.current?.offsetHeight || 160;
-      const minTableAreaH = activeTab === "monitoring" ? 360 : 300;
-      requiredBodyH = fixedTopH + minTableAreaH;
-    }
-
-    const totalRequiredH = headerH + bannerH + footerH + bodyChromeY + requiredBodyH;
-    const scaleByH = (availH - 2) / Math.max(1, totalRequiredH);
-    const rawScale = Math.min(1, scaleByW, scaleByH);
-    const clamped = Math.max(0.24, Math.min(1, Math.floor(rawScale * 1000) / 1000));
-
-    const sig = `${availW}x${availH}:${activeTab}:${moduleType}:${clientType}:${items.length}:${totals.vatBreakdown.length}:${Boolean(banner)}:${Boolean(workspaceError)}:${Boolean(activeDraftId)}:${documentType}:${Boolean(linkedOrderNumber)}:${Boolean(activeCompanyCfg?.realIssuingEnabled)}:${activeModuleProducts.length}`;
-    if (fitScaleLoopGuardRef.current.sig !== sig) {
-      fitScaleLoopGuardRef.current = { sig, steps: 0 };
-    }
-
-    setFitScale((prev) => {
-      if (Math.abs(prev - clamped) < 0.004) return prev;
-      if (fitScaleLoopGuardRef.current.steps >= 3) {
-        return Math.min(prev, clamped);
-      }
-      fitScaleLoopGuardRef.current.steps += 1;
-      return clamped;
-    });
-  }, [
-    isOpen,
-    fitScale,
-    viewportSize.w,
-    viewportSize.h,
-    activeTab,
-    moduleType,
-    clientType,
-    items.length,
-    totals.vatBreakdown.length,
-    banner,
-    workspaceError,
-    activeDraftId,
-    documentType,
-    linkedOrderNumber,
-    activeCompanyCfg?.realIssuingEnabled,
-    activeModuleProducts.length,
-  ]);
 
   if (!isOpen) return null;
 
@@ -1617,22 +1622,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           transition={{ duration: 0.16 }}
           className={`w-full h-full relative rounded-2xl border shadow-2xl overflow-hidden ${surfaceCls}`}
         >
-          <div
-            style={
-              viewportSize.w > 0 && viewportSize.h > 0
-                ? {
-                    position: "absolute",
-                    top: 0,
-                    left: 0,
-                    width: `${100 / fitScale}%`,
-                    height: `${100 / fitScale}%`,
-                    transform: fitScale < 0.999 ? `scale(${fitScale})` : undefined,
-                    transformOrigin: "top left",
-                  }
-                : { width: "100%", height: "100%" }
-            }
-            className="flex flex-col overflow-hidden"
-          >
+          <div className="w-full h-full flex flex-col overflow-hidden">
           {/* Top Header */}
           <div
             ref={headerRef}
@@ -1654,18 +1644,44 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 <h2 className="text-lg sm:text-xl font-bold leading-tight">
                   Modul Facturare — Ochelari &amp; Consultații
                 </h2>
-                <p className={`text-sm ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
-                  Facturare separată pe firmă, TVA individual pe fiecare produs și catalog memorat
-                </p>
+                <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                  <p className={`text-sm ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
+                    Facturare separată pe firmă, TVA individual pe fiecare produs și catalog memorat
+                  </p>
+                  {activeCompanyCfg && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold border ${
+                        activeCompanyCfg.realIssuingEnabled
+                          ? "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800"
+                          : "bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:text-amber-200 dark:border-amber-800"
+                      }`}
+                    >
+                      {activeCompanyCfg.realIssuingEnabled ? (
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      ) : (
+                        <Lock className="w-3 h-3 shrink-0" />
+                      )}
+                      {activeCompanyCfg.realIssuingEnabled
+                        ? "Emitere reală activă"
+                        : "Mod protejat — doar ciorne"}
+                    </span>
+                  )}
+                  {(activeDraftId || isDirtyDraft) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold border bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-200 dark:border-indigo-800">
+                      <FileText className="w-3 h-3 shrink-0" />
+                      {activeDraftId ? "Ciornă activă" : "Ciornă nesalvată"}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 
             {/* Navigation Tabs */}
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap lg:flex-nowrap items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveTab("create")}
-                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition-colors ${
+                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                   activeTab === "create"
                     ? isOptical
                       ? "bg-teal-600 text-white shadow-sm"
@@ -1675,14 +1691,14 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
                 }`}
               >
-                <FilePlus2 className="w-4 h-4" />
+                <FilePlus2 className="w-4 h-4 shrink-0" />
                 <span>{activeDraftId ? "Editare Ciornă" : "Emitere Factură"}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveTab("drafts")}
-                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition-colors ${
+                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                   activeTab === "drafts"
                     ? "bg-indigo-600 text-white shadow-sm"
                     : darkMode
@@ -1690,14 +1706,14 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
                 }`}
               >
-                <FileText className="w-4 h-4" />
+                <FileText className="w-4 h-4 shrink-0" />
                 <span>Ciorne ({drafts.length})</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveTab("history")}
-                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition-colors ${
+                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                   activeTab === "history"
                     ? "bg-slate-800 text-white dark:bg-slate-100 dark:text-slate-900 shadow-sm"
                     : darkMode
@@ -1705,14 +1721,14 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
                 }`}
               >
-                <History className="w-4 h-4" />
+                <History className="w-4 h-4 shrink-0" />
                 <span>Istoric ({invoices.length})</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveTab("monitoring")}
-                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition-colors ${
+                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                   activeTab === "monitoring"
                     ? "bg-sky-600 text-white shadow-sm"
                     : darkMode
@@ -1720,14 +1736,14 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
                 }`}
               >
-                <Activity className="w-4 h-4" />
+                <Activity className="w-4 h-4 shrink-0" />
                 <span>Monitorizare &amp; ANAF</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveTab("catalog")}
-                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition-colors ${
+                className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                   activeTab === "catalog"
                     ? "bg-amber-600 text-white shadow-sm"
                     : darkMode
@@ -1735,7 +1751,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
                 }`}
               >
-                <Package className="w-4 h-4" />
+                <Package className="w-4 h-4 shrink-0" />
                 <span>Produse ({products.length})</span>
               </button>
 
@@ -1795,8 +1811,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
             </div>
           )}
 
-          {/* Main Zoom-Fit Content Area (zero vertical or horizontal scrollbars on modal) */}
-          <div className="flex-1 w-full min-w-0 min-h-0 overflow-hidden px-4 sm:px-5 py-3 flex flex-col">
+          {/* Main Full-Size Scrollable Content Area (header, tabs, and footer stay fixed across all tabs) */}
+          <div className="flex-1 w-full min-w-0 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] px-4 sm:px-5 py-3 flex flex-col">
             {/* ==================== TAB 1: CREATE / EDIT INVOICE ==================== */}
             {activeTab === "create" && (
               <div ref={createMeasureRef} className="flex flex-col gap-3 w-full min-w-0">
@@ -1804,6 +1820,17 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                   <div className="p-2.5 rounded-xl border bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/35 dark:border-rose-800 dark:text-rose-200 text-sm flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0" />
                     <span>{workspaceError}</span>
+                  </div>
+                )}
+
+                {fiscalErrors.other.length > 0 && (
+                  <div className="p-2.5 rounded-xl border bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/35 dark:border-rose-800 dark:text-rose-200 text-sm space-y-1">
+                    {fiscalErrors.other.map((msg, i) => (
+                      <div key={i} className="flex items-center gap-2">
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                        <span>{msg}</span>
+                      </div>
+                    ))}
                   </div>
                 )}
 
@@ -2359,6 +2386,16 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       </div>
                     )}
                   </div>
+                  {fiscalErrors.client.length > 0 && (
+                    <div className="mt-2.5 px-3 py-2 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200 text-sm space-y-0.5">
+                      {fiscalErrors.client.map((msg, i) => (
+                        <div key={i} className="flex items-center gap-1.5">
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>{msg}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Quick-Add Memorized Products Bar */}
@@ -2439,6 +2476,17 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       <Plus className="w-4 h-4" /> Adaugă produs / serviciu
                     </button>
                   </div>
+
+                  {fiscalErrors.items.length > 0 && (
+                    <div className="mx-4 mt-2 px-3 py-2 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200 text-sm space-y-0.5">
+                      {fiscalErrors.items.map((msg, i) => (
+                        <div key={i} className="flex items-center gap-1.5">
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>{msg}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   <div className="max-h-[255px] overflow-y-auto overflow-x-hidden">
                     <table className="w-full table-fixed text-sm">
@@ -2668,6 +2716,16 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                         placeholder="ex: Conform comenzii nr..., termen garanție, medic examinator..."
                         className={`w-full px-3 py-2 rounded-xl border text-base ${inputCls}`}
                       />
+                      {fiscalErrors.notes.length > 0 && (
+                        <div className="mt-1.5 px-3 py-2 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200 text-sm space-y-0.5">
+                          {fiscalErrors.notes.map((msg, i) => (
+                            <div key={i} className="flex items-center gap-1.5">
+                              <AlertCircle className="w-4 h-4 shrink-0" />
+                              <span>{msg}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {totals.vatBreakdown.length > 0 && (

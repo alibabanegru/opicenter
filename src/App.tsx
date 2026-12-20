@@ -107,6 +107,7 @@ import {
   GitMerge,
   Receipt,
   MoreVertical,
+  TrendingUp,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import jsPDF from "jspdf";
@@ -2095,12 +2096,17 @@ export default function App() {
       sessionStorage.removeItem("deletedPatientsBackup");
       sessionStorage.removeItem("deletedAppointmentsBackup");
       sessionStorage.removeItem("deleted_appointments_history_v1");
+      sessionStorage.removeItem("optinoe_invoices_cache_v2");
+      sessionStorage.removeItem("optinoe_invoice_products_cache_v2");
+      sessionStorage.removeItem("clinic_staff_role_token");
       localStorage.removeItem("clinic_user");
       localStorage.removeItem("clinic_cached_users_v1");
       localStorage.removeItem("deletedOrdersBackup");
       localStorage.removeItem("deletedPatientsBackup");
       localStorage.removeItem("deletedAppointmentsBackup");
       localStorage.removeItem("deleted_appointments_history_v1");
+      localStorage.removeItem("optinoe_invoices_cache_v2");
+      localStorage.removeItem("optinoe_invoice_products_cache_v2");
       const localDraftKeys: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
@@ -2426,6 +2432,7 @@ export default function App() {
 
   const statsData = useMemo(() => {
     let totalPatients = 0;
+    let gratisCount = 0;
     let consultatiiCompleteCount = 0;
     let reveniriCount = 0;
     let ochelariCount = 0;
@@ -2480,6 +2487,7 @@ export default function App() {
         recordLookupMap.get(`${normAppName}__${normAppPhone}`) ||
         (normAppName ? recordByNameMap.get(normAppName) : undefined);
 
+      const isGratis = !!app.isGratis || !!matchingRecord?.isGratis;
       const isControl = !!app.isControl || !!matchingRecord?.isControl;
       const isConsultComplet = !!app.isConsultComplet || !!matchingRecord?.isConsultComplet;
 
@@ -2497,7 +2505,9 @@ export default function App() {
 
       const hasTreatment = !!matchingRecord?.treatment?.trim() || !!matchingRecord?.medications?.trim();
 
-      if (isControl) {
+      if (isGratis) {
+        gratisCount++;
+      } else if (isControl) {
         reveniriCount++;
       } else if (isConsultComplet) {
         consultatiiCompleteCount++;
@@ -2512,17 +2522,19 @@ export default function App() {
 
     return {
       totalPatients,
+      gratisCount,
       reveniriCount,
       consultatiiCompleteCount,
       ochelariCount,
       doarTratamentCount,
       alteCount,
       categories: [
-        { name: "Sesiuni Control / Reveniri", value: reveniriCount, color: "#a855f7" },
+        { name: "Consultații Gratis", value: gratisCount, color: "#14b8a6" },
+        { name: "Reveniri / Control", value: reveniriCount, color: "#a855f7" },
         { name: "Consultații Complete", value: consultatiiCompleteCount, color: "#3b82f6" },
         { name: "Ochelari Comandați", value: ochelariCount, color: "#10b981" },
         { name: "Doar cu Tratament", value: doarTratamentCount, color: "#f59e0b" },
-        { name: "Consult Simplu / Altele", value: alteCount, color: "#64748b" }
+        { name: "Nefinalizate / Fără Categorie", value: alteCount, color: "#64748b" }
       ]
     };
   }, [appointments, medicalRecords, adminStatsDoctor, adminStatsYear, adminStatsMonth, adminStatsDay]);
@@ -6772,6 +6784,40 @@ export default function App() {
     useState<boolean>(false);
   const [isProtocolsGestiuneOpen, setIsProtocolsGestiuneOpen] =
     useState<boolean>(false);
+  const [isUsersSectionOpen, setIsUsersSectionOpen] = useState<boolean>(false);
+  const [isClinicSettingsSectionOpen, setIsClinicSettingsSectionOpen] =
+    useState<boolean>(false);
+  const [isOnlineValidationSectionOpen, setIsOnlineValidationSectionOpen] =
+    useState<boolean>(false);
+  const [isFirebaseCleanupSectionOpen, setIsFirebaseCleanupSectionOpen] =
+    useState<boolean>(false);
+  const [isConnectionReportSectionOpen, setIsConnectionReportSectionOpen] =
+    useState<boolean>(false);
+  const [isDoctorSchedulesSectionOpen, setIsDoctorSchedulesSectionOpen] =
+    useState<boolean>(false);
+  const [isAdminStatsSectionOpen, setIsAdminStatsSectionOpen] =
+    useState<boolean>(false);
+
+  // Toate secțiunile din Setări Administrator / Clinică & Medici pornesc mereu închise
+  useEffect(() => {
+    if (!isConfigModalOpen || configActiveTab !== "settings") {
+      setIsUsersSectionOpen(false);
+      setIsClinicSettingsSectionOpen(false);
+      setIsOnlineValidationSectionOpen(false);
+      setIsFirebaseCleanupSectionOpen(false);
+      setIsConnectionReportSectionOpen(false);
+      setIsDoctorSchedulesSectionOpen(false);
+      setIsAdminStatsSectionOpen(false);
+      setIsDangerZoneExpanded(false);
+      setIsTreatmentGestiuneOpen(false);
+      setIsProtocolsGestiuneOpen(false);
+      setIsSymptomsGestiuneOpen(false);
+      setIsDiagnosticsGestiuneOpen(false);
+      setIsRecommendationsGestiuneOpen(false);
+      setIsAnteriorSegmentGestiuneOpen(false);
+      setIsPosteriorSegmentGestiuneOpen(false);
+    }
+  }, [isConfigModalOpen, configActiveTab]);
 
   const [symptomOptionsState, setSymptomOptionsState] = useState<string[]>(() => {
     try {
@@ -12501,6 +12547,25 @@ export default function App() {
             },
             body: JSON.stringify({ action: "success" }),
           }).catch(() => {});
+
+          fetch("/api/staff-session", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Clinic-App": "1",
+              Authorization: `Bearer ${staffIdToken}`,
+            },
+            body: JSON.stringify({ role: user.role }),
+          })
+            .then((r) => r.json().catch(() => null))
+            .then((d) => {
+              if (d?.success && typeof d.staffToken === "string") {
+                try {
+                  sessionStorage.setItem("clinic_staff_role_token", d.staffToken);
+                } catch {}
+              }
+            })
+            .catch(() => {});
         }
         const emailKey = (googleUser?.email || auth.currentUser?.email || "unknown").toLowerCase().replace(/[^a-z0-9]/g, "_");
         const updatedLock = { failedAttempts: 0, blockedUntil: 0 };
@@ -29748,23 +29813,6 @@ export default function App() {
                       )}
                     </div>
 
-                    <div className="flex justify-center items-center leading-none mt-0.5">
-                      {appointmentsForDay.length === 0 ? (
-                        <div className="text-[11px] leading-tight text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider whitespace-nowrap">
-                          Fără programări
-                        </div>
-                      ) : (
-                        <div className={cn(
-                          "text-[11.5px] leading-tight font-bold uppercase tracking-wider px-2.5 py-px rounded-full border whitespace-nowrap",
-                          darkMode
-                            ? "bg-blue-950/40 border-blue-800/60 text-blue-300"
-                            : "bg-blue-50 border-blue-200 text-blue-700"
-                        )}>
-                          Total: {appointmentsForDay.length} {appointmentsForDay.length === 1 ? "programare" : "programări"}
-                        </div>
-                      )}
-                    </div>
-
                     <div
                       className={cn(
                         "inline-flex items-baseline justify-center gap-1.5 px-3 py-0.5 mt-0.5 mx-auto rounded-xl border leading-none",
@@ -29900,6 +29948,23 @@ export default function App() {
                         })}
                       </div>
                     )}
+
+                    <div className="flex justify-center items-center leading-none mt-0.5">
+                      {appointmentsForDay.length === 0 ? (
+                        <div className="text-[11px] leading-tight text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider whitespace-nowrap">
+                          Fără programări
+                        </div>
+                      ) : (
+                        <div className={cn(
+                          "text-[11.5px] leading-tight font-bold uppercase tracking-wider px-2.5 py-px rounded-full border whitespace-nowrap",
+                          darkMode
+                            ? "bg-blue-950/40 border-blue-800/60 text-blue-300"
+                            : "bg-blue-50 border-blue-200 text-blue-700"
+                        )}>
+                          Total: {appointmentsForDay.length} {appointmentsForDay.length === 1 ? "programare" : "programări"}
+                        </div>
+                      )}
+                    </div>
 
                     {blockedDoctors.length > 0 && (
                       <div className="mt-0.5 flex flex-col gap-0.5">
@@ -33982,15 +34047,31 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="space-y-8">
+              <div className="space-y-3">
                 {profile?.role === "admin" && (
-                  <div className="p-6 rounded-2xl border border-slate-200 dark:border-slate-800 transition-all">
-                    <h3 className="text-sm font-black text-blue-500 uppercase tracking-widest mb-6 flex items-center gap-2">
-                      <Users className="w-4 h-4" />
-                      Gestiune Utilizatori
-                    </h3>
+                  <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 transition-all">
+                    <div
+                      onClick={() => setIsUsersSectionOpen((prev) => !prev)}
+                      className="flex items-center justify-between gap-3 cursor-pointer select-none group"
+                    >
+                      <h3 className="text-sm font-black text-blue-500 uppercase tracking-widest flex items-center gap-2 group-hover:opacity-85 transition-opacity">
+                        <Users className="w-4 h-4 shrink-0" />
+                        Gestiune Utilizatori
+                      </h3>
+                      <div className="flex items-center gap-1.5 text-slate-400 group-hover:text-blue-500 transition-colors shrink-0">
+                        <span className="text-xs font-semibold">
+                          {isUsersSectionOpen ? "Ascunde" : "Afișează"}
+                        </span>
+                        {isUsersSectionOpen ? (
+                          <ChevronUp className="w-4 h-4" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" />
+                        )}
+                      </div>
+                    </div>
 
-                    <div className="space-y-6">
+                    {isUsersSectionOpen && (
+                    <div className="space-y-6 mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
                       {/* Add User Form */}
                       <div
                         className={cn(
@@ -34452,28 +34533,45 @@ export default function App() {
                         </div>
                       </div>
                     </div>
+                    )}
                   </div>
                 )}
 
                 {profile?.role === "admin" && (
                   <div
                     className={cn(
-                      "p-6 rounded-2xl border transition-all",
+                      "p-4 rounded-2xl border transition-all",
                       darkMode
                         ? "bg-blue-900/20 border-blue-900/30"
                         : "bg-blue-50 border-blue-200",
                     )}
                   >
-                    <h3
-                      className={cn(
-                        "text-lg font-bold mb-4 flex items-center gap-2",
-                        darkMode ? "text-blue-300" : "text-blue-700",
-                      )}
+                    <div
+                      onClick={() => setIsClinicSettingsSectionOpen((prev) => !prev)}
+                      className="flex items-center justify-between gap-3 cursor-pointer select-none group"
                     >
-                      <Upload className="w-5 h-5" />
-                      Setări Clinică
-                    </h3>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                      <h3
+                        className={cn(
+                          "text-sm font-black uppercase tracking-widest flex items-center gap-2 group-hover:opacity-85 transition-opacity",
+                          darkMode ? "text-blue-300" : "text-blue-700",
+                        )}
+                      >
+                        <Upload className="w-4 h-4 shrink-0" />
+                        Setări Clinică
+                      </h3>
+                      <div className="flex items-center gap-1.5 text-slate-400 group-hover:text-blue-500 transition-colors shrink-0">
+                        <span className="text-xs font-semibold">
+                          {isClinicSettingsSectionOpen ? "Ascunde" : "Afișează"}
+                        </span>
+                        {isClinicSettingsSectionOpen ? (
+                          <ChevronUp className="w-4 h-4" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" />
+                        )}
+                      </div>
+                    </div>
+                    {isClinicSettingsSectionOpen && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mt-4 pt-4 border-t border-blue-200/70 dark:border-blue-800/50">
                       <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6">
                         {clinicConfig.logoUrl && (
                           <div className="relative group">
@@ -34874,41 +34972,60 @@ export default function App() {
                         </div>
                       </div>
                     </div>
+                    )}
                   </div>
                 )}
 
                 {profile?.role === "admin" && (
                   <div
                     className={cn(
-                      "p-6 rounded-2xl border transition-all mt-6",
+                      "p-4 rounded-2xl border transition-all",
                       darkMode
                         ? "bg-slate-800/40 border-slate-700"
                         : "bg-slate-50 border-slate-200",
                     )}
                   >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4 pb-4 border-b border-slate-200 dark:border-slate-800">
-                      <h3
-                        className={cn(
-                          "text-lg font-bold flex items-center gap-2",
-                          darkMode ? "text-slate-100" : "text-slate-900",
+                    <div
+                      onClick={() => setIsOnlineValidationSectionOpen((prev) => !prev)}
+                      className="flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none group"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3
+                          className={cn(
+                            "text-sm font-black uppercase tracking-widest flex items-center gap-2 group-hover:opacity-85 transition-opacity",
+                            darkMode ? "text-slate-100" : "text-slate-900",
+                          )}
+                        >
+                          <CalendarClock className="w-4 h-4 text-blue-500 shrink-0" />
+                          Validare Programări Online Pacienți
+                        </h3>
+                        <span
+                          className={cn(
+                            "text-[10px] uppercase tracking-widest px-2.5 py-1 rounded-lg whitespace-nowrap font-black border",
+                            pendingOnlineBookings.length > 0
+                              ? "bg-amber-500/15 text-amber-500 border-amber-500/20 animate-pulse"
+                              : "bg-emerald-500/15 text-emerald-500 border-emerald-500/20",
+                          )}
+                        >
+                          {pendingOnlineBookings.length === 0
+                            ? "Fără cereri în așteptare"
+                            : `${pendingOnlineBookings.length} Solicitări în așteptare`}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-slate-400 group-hover:text-blue-500 transition-colors shrink-0">
+                        <span className="text-xs font-semibold">
+                          {isOnlineValidationSectionOpen ? "Ascunde" : "Afișează"}
+                        </span>
+                        {isOnlineValidationSectionOpen ? (
+                          <ChevronUp className="w-4 h-4" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" />
                         )}
-                      >
-                        <CalendarClock className="w-5 h-5 text-blue-500" />
-                        Validare Programări Online Pacienți
-                      </h3>
-                      <span
-                        className={cn(
-                          "text-[10px] uppercase tracking-widest px-3 py-1.5 rounded-lg whitespace-nowrap font-black border",
-                          pendingOnlineBookings.length > 0
-                            ? "bg-amber-500/15 text-amber-500 border-amber-500/20 animate-pulse"
-                            : "bg-emerald-500/15 text-emerald-500 border-emerald-500/20",
-                        )}
-                      >
-                        {pendingOnlineBookings.length === 0
-                          ? "Fără cereri în așteptare"
-                          : `${pendingOnlineBookings.length} Solicitări în așteptare`}
-                      </span>
+                      </div>
                     </div>
+
+                    {isOnlineValidationSectionOpen && (
+                    <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
 
                     {pendingOnlineBookings.length === 0 ? (
                       <p className="text-xs text-slate-500 dark:text-slate-400 italic text-center py-6 bg-white dark:bg-slate-900/10 border border-slate-200/60 dark:border-slate-800/60 rounded-xl">
@@ -35101,29 +35218,48 @@ export default function App() {
                         })}
                       </div>
                     )}
+                    </div>
+                    )}
                   </div>
                 )}
 
                 {profile?.role === "admin" && (
                   <div
                     className={cn(
-                      "p-6 rounded-2xl border transition-all mt-6 shadow-xs",
+                      "p-4 rounded-2xl border transition-all shadow-xs",
                       darkMode
                         ? "bg-slate-800/40 border-slate-700"
                         : "bg-white border-slate-200",
                     )}
                   >
+                    <div
+                      onClick={() => setIsFirebaseCleanupSectionOpen((prev) => !prev)}
+                      className="flex items-center justify-between gap-3 cursor-pointer select-none group"
+                    >
+                      <h3
+                        className={cn(
+                          "text-sm font-black uppercase tracking-widest flex items-center gap-2 group-hover:opacity-85 transition-opacity",
+                          darkMode ? "text-slate-100" : "text-slate-900",
+                        )}
+                      >
+                        <Database className="w-4 h-4 text-emerald-500 shrink-0" />
+                        Optimizare Spațiu Firebase (Curățare Alerte &amp; Jurnale)
+                      </h3>
+                      <div className="flex items-center gap-1.5 text-slate-400 group-hover:text-emerald-500 transition-colors shrink-0">
+                        <span className="text-xs font-semibold">
+                          {isFirebaseCleanupSectionOpen ? "Ascunde" : "Afișează"}
+                        </span>
+                        {isFirebaseCleanupSectionOpen ? (
+                          <ChevronUp className="w-4 h-4" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" />
+                        )}
+                      </div>
+                    </div>
+                    {isFirebaseCleanupSectionOpen && (
+                    <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                       <div className="space-y-1">
-                        <h3
-                          className={cn(
-                            "text-base font-bold flex items-center gap-2",
-                            darkMode ? "text-slate-100" : "text-slate-900",
-                          )}
-                        >
-                          <Database className="w-5 h-5 text-emerald-500 shrink-0" />
-                          Optimizare Spațiu Firebase (Curățare Alerte &amp; Jurnale)
-                        </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400 max-w-2xl leading-relaxed">
                           Șterge la un simplu click alertele vechi de recepție (<code className="font-mono text-emerald-600 dark:text-emerald-400">reception_alerts</code>), jurnalele de activitate (<code className="font-mono text-emerald-600 dark:text-emerald-400">activityLogs</code>) și jurnalele de conectare (<code className="font-mono text-emerald-600 dark:text-emerald-400">connection_logs</code>) mai vechi de {clinicConfig.autoCleanupDays ?? 30} zile. Datele pacienților, fișele medicale, rețetele și programările rămân 100% neatinse.
                         </p>
@@ -35267,100 +35403,133 @@ export default function App() {
                         </div>
                       </div>
                     </div>
+                    </div>
+                    )}
                   </div>
                 )}
 
                 {profile?.role === "admin" && (
                   <div
                     className={cn(
-                      "p-6 rounded-2xl border transition-all mt-6",
+                      "p-4 rounded-2xl border transition-all",
                       darkMode
                         ? "bg-slate-800/40 border-slate-700"
                         : "bg-slate-50 border-slate-200",
                     )}
                   >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4 pb-4 border-b border-slate-200 dark:border-slate-800">
-                      <h3
-                        className={cn(
-                          "text-lg font-bold flex items-center gap-2",
-                          darkMode ? "text-slate-100" : "text-slate-900",
-                        )}
-                      >
-                        <Users className="w-5 h-5 text-blue-500" />
-                        Raport Conectări Utilizatori
-                      </h3>
+                    <div
+                      onClick={() => setIsConnectionReportSectionOpen((prev) => !prev)}
+                      className={cn(
+                        "flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none group",
+                        isConnectionReportSectionOpen &&
+                          "mb-2.5 pb-2.5 border-b border-slate-200 dark:border-slate-800",
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3
+                          className={cn(
+                            "text-sm font-black uppercase tracking-widest flex items-center gap-1.5 whitespace-nowrap group-hover:opacity-85 transition-opacity",
+                            darkMode ? "text-slate-100" : "text-slate-900",
+                          )}
+                        >
+                          <Users className="w-4 h-4 text-blue-500 shrink-0" />
+                          Raport Conectări Utilizatori
+                        </h3>
 
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-black bg-blue-500/10 text-blue-400 px-3 py-1.5 rounded-lg whitespace-nowrap">
+                        {isConnectionReportSectionOpen && (
+                          /* Date Picker / Calendar Filter - inline after heading */
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex items-center gap-1.5 bg-slate-100/80 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/80 px-2 py-1 rounded-lg"
+                          >
+                            <Calendar className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                            <input
+                              type="date"
+                              aria-label="Selectează ziua pentru filtrarea conectărilor"
+                              value={connectionFilterDate}
+                              onChange={(e) =>
+                                setConnectionFilterDate(e.target.value)
+                              }
+                              className={cn(
+                                "text-[11px] px-1.5 py-0.5 font-bold focus:outline-none focus:ring-1 focus:ring-blue-500 rounded border",
+                                darkMode
+                                  ? "bg-slate-800 border-slate-700 text-slate-200"
+                                  : "bg-white border-slate-300 text-slate-800",
+                              )}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const today = new Date();
+                                const pad = (n: number) =>
+                                  n.toString().padStart(2, "0");
+                                setConnectionFilterDate(
+                                  `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`,
+                                );
+                              }}
+                              className="text-[10px] font-black tracking-wider uppercase border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 px-1.5 py-0.5 rounded text-slate-600 dark:text-slate-300 transition-all cursor-pointer"
+                            >
+                              Astăzi
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConnectionFilterDate("")}
+                              className="text-[10px] font-black tracking-wider uppercase border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 px-1.5 py-0.5 rounded text-slate-600 dark:text-slate-300 transition-all cursor-pointer"
+                            >
+                              Toate
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[10px] font-black bg-blue-500/10 text-blue-400 px-2 py-1 rounded-md whitespace-nowrap">
                           {connectionLogs.length} Conectări (ultimele 50)
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => void fetchConnectionLogs()}
-                          className="flex items-center gap-1 text-[10px] font-black tracking-widest uppercase bg-slate-500/10 hover:bg-slate-500/20 text-slate-600 dark:text-slate-300 border border-slate-500/25 px-3 py-1.5 rounded-lg transition-all shadow-sm cursor-pointer"
-                          title="Reîmprospătează lista de conectări"
-                        >
-                          <RefreshCw className="w-3 h-3" />
-                          Reîmprospătează
-                        </button>
-                        {connectionLogs.length > 0 && (
-                          <button
-                            onClick={clearAllConnectionLogs}
-                            className="flex items-center gap-1 text-[10px] font-black tracking-widest uppercase bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 hover:text-rose-400 border border-rose-500/25 px-3 py-1.5 rounded-lg transition-all shadow-sm"
-                            title="Șterge tot istoricul de conectare"
+                        {isConnectionReportSectionOpen && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex items-center gap-1.5"
                           >
-                            <Trash2 className="w-3 h-3" />
-                            Șterge Tot
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => void fetchConnectionLogs()}
+                              className="flex items-center gap-1 text-[10px] font-black tracking-wider uppercase bg-slate-500/10 hover:bg-slate-500/20 text-slate-600 dark:text-slate-300 border border-slate-500/25 px-2 py-1 rounded-md transition-all shadow-sm cursor-pointer"
+                              title="Reîmprospătează lista de conectări"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              Reîmprospătează
+                            </button>
+                            {connectionLogs.length > 0 && (
+                              <button
+                                onClick={clearAllConnectionLogs}
+                                className="flex items-center gap-1 text-[10px] font-black tracking-wider uppercase bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 hover:text-rose-400 border border-rose-500/25 px-2 py-1 rounded-md transition-all shadow-sm cursor-pointer"
+                                title="Șterge tot istoricul de conectare"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                Șterge Tot
+                              </button>
+                            )}
+                          </div>
                         )}
+                        <div className="flex items-center gap-1 text-slate-400 group-hover:text-blue-500 transition-colors shrink-0 ml-1">
+                          <span className="text-xs font-semibold">
+                            {isConnectionReportSectionOpen ? "Ascunde" : "Afișează"}
+                          </span>
+                          {isConnectionReportSectionOpen ? (
+                            <ChevronUp className="w-4 h-4" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4" />
+                          )}
+                        </div>
                       </div>
                     </div>
 
-                    {/* Date Picker / Calendar Filter */}
-                    <div className="bg-slate-100/60 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800/80 p-3 rounded-xl mb-4 flex flex-col sm:flex-row sm:items-center gap-3">
-                      <div className="flex items-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400 shrink-0">
-                        <Calendar className="w-4 h-4 text-blue-500" />
-                        Selectează Ziua (Filtru Calendar):
-                      </div>
-
-                      <input
-                        type="date"
-                        value={connectionFilterDate}
-                        onChange={(e) =>
-                          setConnectionFilterDate(e.target.value)
-                        }
-                        className={cn(
-                          "text-xs px-3 py-1.5 font-bold focus:outline-none focus:ring-1 focus:ring-blue-500 rounded-lg",
-                          darkMode
-                            ? "bg-slate-800 border-slate-700 text-slate-200"
-                            : "bg-white border-slate-300 text-slate-800 shadow-sm",
-                        )}
-                      />
-                      <div className="flex items-center gap-2 sm:ml-auto">
-                        <button
-                          onClick={() => {
-                            const today = new Date();
-                            const pad = (n: number) =>
-                              n.toString().padStart(2, "0");
-                            setConnectionFilterDate(
-                              `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`,
-                            );
-                          }}
-                          className="text-[10px] font-black tracking-widest uppercase border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 px-2.5 py-1.5 rounded-md text-slate-600 dark:text-slate-300 transition-all shadow-sm"
-                        >
-                          Astăzi
-                        </button>
-                        <button
-                          onClick={() => setConnectionFilterDate("")}
-                          className="text-[10px] font-black tracking-widest uppercase border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 px-2.5 py-1.5 rounded-md text-slate-600 dark:text-slate-300 transition-all shadow-sm"
-                        >
-                          Toate
-                        </button>
-                      </div>
-                    </div>
+                    {isConnectionReportSectionOpen && (
+                    <>
 
                     {filteredLogs.length === 0 ? (
-                      <p className="text-xs text-slate-400 text-center py-8 italic bg-slate-100/20 dark:bg-slate-900/10 border border-dashed border-slate-300 dark:border-slate-800 rounded-xl">
+                      <p className="text-xs text-slate-400 text-center py-5 italic bg-slate-100/20 dark:bg-slate-900/10 border border-dashed border-slate-300 dark:border-slate-800 rounded-xl">
                         Nicio conectare înregistrată pentru{" "}
                         {connectionFilterDate
                           ? `ziua selectată (${connectionFilterDate})`
@@ -35368,7 +35537,7 @@ export default function App() {
                         .
                       </p>
                     ) : (
-                      <div className="max-h-64 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200 dark:divide-slate-800/80">
+                      <div className="max-h-[420px] overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200/80 dark:divide-slate-800/70">
                         {filteredLogs.map((log) => {
                           const isEmailBanned = bannedEmails.some(
                             (b) =>
@@ -35378,85 +35547,86 @@ export default function App() {
                           return (
                             <div
                               key={log.id}
-                              className="p-6 md:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6 hover:bg-slate-100/30 dark:hover:bg-slate-800/20 transition-all border-b last:border-0 border-slate-200 dark:border-slate-800/60"
+                              className="px-3 py-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-100/40 dark:hover:bg-slate-800/30 transition-colors"
                             >
-                              <div className="flex items-center gap-4">
+                              <div className="flex items-center gap-2 min-w-0">
                                 <span
                                   className={cn(
-                                    "w-4 h-4 rounded-full shrink-0",
+                                    "w-2.5 h-2.5 rounded-full shrink-0",
                                     ROLE_COLORS[log.userRole as Role] ||
                                       "bg-slate-400",
                                   )}
                                 />
-                                <div>
-                                  <p
+                                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0 min-w-0">
+                                  <span
                                     className={cn(
-                                      "font-black text-lg md:text-xl tracking-tight leading-none mb-1",
+                                      "font-bold text-sm tracking-tight leading-tight truncate",
                                       darkMode
                                         ? "text-white"
                                         : "text-slate-900",
                                     )}
                                   >
                                     {log.userName}
-                                  </p>
-                                  <p className="text-xs text-slate-500 dark:text-slate-400 font-extrabold uppercase tracking-widest">
+                                  </span>
+                                  <span className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider whitespace-nowrap">
                                     {ROLE_LABELS[log.userRole as Role] ||
                                       log.userRole}
-                                  </p>
+                                  </span>
                                 </div>
                               </div>
 
-                              <div className="flex flex-col md:items-end gap-3">
-                                <div className="md:text-right">
-                                  <p
-                                    className={cn(
-                                      "font-bold font-mono text-sm md:text-base mb-1",
-                                      darkMode
-                                        ? "text-blue-400"
-                                        : "text-blue-600",
-                                    )}
-                                  >
-                                    {log.googleEmail}
-                                  </p>
-                                  {log.timestamp && (
-                                    <p className="text-xs text-slate-500 dark:text-slate-400 font-bold font-mono">
-                                      {(() => {
-                                        try {
-                                          const d = new Date(log.timestamp);
-                                          const pad = (n: number) =>
-                                            n.toString().padStart(2, "0");
-                                          return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-                                        } catch {
-                                          return log.timestamp;
-                                        }
-                                      })()}
-                                    </p>
+                              <div className="flex flex-wrap sm:flex-nowrap items-center sm:justify-end gap-x-3 gap-y-1 shrink-0">
+                                <span
+                                  className={cn(
+                                    "font-semibold font-mono text-xs truncate max-w-[220px]",
+                                    darkMode
+                                      ? "text-blue-400"
+                                      : "text-blue-600",
                                   )}
-                                </div>
+                                  title={log.googleEmail}
+                                >
+                                  {log.googleEmail}
+                                </span>
+                                {log.timestamp && (
+                                  <span className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold font-mono whitespace-nowrap">
+                                    {(() => {
+                                      try {
+                                        const d = new Date(log.timestamp);
+                                        const pad = (n: number) =>
+                                          n.toString().padStart(2, "0");
+                                        return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+                                      } catch {
+                                        return log.timestamp;
+                                      }
+                                    })()}
+                                  </span>
+                                )}
 
-                                <div className="flex items-center gap-3">
+                                <div className="flex items-center gap-1.5">
                                   {isEmailBanned ? (
-                                    <span className="text-xs text-rose-500 dark:text-rose-400 font-extrabold tracking-wider uppercase border border-rose-500/20 bg-rose-500/10 px-3.5 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm">
-                                      <Ban className="w-3.5 h-3.5" /> Blocat
+                                    <span className="text-[10px] text-rose-500 dark:text-rose-400 font-extrabold tracking-wider uppercase border border-rose-500/20 bg-rose-500/10 px-2 py-0.5 rounded-md flex items-center gap-1">
+                                      <Ban className="w-3 h-3" /> Blocat
                                     </span>
                                   ) : (
                                     <button
+                                      type="button"
                                       onClick={() =>
                                         banEmailAddress(log.googleEmail)
                                       }
-                                      className="text-xs text-amber-500 hover:text-amber-400 font-extrabold tracking-wider uppercase border border-amber-500/25 bg-amber-500/5 hover:bg-amber-500/10 px-3.5 py-1.5 rounded-lg transition-all flex items-center gap-1.5 shadow-sm"
+                                      className="text-[10px] text-amber-500 hover:text-amber-400 font-extrabold tracking-wider uppercase border border-amber-500/25 bg-amber-500/5 hover:bg-amber-500/10 px-2 py-0.5 rounded-md transition-all flex items-center gap-1 cursor-pointer"
                                       title="Banează adresa de email Google"
                                     >
-                                      <Ban className="w-3.5 h-3.5" /> Banează
+                                      <Ban className="w-3 h-3" /> Banează
                                     </button>
                                   )}
 
                                   <button
+                                    type="button"
                                     onClick={() => deleteConnectionLog(log.id)}
-                                    className="p-2.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-500 hover:bg-rose-500/10 hover:text-rose-500 dark:hover:bg-rose-500/20 transition-all border border-slate-300 dark:border-slate-700 shadow-sm"
+                                    className="p-1 rounded-md bg-slate-200 dark:bg-slate-800 text-slate-500 hover:bg-rose-500/10 hover:text-rose-500 dark:hover:bg-rose-500/20 transition-all border border-slate-300 dark:border-slate-700 cursor-pointer"
                                     title="Șterge acest raport de conectare"
                                   >
-                                    <Trash2 className="w-4.5 h-4.5" />
+                                    <Trash2 className="w-3.5 h-3.5" />
                                   </button>
                                 </div>
                               </div>
@@ -35541,10 +35711,38 @@ export default function App() {
                         </div>
                       )}
                     </div>
+                    </>
+                    )}
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start mt-6 border-t border-slate-200 dark:border-slate-800 pt-6">
+                <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 transition-all">
+                  <div
+                    onClick={() => setIsDoctorSchedulesSectionOpen((prev) => !prev)}
+                    className="flex items-center justify-between gap-3 cursor-pointer select-none group"
+                  >
+                    <h3
+                      className={cn(
+                        "text-sm font-black uppercase tracking-widest flex items-center gap-2 group-hover:opacity-85 transition-opacity",
+                        darkMode ? "text-slate-100" : "text-slate-900",
+                      )}
+                    >
+                      <CalendarClock className="w-4 h-4 text-blue-500 shrink-0" />
+                      Program &amp; Orar Medici
+                    </h3>
+                    <div className="flex items-center gap-1.5 text-slate-400 group-hover:text-blue-500 transition-colors shrink-0">
+                      <span className="text-xs font-semibold">
+                        {isDoctorSchedulesSectionOpen ? "Ascunde" : "Afișează"}
+                      </span>
+                      {isDoctorSchedulesSectionOpen ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </div>
+                  </div>
+                  {isDoctorSchedulesSectionOpen && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
                   {Array.from(new Set([...DOCTOR_ROLES, "admin" as Role]))
                     .filter(
                       (role) =>
@@ -36299,31 +36497,56 @@ export default function App() {
                         </div>
                       );
                     })}
+                  </div>
+                  )}
                 </div>
               </div>
 
-
-
               {profile?.role === "admin" && (
-                <div className="mt-8 pt-8 border-t border-slate-200 dark:border-slate-800 space-y-8">
-                  <AdminStatsPanel
-                    darkMode={darkMode}
-                    adminStatsDoctor={adminStatsDoctor}
-                    setAdminStatsDoctor={setAdminStatsDoctor}
-                    adminStatsYear={adminStatsYear}
-                    setAdminStatsYear={setAdminStatsYear}
-                    adminStatsMonth={adminStatsMonth}
-                    setAdminStatsMonth={setAdminStatsMonth}
-                    adminStatsDay={adminStatsDay}
-                    setAdminStatsDay={setAdminStatsDay}
-                    availableYears={availableYears}
-                    activeDoctorRoles={activeDoctorRoles}
-                    getRoleLabel={getRoleLabel}
-                    hasLoadedAllHistory={hasLoadedAllHistory}
-                    isLoadingAllHistory={isLoadingAllHistory}
-                    onLoadFullArchive={handleLoadFullArchive}
-                    statsData={statsData}
-                  />
+                <div className="mt-3 space-y-3">
+                  <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 transition-all">
+                    <div
+                      onClick={() => setIsAdminStatsSectionOpen((prev) => !prev)}
+                      className="flex items-center justify-between gap-3 cursor-pointer select-none group"
+                    >
+                      <h3 className="text-sm font-black text-blue-500 uppercase tracking-widest flex items-center gap-2 group-hover:opacity-85 transition-opacity">
+                        <TrendingUp className="w-4 h-4 shrink-0" />
+                        Statistici Clinică &amp; Evidență Trimestrială
+                      </h3>
+                      <div className="flex items-center gap-1.5 text-slate-400 group-hover:text-blue-500 transition-colors shrink-0">
+                        <span className="text-xs font-semibold">
+                          {isAdminStatsSectionOpen ? "Ascunde" : "Afișează"}
+                        </span>
+                        {isAdminStatsSectionOpen ? (
+                          <ChevronUp className="w-4 h-4" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" />
+                        )}
+                      </div>
+                    </div>
+                    {isAdminStatsSectionOpen && (
+                      <div className="mt-4">
+                        <AdminStatsPanel
+                          darkMode={darkMode}
+                          adminStatsDoctor={adminStatsDoctor}
+                          setAdminStatsDoctor={setAdminStatsDoctor}
+                          adminStatsYear={adminStatsYear}
+                          setAdminStatsYear={setAdminStatsYear}
+                          adminStatsMonth={adminStatsMonth}
+                          setAdminStatsMonth={setAdminStatsMonth}
+                          adminStatsDay={adminStatsDay}
+                          setAdminStatsDay={setAdminStatsDay}
+                          availableYears={availableYears}
+                          activeDoctorRoles={activeDoctorRoles}
+                          getRoleLabel={getRoleLabel}
+                          hasLoadedAllHistory={hasLoadedAllHistory}
+                          isLoadingAllHistory={isLoadingAllHistory}
+                          onLoadFullArchive={handleLoadFullArchive}
+                          statsData={statsData}
+                        />
+                      </div>
+                    )}
+                  </div>
 
                   {/* Danger Zone Section */}
                   <div className="pt-4">

@@ -22,6 +22,7 @@ export interface AdminStatsPanelProps {
   onLoadFullArchive?: () => void;
   statsData: {
     totalPatients: number;
+    gratisCount: number;
     reveniriCount: number;
     consultatiiCompleteCount: number;
     ochelariCount: number;
@@ -248,7 +249,17 @@ export const AdminStatsPanel: React.FC<AdminStatsPanelProps> = ({
                           <div className="space-y-2">
                             {[
                               {
-                                name: "Sesiuni Control / Reveniri",
+                                name: "Consultații Gratis",
+                                desc: "Programări sau fișe bifate «Gratis»",
+                                count: statsData.gratisCount,
+                                colorBg: darkMode ? "bg-teal-950/20" : "bg-teal-50",
+                                border: "border-teal-500/20",
+                                text: "text-teal-600 dark:text-teal-400",
+                                dotBg: "bg-teal-500"
+                              },
+                              {
+                                name: "Reveniri / Control",
+                                desc: "Programări sau fișe bifate «Control / Revenire»",
                                 count: statsData.reveniriCount,
                                 colorBg: darkMode ? "bg-purple-950/20" : "bg-purple-50",
                                 border: "border-purple-500/20",
@@ -257,6 +268,7 @@ export const AdminStatsPanel: React.FC<AdminStatsPanelProps> = ({
                               },
                               {
                                 name: "Consultații Complete",
+                                desc: "Programări sau fișe bifate «Consult Complet»",
                                 count: statsData.consultatiiCompleteCount,
                                 colorBg: darkMode ? "bg-blue-950/20" : "bg-blue-50",
                                 border: "border-blue-500/20",
@@ -265,6 +277,7 @@ export const AdminStatsPanel: React.FC<AdminStatsPanelProps> = ({
                               },
                               {
                                 name: "Ochelari Comandați",
+                                desc: "Fără bifă de mai sus, dar cu comandă ochelari",
                                 count: statsData.ochelariCount,
                                 colorBg: darkMode ? "bg-emerald-950/20" : "bg-emerald-50",
                                 border: "border-emerald-500/20",
@@ -273,6 +286,7 @@ export const AdminStatsPanel: React.FC<AdminStatsPanelProps> = ({
                               },
                               {
                                 name: "Doar cu Tratament",
+                                desc: "Fără bifă sau ochelari, dar cu tratament completat",
                                 count: statsData.doarTratamentCount,
                                 colorBg: darkMode ? "bg-amber-950/20" : "bg-amber-50",
                                 border: "border-amber-500/20",
@@ -280,7 +294,8 @@ export const AdminStatsPanel: React.FC<AdminStatsPanelProps> = ({
                                 dotBg: "bg-amber-500"
                               },
                               {
-                                name: "Consult Simplu / Altele",
+                                name: "Nefinalizate / Fără Categorie",
+                                desc: "Programări viitoare, nevalidate sau fără bifă/fișă completată",
                                 count: statsData.alteCount,
                                 colorBg: darkMode ? "bg-slate-950/20" : "bg-slate-50",
                                 border: "border-slate-500/15",
@@ -295,18 +310,23 @@ export const AdminStatsPanel: React.FC<AdminStatsPanelProps> = ({
                                 <div
                                   key={idx}
                                   className={cn(
-                                    "p-2.5 rounded-xl border flex items-center justify-between text-xs font-bold transition-all",
+                                    "p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs font-bold transition-all",
                                     cat.colorBg,
                                     cat.border
                                   )}
                                 >
-                                  <div className="flex items-center gap-2">
-                                    <span className={cn("w-2 h-2 rounded-full shrink-0", cat.dotBg)} />
-                                    <span className={darkMode ? "text-slate-200" : "text-slate-700"}>
-                                      {cat.name}
-                                    </span>
+                                  <div className="flex items-start gap-2 min-w-0">
+                                    <span className={cn("w-2 h-2 rounded-full shrink-0 mt-1", cat.dotBg)} />
+                                    <div className="min-w-0">
+                                      <span className={cn("block leading-tight", darkMode ? "text-slate-200" : "text-slate-700")}>
+                                        {cat.name}
+                                      </span>
+                                      <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400 leading-snug">
+                                        {cat.desc}
+                                      </span>
+                                    </div>
                                   </div>
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex items-center gap-2 shrink-0">
                                     <span className="font-mono text-xs dark:text-white">
                                       {cat.count}
                                     </span>

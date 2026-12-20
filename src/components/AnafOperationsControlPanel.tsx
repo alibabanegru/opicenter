@@ -345,7 +345,7 @@ export const AnafOperationsControlPanel: React.FC<AnafOperationsControlPanelProp
       if (!token) return;
       const resp = await fetch("/api/anaf/operations", {
         method: "GET",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, "X-Clinic-App": "1" },
       });
       const data = await resp.json().catch(() => null);
       if (resp.ok && data?.success) {
@@ -378,6 +378,7 @@ export const AnafOperationsControlPanel: React.FC<AnafOperationsControlPanelProp
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
+          "X-Clinic-App": "1",
         },
         body: JSON.stringify({ forceRefresh, companyKey: oauthCompanyKey }),
       });
@@ -411,6 +412,7 @@ export const AnafOperationsControlPanel: React.FC<AnafOperationsControlPanelProp
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
+          "X-Clinic-App": "1",
         },
         body: JSON.stringify({ companyKey: oauthCompanyKey }),
       });
@@ -455,6 +457,7 @@ export const AnafOperationsControlPanel: React.FC<AnafOperationsControlPanelProp
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
+          "X-Clinic-App": "1",
         },
         body: JSON.stringify(bodyPayload),
       });
@@ -490,6 +493,7 @@ export const AnafOperationsControlPanel: React.FC<AnafOperationsControlPanelProp
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
+          "X-Clinic-App": "1",
         },
         body: JSON.stringify({
           cui: cui || undefined,
@@ -543,6 +547,7 @@ export const AnafOperationsControlPanel: React.FC<AnafOperationsControlPanelProp
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
+          "X-Clinic-App": "1",
         },
         body: JSON.stringify(payload),
       });
@@ -580,6 +585,7 @@ export const AnafOperationsControlPanel: React.FC<AnafOperationsControlPanelProp
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
+          "X-Clinic-App": "1",
         },
         body: JSON.stringify({
           uploadIndex: targetIndex,
@@ -619,7 +625,7 @@ export const AnafOperationsControlPanel: React.FC<AnafOperationsControlPanelProp
         `/api/anaf/lista-mesaje?cif=${encodeURIComponent(messagesCui)}&zile=${messagesDays}&environment=${env}`,
         {
           method: "GET",
-          headers: { Authorization: `Bearer ${token}` },
+          headers: { Authorization: `Bearer ${token}`, "X-Clinic-App": "1" },
         },
       );
       const data = await resp.json().catch(() => null);
@@ -662,7 +668,7 @@ export const AnafOperationsControlPanel: React.FC<AnafOperationsControlPanelProp
       const url = `/api/anaf/descarcare?id=${encodeURIComponent(targetId)}&environment=${env}${cifHint ? `&cif=${encodeURIComponent(cifHint)}` : ""}`;
       const resp = await fetch(url, {
         method: "GET",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, "X-Clinic-App": "1" },
       });
       if (!resp.ok) {
         const errData = await resp.json().catch(() => null);
@@ -708,6 +714,7 @@ export const AnafOperationsControlPanel: React.FC<AnafOperationsControlPanelProp
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
+          "X-Clinic-App": "1",
         },
         body: JSON.stringify({
           queueId,
