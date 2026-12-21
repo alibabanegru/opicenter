@@ -8218,6 +8218,7 @@ app.get(
 // ============================================================================
 
 const AUTHORIZED_ACCOUNTANT_EMAIL = "p.mary57@yahoo.com";
+const CONTABIL_AUTH_CONFIG_DOC_ID = "contabil_auth";
 
 function getConfiguredContabilPasswordHash(): string {
   return String(process.env.CONTABIL_PASSWORD_HASH || "")
@@ -8225,24 +8226,94 @@ function getConfiguredContabilPasswordHash(): string {
     .replace(/^["']|["']$/g, "");
 }
 
+function isValidPbkdf2HashFormat(rawHash: string): boolean {
+  const parts = rawHash.split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256") return false;
+  const iterations = parseInt(parts[1], 10);
+  const salt = parts[2];
+  const expectedHex = parts[3];
+  return (
+    Number.isFinite(iterations) &&
+    iterations >= 10_000 &&
+    salt.length >= 8 &&
+    expectedHex.length === 64 &&
+    /^[a-f0-9]+$/i.test(expectedHex)
+  );
+}
+
+function hashContabilPasswordPbkdf2(plainPassword: string): string {
+  const iterations = 100_000;
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derivedHex = crypto.pbkdf2Sync(plainPassword, salt, iterations, 32, "sha256").toString("hex");
+  return `pbkdf2_sha256$${iterations}$${salt}$${derivedHex}`;
+}
+
+async function loadEffectiveContabilPasswordHash(): Promise<{
+  hash: string;
+  source: "database" | "env" | "none";
+  updatedAt?: string | null;
+  updatedBy?: string | null;
+  dbAvailable: boolean;
+}> {
+  let dbAvailable = false;
+  try {
+    const initResult = await getInvoiceFirebase();
+    if (
+      initResult.ok &&
+      initResult.invoiceDb &&
+      initResult.projectId === EXPECTED_INVOICE_PROJECT_ID
+    ) {
+      dbAvailable = true;
+      const refs = getInvoiceCollectionRefs(initResult.invoiceDb);
+      const snap = await withFirestoreTimeout<any>(
+        refs.clinicConfig.doc(CONTABIL_AUTH_CONFIG_DOC_ID).get(),
+      );
+      if (snap?.exists) {
+        const d = snap.data() || {};
+        const dbHash = typeof d.passHash === "string" ? d.passHash.trim() : "";
+        if (dbHash && isValidPbkdf2HashFormat(dbHash)) {
+          return {
+            hash: dbHash,
+            source: "database",
+            updatedAt: typeof d.updatedAt === "string" ? d.updatedAt : null,
+            updatedBy: typeof d.updatedBy === "string" ? d.updatedBy : null,
+            dbAvailable,
+          };
+        }
+      }
+    }
+  } catch {
+    // Fall back to environment variable if secondary DB read fails
+  }
+
+  const envHash = getConfiguredContabilPasswordHash();
+  if (envHash) {
+    if (!isValidPbkdf2HashFormat(envHash)) {
+      console.warn(
+        "[ContabilAuth] Variabila CONTABIL_PASSWORD_HASH este setată, dar formatul este invalid (așteptat pbkdf2_sha256$100000$<salt>$<64 hex>).",
+      );
+    }
+    return { hash: envHash, source: "env", updatedAt: null, updatedBy: null, dbAvailable };
+  }
+
+  return { hash: "", source: "none", updatedAt: null, updatedBy: null, dbAvailable };
+}
+
 const contabilLoginAttempts = new Map<
   string,
   { failures: number; lockedUntil: number; updatedAt: number }
 >();
 
-function verifyContabilPassword(rawPassword: unknown): boolean {
-  const configuredHash = getConfiguredContabilPasswordHash();
-  if (!configuredHash) return false;
+function verifyContabilPasswordAgainstHash(rawPassword: unknown, storedHash: string): boolean {
+  if (!storedHash || !isValidPbkdf2HashFormat(storedHash)) return false;
   if (typeof rawPassword !== "string") return false;
   const trimmed = rawPassword.trim();
   if (!trimmed || trimmed.length > 128) return false;
 
-  const parts = configuredHash.split("$");
-  if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256") return false;
+  const parts = storedHash.split("$");
   const iterations = parseInt(parts[1], 10);
   const salt = parts[2];
   const expectedHex = parts[3];
-  if (!Number.isFinite(iterations) || iterations < 10_000 || !salt || !expectedHex) return false;
 
   try {
     const derived = crypto.pbkdf2Sync(trimmed, salt, iterations, 32, "sha256");
@@ -8253,6 +8324,103 @@ function verifyContabilPassword(rawPassword: unknown): boolean {
     return false;
   }
 }
+
+app.get(
+  "/api/contabil/password-status",
+  requireClinicOriginAndHeader,
+  requireFirebaseAuth,
+  requireClinicAdmin,
+  createRateLimiter(30, 60_000),
+  async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const info = await loadEffectiveContabilPasswordHash();
+    return res.status(200).json({
+      success: true,
+      configured: Boolean(info.hash && isValidPbkdf2HashFormat(info.hash)),
+      source: info.source,
+      validFormat: info.hash ? isValidPbkdf2HashFormat(info.hash) : false,
+      updatedAt: info.updatedAt || null,
+      updatedBy: info.updatedBy || null,
+      dbAvailable: info.dbAvailable,
+    });
+  },
+);
+
+app.post(
+  "/api/contabil/set-password",
+  requireClinicOriginAndHeader,
+  requireFirebaseAuth,
+  requireClinicAdmin,
+  createRateLimiter(15, 60_000),
+  async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const fbUser = (req as any).firebaseUser;
+    const actorEmail =
+      typeof fbUser?.email === "string" ? fbUser.email.toLowerCase().trim() : "admin";
+    const rawNewPassword = (req.body as any)?.newPassword;
+    const newPassword = typeof rawNewPassword === "string" ? rawNewPassword.trim() : "";
+
+    if (!newPassword || newPassword.length < 4 || newPassword.length > 128) {
+      return res.status(400).json({
+        success: false,
+        error: "Parola contabilului trebuie să aibă între 4 și 128 de caractere.",
+      });
+    }
+
+    const initResult = await getInvoiceFirebase();
+    if (
+      !initResult.ok ||
+      !initResult.invoiceDb ||
+      initResult.projectId !== EXPECTED_INVOICE_PROJECT_ID
+    ) {
+      return res.status(503).json({
+        success: false,
+        error: "Baza de date optical-facturare nu este disponibilă pentru salvarea parolei de contabil.",
+      });
+    }
+
+    try {
+      const refs = getInvoiceCollectionRefs(initResult.invoiceDb);
+      const passHash = hashContabilPasswordPbkdf2(newPassword);
+      const nowIso = new Date().toISOString();
+      await withFirestoreTimeout(
+        refs.clinicConfig.doc(CONTABIL_AUTH_CONFIG_DOC_ID).set({
+          type: "contabil_auth",
+          accountEmail: AUTHORIZED_ACCOUNTANT_EMAIL,
+          passHash,
+          updatedAt: nowIso,
+          updatedBy: actorEmail,
+        }),
+      );
+      await writeInvoiceAuditLog(initResult.invoiceDb, {
+        action: "FISCAL_CONFIG_UPDATED",
+        companyCuiNormalized: null,
+        series: null,
+        entityCollection: INVOICE_COLLECTIONS.clinicConfig,
+        entityId: CONTABIL_AUTH_CONFIG_DOC_ID,
+        actorEmail,
+        outcome: "success",
+        details: { change: "contabil_password_updated" },
+      }).catch(() => undefined);
+
+      // Clear any previous temporary lockout so the new password works immediately
+      contabilLoginAttempts.clear();
+
+      return res.status(200).json({
+        success: true,
+        source: "database",
+        updatedAt: nowIso,
+        updatedBy: actorEmail,
+        message: "Parola utilizatorului Contabil a fost actualizată în siguranță.",
+      });
+    } catch {
+      return res.status(500).json({
+        success: false,
+        error: "Nu s-a putut salva noua parolă pentru utilizatorul Contabil.",
+      });
+    }
+  },
+);
 
 app.post(
   "/api/contabil/login",
@@ -8304,16 +8472,25 @@ app.post(
       });
     }
 
-    if (!getConfiguredContabilPasswordHash()) {
+    const effective = await loadEffectiveContabilPasswordHash();
+    if (!effective.hash) {
       return res.status(503).json({
         success: false,
         authorized: false,
-        error: "Parola pentru portalul contabil nu este configurată pe server (CONTABIL_PASSWORD_HASH).",
+        error: "Parola pentru portalul contabil nu este configurată încă. Setați-o din Setări Administrator → Gestiune Utilizatori → Contabil.",
+      });
+    }
+
+    if (!isValidPbkdf2HashFormat(effective.hash)) {
+      return res.status(503).json({
+        success: false,
+        authorized: false,
+        error: "Formatul hash-ului CONTABIL_PASSWORD_HASH este invalid. Setați o parolă nouă din Setări Administrator → Gestiune Utilizatori → Contabil.",
       });
     }
 
     const password = (req.body as any)?.password;
-    if (!verifyContabilPassword(password)) {
+    if (!verifyContabilPasswordAgainstHash(password, effective.hash)) {
       const failures = (existing?.failures || 0) + 1;
       const maxAttempts = 5;
       if (failures >= maxAttempts) {

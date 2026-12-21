@@ -6785,6 +6785,42 @@ export default function App() {
   const [isProtocolsGestiuneOpen, setIsProtocolsGestiuneOpen] =
     useState<boolean>(false);
   const [isUsersSectionOpen, setIsUsersSectionOpen] = useState<boolean>(false);
+  const [contabilNewPassword, setContabilNewPassword] = useState<string>("");
+  const [showContabilNewPass, setShowContabilNewPass] = useState<boolean>(false);
+  const [isSavingContabilPass, setIsSavingContabilPass] = useState<boolean>(false);
+  const [contabilPassStatus, setContabilPassStatus] = useState<{
+    configured: boolean;
+    source: "database" | "env" | "none";
+    validFormat: boolean;
+    updatedAt?: string | null;
+    updatedBy?: string | null;
+    dbAvailable?: boolean;
+  } | null>(null);
+  const [contabilPassFeedback, setContabilPassFeedback] = useState<{
+    type: "ok" | "err";
+    text: string;
+  } | null>(null);
+  useEffect(() => {
+    if (!isUsersSectionOpen || profile?.role !== "admin") return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await auth.currentUser?.getIdToken().catch(() => "");
+        if (!token || cancelled) return;
+        const r = await fetch("/api/contabil/password-status", {
+          method: "GET",
+          headers: { Authorization: `Bearer ${token}`, "X-Clinic-App": "1" },
+        });
+        const d = await r.json().catch(() => null);
+        if (!cancelled && r.ok && d?.success) {
+          setContabilPassStatus(d);
+        }
+      } catch {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isUsersSectionOpen, profile?.role]);
   const [isClinicSettingsSectionOpen, setIsClinicSettingsSectionOpen] =
     useState<boolean>(false);
   const [isOnlineValidationSectionOpen, setIsOnlineValidationSectionOpen] =
@@ -34531,6 +34567,198 @@ export default function App() {
                             );
                           })}
                         </div>
+                      </div>
+
+                      {/* Dedicated Contabil (Read-Only Invoices Portal) Account Management */}
+                      <div
+                        className={cn(
+                          "p-4 rounded-2xl border space-y-3",
+                          darkMode
+                            ? "bg-amber-950/20 border-amber-800/60"
+                            : "bg-amber-50/70 border-amber-200",
+                        )}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-3">
+                            <div className="w-2 h-8 rounded-full bg-amber-500 shrink-0" />
+                            <div>
+                              <div className="text-sm font-black flex flex-wrap items-center gap-2">
+                                <span>Contabil (Portal Facturare — doar citire)</span>
+                                <span
+                                  className={cn(
+                                    "px-2 py-0.5 rounded text-[10px] font-bold uppercase",
+                                    contabilPassStatus?.configured
+                                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200"
+                                      : "bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200",
+                                  )}
+                                >
+                                  {contabilPassStatus === null
+                                    ? "Verifică status..."
+                                    : contabilPassStatus.configured
+                                      ? contabilPassStatus.source === "database"
+                                        ? "Activă (setată din Admin)"
+                                        : "Activă (din Secrets)"
+                                      : contabilPassStatus.source === "env" &&
+                                          !contabilPassStatus.validFormat
+                                        ? "Format Secrets invalid"
+                                        : "Neconfigurată"}
+                                </span>
+                              </div>
+                              <p className="text-xs opacity-75">
+                                Email autorizat: <strong>{AUTHORIZED_ACCOUNTANT_EMAIL}</strong>{" "}
+                                (sau contul admin)
+                                {contabilPassStatus?.updatedAt
+                                  ? ` • Actualizată: ${new Date(contabilPassStatus.updatedAt).toLocaleString("ro-RO")}`
+                                  : ""}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const token = await auth.currentUser?.getIdToken(true);
+                                if (!token) return;
+                                const r = await fetch("/api/contabil/password-status", {
+                                  method: "GET",
+                                  headers: {
+                                    Authorization: `Bearer ${token}`,
+                                    "X-Clinic-App": "1",
+                                  },
+                                });
+                                const d = await r.json().catch(() => null);
+                                if (r.ok && d?.success) {
+                                  setContabilPassStatus(d);
+                                }
+                              } catch {}
+                            }}
+                            className={cn(
+                              "px-2.5 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1 cursor-pointer",
+                              darkMode
+                                ? "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
+                                : "bg-white border-amber-300 text-amber-900 hover:bg-amber-100",
+                            )}
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" /> Verifică
+                          </button>
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-end">
+                          <div className="flex-1 space-y-1">
+                            <label className="text-[10px] font-bold text-slate-500 uppercase px-1">
+                              Parolă nouă Contabil (minim 4 caractere):
+                            </label>
+                            <div className="relative">
+                              <input
+                                type={showContabilNewPass ? "text" : "password"}
+                                value={contabilNewPassword}
+                                onChange={(e) => {
+                                  setContabilNewPassword(e.target.value);
+                                  if (contabilPassFeedback) setContabilPassFeedback(null);
+                                }}
+                                autoComplete="new-password"
+                                placeholder="Introduceți noua parolă pentru Contabil..."
+                                className={cn(
+                                  "w-full px-4 py-2 pr-10 rounded-xl border text-sm font-bold outline-none focus:ring-2 focus:ring-amber-500",
+                                  darkMode
+                                    ? "bg-slate-900 border-slate-700 text-slate-100"
+                                    : "bg-white border-amber-300 text-slate-900",
+                                )}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowContabilNewPass((prev) => !prev)}
+                                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-amber-600 cursor-pointer"
+                                title={showContabilNewPass ? "Ascunde parola" : "Arată parola"}
+                              >
+                                {showContabilNewPass ? (
+                                  <EyeOff className="w-4 h-4" />
+                                ) : (
+                                  <Eye className="w-4 h-4" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isSavingContabilPass || contabilNewPassword.trim().length < 4}
+                            onClick={async () => {
+                              const trimmedPass = contabilNewPassword.trim();
+                              if (trimmedPass.length < 4) {
+                                setContabilPassFeedback({
+                                  type: "err",
+                                  text: "Parola trebuie să aibă cel puțin 4 caractere.",
+                                });
+                                return;
+                              }
+                              setIsSavingContabilPass(true);
+                              setContabilPassFeedback(null);
+                              try {
+                                const token = await auth.currentUser?.getIdToken(true);
+                                if (!token) {
+                                  throw new Error("Sesiunea Google nu este activă.");
+                                }
+                                const resp = await fetch("/api/contabil/set-password", {
+                                  method: "POST",
+                                  headers: {
+                                    "Content-Type": "application/json",
+                                    Authorization: `Bearer ${token}`,
+                                    "X-Clinic-App": "1",
+                                  },
+                                  body: JSON.stringify({ newPassword: trimmedPass }),
+                                });
+                                const data = await resp.json().catch(() => null);
+                                if (!resp.ok || !data?.success) {
+                                  throw new Error(
+                                    data?.error || "Nu s-a putut actualiza parola Contabilului.",
+                                  );
+                                }
+                                setContabilNewPassword("");
+                                setShowContabilNewPass(false);
+                                setContabilPassStatus({
+                                  configured: true,
+                                  source: "database",
+                                  validFormat: true,
+                                  updatedAt: data.updatedAt || new Date().toISOString(),
+                                  updatedBy: data.updatedBy || null,
+                                  dbAvailable: true,
+                                });
+                                setContabilPassFeedback({
+                                  type: "ok",
+                                  text: "Parola utilizatorului Contabil a fost salvată! Poate fi folosită imediat (fără să fie nevoie de modificarea Secrets).",
+                                });
+                                setSuccessMessage("Parola Contabil a fost actualizată!");
+                              } catch (err: any) {
+                                setContabilPassFeedback({
+                                  type: "err",
+                                  text:
+                                    err instanceof Error
+                                      ? err.message
+                                      : "Eroare la salvarea parolei Contabil.",
+                                });
+                              } finally {
+                                setIsSavingContabilPass(false);
+                              }
+                            }}
+                            className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-sm font-bold shadow-sm disabled:opacity-50 h-[38px] flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                          >
+                            <Save className="w-4 h-4" />
+                            {isSavingContabilPass ? "Se salvează..." : "Salvează Parola Contabil"}
+                          </button>
+                        </div>
+
+                        {contabilPassFeedback && (
+                          <p
+                            className={cn(
+                              "text-xs font-semibold px-1",
+                              contabilPassFeedback.type === "ok"
+                                ? "text-emerald-700 dark:text-emerald-300"
+                                : "text-rose-700 dark:text-rose-300",
+                            )}
+                          >
+                            {contabilPassFeedback.text}
+                          </p>
+                        )}
                       </div>
                     </div>
                     )}
