@@ -331,6 +331,9 @@ export interface Appointment {
   isFromHistoryOnly?: boolean;
   patientEmail?: string;
   isOnline?: boolean;
+  source?: string;
+  voiceCallId?: string;
+  gdprConsentMethod?: string;
   ignoreSeen?: boolean;
   forceSeen?: boolean;
   medicalRecordId?: string;

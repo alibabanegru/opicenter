@@ -30534,8 +30534,13 @@ export default function App() {
                                          patientCnp: (appointment as any).patientCnp,
                                        });
                                        const noShowCount = getPatientNoShowCount(appointment.patientName, appointment.patientPhone);
+                                       const isVoiceAgentBooking =
+                                         profile?.role !== "tv" &&
+                                         (appointment.source === "voice_agent_elevenlabs" ||
+                                           Boolean(appointment.patientNotes?.includes("[Programare Agent Vocal]")));
                                        const hasLineContent = Boolean(
                                          appointment.isOnline ||
+                                         isVoiceAgentBooking ||
                                          fullPatientName ||
                                          showPhone ||
                                          appNgMatch ||
@@ -30559,6 +30564,15 @@ export default function App() {
                                                title="Programare Online"
                                              >
                                                Online
+                                             </span>
+                                           )}
+                                           {isVoiceAgentBooking && (
+                                             <span
+                                               className="inline-flex items-center gap-0.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 font-bold text-[10.5px] px-1 py-px rounded shrink-0"
+                                               title="Programare confirmată automat prin Agent Vocal AI (de verificat acord GDPR la recepție)"
+                                             >
+                                               <Phone className="w-2.5 h-2.5" />
+                                               Agent Vocal
                                              </span>
                                            )}
                                            {fullPatientName && (

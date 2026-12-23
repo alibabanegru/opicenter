@@ -1454,11 +1454,10 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                   : "bg-white border-slate-200 text-slate-900",
               )}
             >
-              <div className="border-b border-slate-100 dark:border-slate-800/60 pb-2 mb-2.5">
-                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
-                {/* Left side: Title and Name */}
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap mb-1">
+              <div className="border-b border-slate-100 dark:border-slate-800/60 pb-2 mb-2.5 flex flex-col gap-1.5">
+                {/* Top full-width utility bar: Fișă Pacient + Văzut on left, Save Status + Drafts + Close on right */}
+                <div className="flex flex-wrap items-center justify-between gap-2 w-full min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap min-w-0">
                     <div
                       className={cn(
                         "p-1.5 rounded-xl transition-colors",
@@ -1573,7 +1572,98 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                       })()}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap shrink-0 justify-end">
+                    {/* Server Save Status Pill (Optimizat Credite Firebase) */}
+                    <div
+                      className={cn(
+                        "px-2.5 py-1 rounded-xl border flex items-center gap-2",
+                        darkMode
+                          ? "bg-slate-800/40 border-slate-800"
+                          : "bg-slate-50 border-slate-100 shadow-sm",
+                      )}
+                      title="Economisire credite Firebase activă: datele se salvează pe server exclusiv la apăsarea butoanelor 'Salvează Fișa', 'Salvează și Printează' sau la printare document."
+                    >
+                      <span className="text-[9px] font-black uppercase tracking-widest leading-none flex items-center gap-1.5 whitespace-nowrap">
+                        {isServerSaving || loading ? (
+                          <>
+                            <RefreshCw className="w-2.5 h-2.5 text-blue-500 animate-spin" />
+                            <span className="text-blue-600 dark:text-blue-400 font-bold">Salvare Server...</span>
+                          </>
+                        ) : lastServerSavedAt && (!lastLocalSavedAt || lastServerSavedAt >= lastLocalSavedAt) ? (
+                          <>
+                            <Cloud className="w-2.5 h-2.5 text-emerald-500" />
+                            <span className="text-emerald-600 dark:text-emerald-400 font-black">Salvat pe Server</span>
+                          </>
+                        ) : lastLocalSavedAt ? (
+                          <>
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                            <span className="text-amber-600 dark:text-amber-400 font-black">Ciornă Locală</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
+                            <span className="text-slate-500 dark:text-slate-400">Salvare la Buton</span>
+                          </>
+                        )}
+                      </span>
+                      <span className={cn(
+                        "text-[10px] font-black uppercase tracking-tight whitespace-nowrap",
+                        isMedicalRecordDirty
+                          ? "text-amber-600 dark:text-amber-400"
+                          : lastLocalSavedAt && (!lastServerSavedAt || lastLocalSavedAt > lastServerSavedAt) && !(isServerSaving || loading)
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-emerald-600 dark:text-emerald-400"
+                      )}>
+                        {isMedicalRecordDirty
+                          ? "Modificări nesalvate (Ctrl+S)"
+                          : lastLocalSavedAt && (!lastServerSavedAt || lastLocalSavedAt > lastServerSavedAt)
+                          ? `Local: ${lastLocalSavedAt.toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
+                          : lastServerSavedAt
+                          ? `${lastServerSavedAt.toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
+                          : "Optimizat Firebase"}
+                      </span>
+                    </div>
+
+                    {/* Button to scan and restore drafts */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        scanLocalDrafts();
+                        setIsDraftRecoveryOpen(true);
+                      }}
+                      className={cn(
+                        "px-2.5 py-1.5 rounded-xl text-[10px] font-bold border flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap",
+                        darkMode
+                          ? "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300"
+                          : "bg-white hover:bg-slate-50 border-slate-200 text-slate-700 shadow-xs"
+                      )}
+                      title="Verifică și recuperează ciorne de consult salvate pe acest calculator"
+                    >
+                      <Shield className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <span className="hidden sm:inline">Recuperează ciorne</span>
+                    </button>
+
+                    {/* Close button */}
+                    <button
+                      onClick={handleCloseModalSafely}
+                      className={cn(
+                        "p-1.5 rounded-xl transition-colors border flex items-center justify-center min-w-[34px] cursor-pointer",
+                        darkMode
+                          ? "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-400 hover:text-slate-200"
+                          : "bg-white hover:bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-700 shadow-sm",
+                      )}
+                      title="Închide fișa"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Main two-column row: Patient Name aligned flush with Data Nașterii & Phone card */}
+                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+                {/* Left side: Name, Age + Birthday, Symptoms + Allergies */}
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-col gap-1.5 w-full min-w-0">
                     {isEditingPatientName ? (
                       <div className="flex items-center gap-1.5">
                         <input
@@ -1635,14 +1725,15 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                         </button>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-1.5 group max-w-full flex-wrap">
+                      <div className="flex flex-col gap-1.5 group w-full min-w-0">
+                        {/* Row 1: Patient Name (full width for long names) */}
                         <h2
                           className={cn(
-                            "text-2xl sm:text-4xl font-black tracking-tight flex items-center flex-wrap gap-2 max-w-full",
+                            "text-2xl sm:text-4xl font-black tracking-tight flex items-center flex-wrap gap-1.5 w-full min-w-0",
                             darkMode ? "text-slate-50" : "text-slate-900",
                           )}
                         >
-                          <span className="inline-flex items-center gap-1.5 shrink-0">
+                          <span className="inline-flex items-center gap-1.5 max-w-full min-w-0">
                             <span className="break-words select-text">{currentMedicalRecord.patientName}</span>
                             <button
                               type="button"
@@ -1657,13 +1748,31 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                               <Pencil className="w-4 h-4 text-slate-500" />
                             </button>
                           </span>
+                        </h2>
+
+                        {/* Row 2: Age + Birthday status immediately to the right */}
+                        <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 w-full min-w-0">
+                          <span className="text-blue-600 dark:text-blue-400 inline-flex items-center gap-1.5 leading-none shrink-0">
+                            {(() => {
+                              const age = currentMedicalRecord.patientBirthDate
+                                ? calculateDetailedAge(
+                                    currentMedicalRecord.patientBirthDate,
+                                  )
+                                : `${currentMedicalRecord.patientAge} ani`;
+                              return (
+                                <span className="text-[24px] sm:text-[28px] font-black tracking-tight leading-none whitespace-nowrap">
+                                  {age}
+                                </span>
+                              );
+                            })()}
+                          </span>
                           {(() => {
                             const bStatus = getBirthdayStatus(currentMedicalRecord.patientBirthDate);
 
                             if (bStatus?.isToday) {
                               return (
-                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-2xl sm:text-3xl font-black shrink-0 align-middle shadow-md ml-1 border border-slate-700 dark:border-slate-300">
-                                  <Cake className="w-6 h-6 text-amber-400 dark:text-amber-500 shrink-0" />
+                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-lg sm:text-xl font-black shrink-0 align-middle shadow-md border border-slate-700 dark:border-slate-300">
+                                  <Cake className="w-5 h-5 text-amber-400 dark:text-amber-500 shrink-0" />
                                   <span>Aniversare azi! ({bStatus.age} ani)</span>
                                 </span>
                               );
@@ -1671,7 +1780,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
 
                             if (bStatus && !bStatus.isToday && bStatus.daysRemaining <= 45) {
                               return (
-                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border-2 border-slate-300 dark:border-slate-700 text-xl sm:text-2xl font-black shrink-0 align-middle ml-1">
+                                <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border-2 border-slate-300 dark:border-slate-700 text-base sm:text-lg font-black shrink-0 align-middle">
                                   <span>în {bStatus.daysRemaining} {bStatus.daysRemaining === 1 ? 'zi' : 'zile'} vârsta de {bStatus.age} ani</span>
                                 </span>
                               );
@@ -1679,16 +1788,12 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
 
                             return null;
                           })()}
-                          <span
-                            className={cn(
-                              "inline-flex items-center gap-2 ml-1 align-middle normal-case font-sans tracking-normal max-w-full min-w-0",
-                              isEditingSymptoms || isEditingAllergies
-                                ? "flex-wrap"
-                                : "flex-wrap sm:flex-nowrap",
-                            )}
-                          >
+                        </div>
+
+                        {/* Row 3: Symptoms & Allergies/Conditions (always side-by-side, never truncated) */}
+                        <div className="flex flex-nowrap items-start gap-2 w-full min-w-0 normal-case font-sans tracking-normal">
                             {isEditingSymptoms ? (
-                              <span className="inline-flex items-center gap-1.5 align-middle normal-case font-sans tracking-normal select-none max-w-full">
+                              <span className="inline-flex items-center gap-1.5 align-middle normal-case font-sans tracking-normal select-none min-w-0 flex-[0_1_auto]">
                                 <BufferedInput
                                   inputRef={symptomsInputRef}
                                   type="text"
@@ -1820,19 +1925,21 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                               const displaySymptoms = appointmentSymptoms || recordSymptoms;
 
                               return (
-                                <span className="inline-flex items-center gap-1 align-middle normal-case font-sans tracking-normal select-none relative group/symptom min-w-0 max-w-full">
+                                <span className="inline-flex items-start gap-1 align-middle normal-case font-sans tracking-normal select-none relative group/symptom min-w-0 flex-[0_1_auto]">
                                   <span className={cn(
-                                    "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-extrabold text-[11px] border shadow-sm animate-fade-in min-w-0 max-w-full",
+                                    "flex items-start flex-wrap gap-x-1.5 gap-y-0.5 px-2.5 py-1 rounded-xl font-extrabold text-[11px] border shadow-sm animate-fade-in min-w-0",
                                     displaySymptoms
                                       ? "bg-orange-500/10 dark:bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/30"
                                       : "bg-slate-500/10 dark:bg-slate-500/15 text-slate-500 dark:text-slate-400 border-slate-500/20"
                                   )}>
-                                    <span className={cn(
-                                      "w-1.5 h-1.5 rounded-full shrink-0",
-                                      displaySymptoms ? "bg-orange-500 animate-pulse" : "bg-slate-400"
-                                    )} />
-                                    <span className="font-black uppercase text-[9px] tracking-wider shrink-0">Simptome:</span>
-                                    <span className="max-w-[140px] sm:max-w-[200px] xl:max-w-[260px] truncate min-w-0" title={displaySymptoms || "Fără simptome"}>
+                                    <span className="inline-flex items-center gap-1.5 shrink-0 pt-0.5">
+                                      <span className={cn(
+                                        "w-1.5 h-1.5 rounded-full shrink-0",
+                                        displaySymptoms ? "bg-orange-500 animate-pulse" : "bg-slate-400"
+                                      )} />
+                                      <span className="font-black uppercase text-[9px] tracking-wider shrink-0">Simptome:</span>
+                                    </span>
+                                    <span className="whitespace-normal break-words leading-snug text-left min-w-0" title={displaySymptoms || "Fără simptome"}>
                                       {displaySymptoms || "Fără simptome"}
                                     </span>
                                   </span>
@@ -1853,7 +1960,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
 
                             {/* Etichetă permanentă Alergii / Boli asociate - la dreapta celui cu simptome */}
                             {isEditingAllergies ? (
-                              <span className="inline-flex items-center gap-1.5 align-middle normal-case font-sans tracking-normal select-none max-w-full">
+                              <span className="inline-flex items-center gap-1.5 align-middle normal-case font-sans tracking-normal select-none min-w-0 flex-[0_1_auto]">
                                 <input
                                   ref={allergiesInputRef}
                                   type="text"
@@ -1897,7 +2004,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                             ) : (() => {
                               const allergiesText = (currentMedicalRecord.allergiesAndConditions || "").trim();
                               return (
-                                <span className="inline-flex items-center gap-1.5 align-middle normal-case font-sans tracking-normal select-none min-w-0 max-w-full">
+                                <span className="inline-flex items-start gap-1.5 align-middle normal-case font-sans tracking-normal select-none min-w-0 flex-[0_1_auto]">
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1906,7 +2013,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                       setIsEditingAllergies(true);
                                     }}
                                     className={cn(
-                                      "inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full font-extrabold text-xs border shadow-xs max-w-full min-w-0 cursor-pointer transition-all",
+                                      "flex items-start flex-wrap gap-x-1.5 gap-y-0.5 px-3 py-1 rounded-xl font-extrabold text-xs border shadow-xs min-w-0 cursor-pointer transition-all text-left",
                                       allergiesText
                                         ? "bg-red-600/15 dark:bg-red-500/25 text-red-700 dark:text-red-300 border-red-500/60 hover:bg-red-600/25 animate-allergy-blink"
                                         : "bg-slate-500/10 dark:bg-slate-500/15 text-slate-500 dark:text-slate-400 border-slate-500/20 hover:bg-red-500/10 hover:text-red-700 dark:hover:text-red-300",
@@ -1917,21 +2024,23 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                         : "Adaugă alergii sau boli asociate permanente (ex. diabet, HTA, anticoagulant)"
                                     }
                                   >
-                                    <AlertTriangle
-                                      className={cn(
-                                        "w-3.5 h-3.5 shrink-0",
-                                        allergiesText
-                                          ? "text-red-600 dark:text-red-400"
-                                          : "text-slate-400",
-                                      )}
-                                    />
-                                    <span className="font-black uppercase text-[10px] tracking-wider shrink-0">
-                                      Alergii / Boli:
+                                    <span className="inline-flex items-center gap-1 shrink-0 pt-0.5">
+                                      <AlertTriangle
+                                        className={cn(
+                                          "w-3.5 h-3.5 shrink-0",
+                                          allergiesText
+                                            ? "text-red-600 dark:text-red-400"
+                                            : "text-slate-400",
+                                        )}
+                                      />
+                                      <span className="font-black uppercase text-[10px] tracking-wider shrink-0">
+                                        Alergii / Boli:
+                                      </span>
                                     </span>
-                                    <span className="max-w-[140px] sm:max-w-[200px] xl:max-w-[260px] truncate min-w-0">
+                                    <span className="whitespace-normal break-words leading-snug text-left min-w-0">
                                       {allergiesText || "Nesetat"}
                                     </span>
-                                    <Pencil className="w-3 h-3 opacity-70 shrink-0 ml-0.5" />
+                                    <Pencil className="w-3 h-3 opacity-70 shrink-0 ml-0.5 mt-0.5" />
                                   </button>
                                   {allergiesText && (
                                     <button
@@ -1950,8 +2059,7 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                 </span>
                               );
                             })()}
-                          </span>
-                        </h2>
+                          </div>
                       </div>
                     )}
                   </div>
@@ -1960,46 +2068,10 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                 {/* Right side: Metadata cards & Close button + Azi/Medic/Consult row aligned right immediately underneath */}
                 <div className="flex flex-col items-end gap-1.5 shrink-0 max-w-full">
                   <div className="flex flex-wrap xl:flex-nowrap items-center justify-end gap-2 max-w-full">
-                  {/* Phone & Age Card */}
+                  {/* Birth Date (2x enlarged) & Phone Card */}
                   <div
                     className={cn(
-                      "p-2 rounded-xl border flex flex-col justify-center gap-0.5 min-w-[132px] sm:min-w-[155px] shrink-0",
-                      darkMode
-                        ? "bg-slate-800/40 border-slate-800"
-                        : "bg-slate-50 border-slate-100 shadow-sm",
-                    )}
-                  >
-                    <span className="text-[10px] font-black text-blue-500 dark:text-blue-400 uppercase tracking-widest leading-none">
-                      {isDoctor ? "Vârstă" : "Vârstă & Contact"}
-                    </span>
-                    <div className="flex flex-col">
-                      <span className="text-blue-600 dark:text-blue-400 flex items-center gap-1.5 leading-none py-0.5 flex-wrap">
-                        {(() => {
-                          const age = currentMedicalRecord.patientBirthDate
-                            ? calculateDetailedAge(
-                                currentMedicalRecord.patientBirthDate,
-                              )
-                            : `${currentMedicalRecord.patientAge} ani`;
-                          return (
-                            <span className="text-[27px] sm:text-[30px] font-black tracking-tight leading-none whitespace-nowrap">
-                              {age}
-                            </span>
-                          );
-                        })()}
-                      </span>
-                      {!isDoctor && (
-                        <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200 flex items-center gap-1 leading-none mt-1 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/60">
-                          <Phone className="w-3.5 h-3.5 shrink-0 text-slate-500" />
-                          {currentMedicalRecord.patientPhone || "Fără telefon"}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Birth Date Input Card */}
-                  <div
-                    className={cn(
-                      "p-2 rounded-xl border flex flex-col justify-center gap-0.5 min-w-[120px] sm:min-w-[145px] flex-1",
+                      "p-2 rounded-xl border flex flex-col justify-center gap-0.5 min-w-[195px] sm:min-w-[220px] flex-1",
                       darkMode
                         ? "bg-slate-800/40 border-slate-800"
                         : "bg-slate-50 border-slate-100 shadow-sm",
@@ -2008,8 +2080,8 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                     <span className="text-[10px] font-black text-emerald-500 dark:text-emerald-400 uppercase tracking-widest leading-none">
                       Data Nașterii
                     </span>
-                    <div className="flex items-center gap-1 focus-within:ring-2 focus-within:ring-amber-500/50 rounded-lg py-0.5">
-                      <Calendar className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <div className="flex items-center gap-1.5 focus-within:ring-2 focus-within:ring-amber-500/50 rounded-lg py-0.5">
+                      <Calendar className="w-5 h-5 text-emerald-500 shrink-0" />
                       <input
                         type="text"
                         maxLength={10}
@@ -2084,10 +2156,16 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                           }
                         }}
                         className={cn(
-                          "bg-transparent text-xs font-black outline-none w-full text-slate-950 dark:text-white focus:text-blue-600 dark:focus:text-blue-400 transition-colors",
+                          "bg-transparent text-2xl font-black leading-tight tracking-tight outline-none w-full text-slate-950 dark:text-white focus:text-blue-600 dark:focus:text-blue-400 transition-colors",
                         )}
                       />
                     </div>
+                    {!isDoctor && (
+                      <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200 flex items-center gap-1 leading-none mt-1 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/60">
+                        <Phone className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                        {currentMedicalRecord.patientPhone || "Fără telefon"}
+                      </span>
+                    )}
                   </div>
 
                   {/* Gender (Sex) Picker Card */}
@@ -2179,89 +2257,6 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                     </div>
                   </div>
 
-                  {/* Server Save Status Pill (Optimizat Credite Firebase) */}
-                  <div
-                    className={cn(
-                      "p-2 rounded-xl border flex flex-col justify-center gap-0.5 min-w-[130px] sm:min-w-[155px]",
-                      darkMode
-                        ? "bg-slate-800/40 border-slate-800"
-                        : "bg-slate-50 border-slate-100 shadow-sm",
-                    )}
-                    title="Economisire credite Firebase activă: datele se salvează pe server exclusiv la apăsarea butoanelor 'Salvează Fișa', 'Salvează și Printează' sau la printare document."
-                  >
-                    <span className="text-[9px] font-black uppercase tracking-widest leading-none flex items-center gap-1.5">
-                      {isServerSaving || loading ? (
-                        <>
-                          <RefreshCw className="w-2.5 h-2.5 text-blue-500 animate-spin" />
-                          <span className="text-blue-600 dark:text-blue-400 font-bold">Salvare Server...</span>
-                        </>
-                      ) : lastServerSavedAt && (!lastLocalSavedAt || lastServerSavedAt >= lastLocalSavedAt) ? (
-                        <>
-                          <Cloud className="w-2.5 h-2.5 text-emerald-500" />
-                          <span className="text-emerald-600 dark:text-emerald-400 font-black">Salvat pe Server</span>
-                        </>
-                      ) : lastLocalSavedAt ? (
-                        <>
-                          <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                          <span className="text-amber-600 dark:text-amber-400 font-black">Ciornă Locală</span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
-                          <span className="text-slate-500 dark:text-slate-400">Salvare la Buton</span>
-                        </>
-                      )}
-                    </span>
-                    <span className={cn(
-                      "text-[10px] font-black uppercase tracking-tight truncate",
-                      isMedicalRecordDirty
-                        ? "text-amber-600 dark:text-amber-400"
-                        : lastLocalSavedAt && (!lastServerSavedAt || lastLocalSavedAt > lastServerSavedAt) && !(isServerSaving || loading)
-                        ? "text-amber-600 dark:text-amber-400"
-                        : "text-emerald-600 dark:text-emerald-400"
-                    )}>
-                      {isMedicalRecordDirty
-                        ? "Modificări nesalvate (Ctrl+S)"
-                        : lastLocalSavedAt && (!lastServerSavedAt || lastLocalSavedAt > lastServerSavedAt)
-                        ? `Local: ${lastLocalSavedAt.toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
-                        : lastServerSavedAt
-                        ? `${lastServerSavedAt.toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
-                        : "Optimizat Firebase"}
-                    </span>
-                  </div>
-
-                  {/* Button to scan and restore drafts */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      scanLocalDrafts();
-                      setIsDraftRecoveryOpen(true);
-                    }}
-                    className={cn(
-                      "px-2.5 py-2 rounded-xl text-[10px] font-bold border flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap self-stretch",
-                      darkMode
-                        ? "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300"
-                        : "bg-white hover:bg-slate-50 border-slate-200 text-slate-700 shadow-xs"
-                    )}
-                    title="Verifică și recuperează ciorne de consult salvate pe acest calculator"
-                  >
-                    <Shield className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    <span className="hidden sm:inline">Recuperează ciorne</span>
-                  </button>
-
-                  {/* Close button */}
-                  <button
-                    onClick={handleCloseModalSafely}
-                    className={cn(
-                      "p-2 rounded-xl transition-colors border self-stretch flex items-center justify-center min-w-[36px] cursor-pointer",
-                      darkMode
-                        ? "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-400 hover:text-slate-200"
-                        : "bg-white hover:bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-700 shadow-sm",
-                    )}
-                    title="Închide fișa"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
                   </div>
 
                   {/* Data curentă + Numele Medicului + Data Consultului aliniate la dreapta imediat sub carduri */}

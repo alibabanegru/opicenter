@@ -21,14 +21,18 @@ app.use((req, res, next) => {
   next();
 });
 
-// Read Firebase project ID from local config if available
+// Read Firebase project ID and primary Firestore database ID from local config if available
 let CONFIGURED_FIREBASE_PROJECT_ID = "";
+let CONFIGURED_PRIMARY_DATABASE_ID = "";
 try {
   const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
   if (fs.existsSync(cfgPath)) {
     const parsedCfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
     if (typeof parsedCfg?.projectId === "string") {
       CONFIGURED_FIREBASE_PROJECT_ID = parsedCfg.projectId.trim();
+    }
+    if (typeof parsedCfg?.firestoreDatabaseId === "string") {
+      CONFIGURED_PRIMARY_DATABASE_ID = parsedCfg.firestoreDatabaseId.trim();
     }
   }
 } catch {
@@ -40,6 +44,11 @@ const RESOLVED_FIREBASE_PROJECT_ID =
   process.env.GOOGLE_CLOUD_PROJECT ||
   process.env.GCP_PROJECT ||
   "gen-lang-client-0828267581";
+
+const RESOLVED_PRIMARY_DATABASE_ID =
+  CONFIGURED_PRIMARY_DATABASE_ID ||
+  process.env.FIREBASE_PRIMARY_DATABASE_ID ||
+  "ai-studio-b2bfdb1e-aa58-49dc-9f6b-b89e10ce3dd7";
 
 // Cache Google X.509 certificates for verifying Firebase Auth ID tokens
 let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
@@ -11984,6 +11993,968 @@ app.post(
       });
     } finally {
       clearTimeout(timeoutId);
+    }
+  },
+);
+
+// =============================================================================
+// Voice Agent AI Integration API (ElevenLabs Conversational AI + ClickPhone)
+// Strictly scoped: free-slot lookup & confirmed auto-bookings (minimal PII).
+// Uses primary clinic Firestore via Application Default Credentials (no key JSON).
+// Completely isolated from optical-facturare invoicing & medical records.
+// =============================================================================
+
+const VOICE_AGENT_APP_NAME = "clinic-primary-voice";
+const VOICE_AGENT_TIMEZONE = "Europe/Bucharest";
+const VOICE_AGENT_FALLBACK_PHONE = "0248223162";
+const VOICE_AGENT_CLINIC_ADDRESS = "Pitești, str. Mihai Eminescu, bl. 30, sc. A, ap. 2";
+const VOICE_AGENT_SOURCE_ID = "voice_agent_elevenlabs";
+const VOICE_AGENT_ALLOWED_DOCTOR_ROLES = new Set([
+  "doctor1",
+  "doctor2",
+  "doctor3",
+  "doctor4",
+  "doctor5",
+  "admin",
+]);
+const VOICE_AGENT_LOCK_TTL_MS = 5 * 60_000;
+const VOICE_AGENT_COOLDOWN_MS = 60 * 60_000;
+const VOICE_AGENT_MAX_RANGE_DAYS = 30;
+const VOICE_AGENT_MAX_FUTURE_DAYS = 90;
+
+let primaryClinicDbPromise: Promise<any> | null = null;
+
+async function getPrimaryClinicDb(): Promise<any> {
+  if (!primaryClinicDbPromise) {
+    primaryClinicDbPromise = (async () => {
+      const [{ initializeApp, getApps }, { getFirestore }] = await Promise.all([
+        import("firebase-admin/app"),
+        import("firebase-admin/firestore"),
+      ]);
+      const existing = getApps().find((a) => a.name === VOICE_AGENT_APP_NAME);
+      const clinicApp =
+        existing ||
+        initializeApp(
+          {
+            projectId: RESOLVED_FIREBASE_PROJECT_ID,
+          },
+          VOICE_AGENT_APP_NAME,
+        );
+      return RESOLVED_PRIMARY_DATABASE_ID && RESOLVED_PRIMARY_DATABASE_ID !== "(default)"
+        ? getFirestore(clinicApp, RESOLVED_PRIMARY_DATABASE_ID)
+        : getFirestore(clinicApp);
+    })().catch((err) => {
+      primaryClinicDbPromise = null;
+      throw err;
+    });
+  }
+  return primaryClinicDbPromise;
+}
+
+function sha256Buffer(value: string): Buffer {
+  return crypto.createHash("sha256").update(value, "utf8").digest();
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function requireVoiceAgentAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction,
+) {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  const expectedKey = String(process.env.VOICE_AGENT_API_KEY || "").trim();
+  if (!expectedKey || expectedKey.length < 16) {
+    return res.status(503).json({
+      success: false,
+      code: "VOICE_AGENT_NOT_CONFIGURED",
+      error: "Cheia VOICE_AGENT_API_KEY nu este configurată pe server.",
+      fallbackPhone: VOICE_AGENT_FALLBACK_PHONE,
+    });
+  }
+  const authHeader = String(req.headers.authorization || "").trim();
+  if (!authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({
+      success: false,
+      code: "UNAUTHORIZED",
+      error: "Autentificare necesară (Authorization: Bearer).",
+    });
+  }
+  const providedKey = authHeader.slice(7).trim();
+  if (!providedKey) {
+    return res.status(401).json({
+      success: false,
+      code: "UNAUTHORIZED",
+      error: "Cheia de acces lipsește.",
+    });
+  }
+  const expectedHash = sha256Buffer(expectedKey);
+  const providedHash = sha256Buffer(providedKey);
+  if (!crypto.timingSafeEqual(expectedHash, providedHash)) {
+    return res.status(401).json({
+      success: false,
+      code: "UNAUTHORIZED",
+      error: "Cheia de acces este invalidă.",
+    });
+  }
+  return next();
+}
+
+const voiceAgentReadLimiter = createRateLimiter(30, 60_000);
+const voiceAgentWriteLimiter = createRateLimiter(5, 60_000);
+
+function getBucharestDateParts(date: Date): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  dateStr: string;
+  timeStr: string;
+  dayOfWeek: number;
+} {
+  const formatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone: VOICE_AGENT_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(date);
+  const getNum = (type: string) => {
+    const val = Number(parts.find((p) => p.type === type)?.value || "0");
+    return Number.isFinite(val) ? val : 0;
+  };
+  const year = getNum("year");
+  const month = getNum("month");
+  const day = getNum("day");
+  const rawHour = getNum("hour");
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = getNum("minute");
+  const second = getNum("second");
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const dateStr = `${year}-${pad(month)}-${pad(day)}`;
+  const timeStr = `${pad(hour)}:${pad(minute)}`;
+  const dayOfWeek = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return { year, month, day, hour, minute, second, dateStr, timeStr, dayOfWeek };
+}
+
+function getTimezoneOffsetMs(utcDate: Date): number {
+  const p = getBucharestDateParts(utcDate);
+  const localAsUtcMs = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  const utcRoundedMs = Math.floor(utcDate.getTime() / 1000) * 1000;
+  return localAsUtcMs - utcRoundedMs;
+}
+
+function bucharestLocalToUtcDate(dateStr: string, hour: number, minute: number): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  const naiveUtcMs = Date.UTC(year, month - 1, day, hour, minute, 0);
+  const firstOffset = getTimezoneOffsetMs(new Date(naiveUtcMs));
+  let candidate = new Date(naiveUtcMs - firstOffset);
+  const secondOffset = getTimezoneOffsetMs(candidate);
+  if (secondOffset !== firstOffset) {
+    candidate = new Date(naiveUtcMs - secondOffset);
+  }
+  return candidate;
+}
+
+function formatBucharestSlotLockId(doctorId: string, utcDate: Date): string {
+  const p = getBucharestDateParts(utcDate);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${doctorId}_${p.year}-${pad(p.month)}-${pad(p.day)}_${pad(p.hour)}-${pad(p.minute)}`;
+}
+
+function addDaysToDateStr(dateStr: string, days: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!m) return dateStr;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + days));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+}
+
+function diffDaysDateStr(fromStr: string, toStr: string): number {
+  const fm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fromStr);
+  const tm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(toStr);
+  if (!fm || !tm) return NaN;
+  const fMs = Date.UTC(Number(fm[1]), Number(fm[2]) - 1, Number(fm[3]));
+  const tMs = Date.UTC(Number(tm[1]), Number(tm[2]) - 1, Number(tm[3]));
+  return Math.round((tMs - fMs) / 86_400_000);
+}
+
+function isValidIsoDateStr(val: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+  return bucharestLocalToUtcDate(val, 12, 0) !== null;
+}
+
+function sanitizeVoiceText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(/[\u0000-\u001F\u007F<>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function normalizeRomanianPhone(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const stripped = raw.replace(/[\s().\-+]/g, "");
+  let normalized = stripped;
+  if (stripped.startsWith("0040") && stripped.length === 13) {
+    normalized = "0" + stripped.slice(4);
+  } else if (stripped.startsWith("40") && stripped.length === 11) {
+    normalized = "0" + stripped.slice(2);
+  }
+  if (!/^0[237]\d{8}$/.test(normalized)) {
+    return null;
+  }
+  return normalized;
+}
+
+interface VoiceDoctorRecord {
+  doctorId: string;
+  displayName: string;
+}
+
+interface VoiceDaySlot {
+  doctorId: string;
+  doctorName: string;
+  date: string;
+  localTime: string;
+  startTime: string;
+  endTime: string;
+  startMs: number;
+  endMs: number;
+  durationMinutes: number;
+}
+
+interface VoiceScheduleConfig {
+  doctorId: string;
+  dayConfigs: Record<
+    number,
+    { startHour?: number; endHour?: number; intervalMinutes?: number; isAvailable?: boolean }
+  >;
+  blockedDates: string[];
+  activeSaturdays: string[];
+  customActiveDates: Array<{
+    date: string;
+    startHour: number;
+    endHour: number;
+    intervalMinutes: number;
+  }>;
+}
+
+function normalizeDoctorScheduleConfig(doctorId: string, raw: any): VoiceScheduleConfig {
+  const defaultDays: VoiceScheduleConfig["dayConfigs"] = {};
+  for (let i = 0; i < 7; i++) {
+    defaultDays[i] = {
+      startHour: 9,
+      endHour: 11,
+      intervalMinutes: 30,
+      isAvailable: i !== 0,
+    };
+  }
+  const mergedDays: VoiceScheduleConfig["dayConfigs"] = { ...defaultDays };
+  if (raw?.dayConfigs && typeof raw.dayConfigs === "object") {
+    for (let i = 0; i < 7; i++) {
+      const entry = raw.dayConfigs[i] ?? raw.dayConfigs[String(i)];
+      if (entry && typeof entry === "object") {
+        mergedDays[i] = {
+          ...defaultDays[i],
+          startHour:
+            typeof entry.startHour === "number" && Number.isFinite(entry.startHour)
+              ? entry.startHour
+              : defaultDays[i].startHour,
+          endHour:
+            typeof entry.endHour === "number" && Number.isFinite(entry.endHour)
+              ? entry.endHour
+              : defaultDays[i].endHour,
+          intervalMinutes:
+            typeof entry.intervalMinutes === "number" && Number.isFinite(entry.intervalMinutes)
+              ? entry.intervalMinutes
+              : defaultDays[i].intervalMinutes,
+          isAvailable:
+            typeof entry.isAvailable === "boolean"
+              ? entry.isAvailable
+              : defaultDays[i].isAvailable,
+        };
+      }
+    }
+  }
+  return {
+    doctorId,
+    dayConfigs: mergedDays,
+    blockedDates: Array.isArray(raw?.blockedDates)
+      ? raw.blockedDates.filter((d: unknown): d is string => typeof d === "string")
+      : [],
+    activeSaturdays: Array.isArray(raw?.activeSaturdays)
+      ? raw.activeSaturdays.filter((d: unknown): d is string => typeof d === "string")
+      : [],
+    customActiveDates: Array.isArray(raw?.customActiveDates)
+      ? raw.customActiveDates
+          .filter(
+            (c: any) =>
+              c &&
+              typeof c.date === "string" &&
+              typeof c.startHour === "number" &&
+              typeof c.endHour === "number" &&
+              typeof c.intervalMinutes === "number",
+          )
+          .map((c: any) => ({
+            date: c.date,
+            startHour: c.startHour,
+            endHour: c.endHour,
+            intervalMinutes: c.intervalMinutes,
+          }))
+      : [],
+  };
+}
+
+function generateScheduleSlotsForDate(
+  doctorId: string,
+  doctorName: string,
+  dateStr: string,
+  config: VoiceScheduleConfig,
+  nowMs: number,
+): VoiceDaySlot[] {
+  if (config.blockedDates.includes(dateStr)) {
+    return [];
+  }
+  const noonUtc = bucharestLocalToUtcDate(dateStr, 12, 0);
+  if (!noonUtc) return [];
+  const dayOfWeek = getBucharestDateParts(noonUtc).dayOfWeek;
+
+  const customDate = config.customActiveDates.find((c) => c.date === dateStr);
+  let startHour: number;
+  let endHour: number;
+  let intervalMinutes: number;
+
+  if (customDate) {
+    startHour = customDate.startHour;
+    endHour = customDate.endHour;
+    intervalMinutes = customDate.intervalMinutes;
+  } else {
+    const isSpecificallyActive = config.activeSaturdays.includes(dateStr);
+    if (dayOfWeek === 6 && doctorId !== "admin" && !isSpecificallyActive) {
+      return [];
+    }
+    const dayConfig = config.dayConfigs[dayOfWeek];
+    if (
+      !isSpecificallyActive &&
+      (!dayConfig || !dayConfig.isAvailable || !dayConfig.intervalMinutes || dayConfig.intervalMinutes <= 0)
+    ) {
+      return [];
+    }
+    startHour = dayConfig?.startHour ?? 9;
+    endHour = dayConfig?.endHour ?? 15;
+    intervalMinutes =
+      dayConfig?.intervalMinutes && dayConfig.intervalMinutes > 0
+        ? dayConfig.intervalMinutes
+        : 20;
+  }
+
+  if (
+    !Number.isFinite(startHour) ||
+    !Number.isFinite(endHour) ||
+    !Number.isFinite(intervalMinutes) ||
+    intervalMinutes <= 0 ||
+    intervalMinutes > 240 ||
+    startHour < 0 ||
+    endHour > 23 ||
+    startHour > endHour
+  ) {
+    return [];
+  }
+
+  const startUtc = bucharestLocalToUtcDate(dateStr, startHour, 0);
+  const endUtc = bucharestLocalToUtcDate(dateStr, endHour, 0);
+  if (!startUtc || !endUtc) return [];
+
+  const result: VoiceDaySlot[] = [];
+  let cursorMs = startUtc.getTime();
+  const limitEndMs = endUtc.getTime();
+  let iterations = 0;
+
+  while (cursorMs <= limitEndMs && iterations < 100) {
+    if (cursorMs > nowMs + 60_000) {
+      const slotStart = new Date(cursorMs);
+      const slotEndMs = cursorMs + intervalMinutes * 60_000;
+      const slotEnd = new Date(slotEndMs);
+      const localParts = getBucharestDateParts(slotStart);
+      result.push({
+        doctorId,
+        doctorName,
+        date: localParts.dateStr,
+        localTime: localParts.timeStr,
+        startTime: slotStart.toISOString(),
+        endTime: slotEnd.toISOString(),
+        startMs: cursorMs,
+        endMs: slotEndMs,
+        durationMinutes: intervalMinutes,
+      });
+    }
+    cursorMs += intervalMinutes * 60_000;
+    iterations++;
+  }
+  return result;
+}
+
+async function fetchVoiceDoctors(db: any): Promise<VoiceDoctorRecord[]> {
+  const snap = await db.collection("users").limit(50).get();
+  const seen = new Set<string>();
+  const doctors: VoiceDoctorRecord[] = [];
+  snap.forEach((docSnap: any) => {
+    const data = docSnap.data() || {};
+    const role = typeof data.role === "string" ? data.role.trim() : "";
+    const name = sanitizeVoiceText(data.name, 120);
+    if (role && name && VOICE_AGENT_ALLOWED_DOCTOR_ROLES.has(role) && !seen.has(role)) {
+      seen.add(role);
+      doctors.push({ doctorId: role, displayName: name });
+    }
+  });
+  doctors.sort((a, b) => a.doctorId.localeCompare(b.doctorId));
+  return doctors;
+}
+
+async function fetchDoctorConfigsMap(
+  db: any,
+  doctorIds: string[],
+): Promise<Map<string, VoiceScheduleConfig>> {
+  const map = new Map<string, VoiceScheduleConfig>();
+  const snap = await db.collection("configs").limit(50).get();
+  snap.forEach((docSnap: any) => {
+    const data = docSnap.data() || {};
+    const docId = typeof data.doctorId === "string" ? data.doctorId.trim() : "";
+    if (docId && doctorIds.includes(docId) && !map.has(docId)) {
+      map.set(docId, normalizeDoctorScheduleConfig(docId, data));
+    }
+  });
+  for (const id of doctorIds) {
+    if (!map.has(id)) {
+      map.set(id, normalizeDoctorScheduleConfig(id, null));
+    }
+  }
+  return map;
+}
+
+function handleVoiceAgentServerError(res: express.Response, err: any) {
+  const codeNum = err?.code;
+  const msg = String(err?.message || "");
+  const isPerm = codeNum === 7 || /PERMISSION_DENIED/i.test(msg);
+  console.error("[voice-agent] Server error:", isPerm ? "PERMISSION_DENIED" : codeNum || "UNKNOWN");
+  return res.status(503).json({
+    success: false,
+    code: isPerm ? "DB_PERMISSION_DENIED" : "SERVICE_UNAVAILABLE",
+    error: isPerm
+      ? "Serverul nu are permisiune IAM pe baza de date de programări. Verificați rolul roles/datastore.user."
+      : "Serviciul de programări este temporar indisponibil.",
+    fallbackPhone: VOICE_AGENT_FALLBACK_PHONE,
+  });
+}
+
+app.get(
+  "/api/voice-agent/clinic-info",
+  voiceAgentReadLimiter,
+  requireVoiceAgentAuth,
+  (_req, res) => {
+    return res.status(200).json({
+      success: true,
+      clinicName: "Clinica Oftalmologică Negreanu (Opicenter sail)",
+      address: VOICE_AGENT_CLINIC_ADDRESS,
+      transferPhone: VOICE_AGENT_FALLBACK_PHONE,
+      timezone: VOICE_AGENT_TIMEZONE,
+    });
+  },
+);
+
+app.get(
+  "/api/voice-agent/doctors",
+  voiceAgentReadLimiter,
+  requireVoiceAgentAuth,
+  async (_req, res) => {
+    try {
+      const db = await getPrimaryClinicDb();
+      const doctors = await fetchVoiceDoctors(db);
+      return res.status(200).json({
+        success: true,
+        timezone: VOICE_AGENT_TIMEZONE,
+        doctors,
+        fallbackPhone: VOICE_AGENT_FALLBACK_PHONE,
+      });
+    } catch (err) {
+      return handleVoiceAgentServerError(res, err);
+    }
+  },
+);
+
+app.get(
+  "/api/voice-agent/availability",
+  voiceAgentReadLimiter,
+  requireVoiceAgentAuth,
+  async (req, res) => {
+    try {
+      const todayStr = getBucharestDateParts(new Date()).dateStr;
+      const fromParam = String(req.query.from || todayStr).trim();
+      const toParam = String(req.query.to || addDaysToDateStr(fromParam, 7)).trim();
+      const doctorIdParam = String(req.query.doctorId || "").trim();
+      const rawLimit = Number(req.query.limit ?? 15);
+      const limit = Number.isFinite(rawLimit)
+        ? Math.min(40, Math.max(1, Math.floor(rawLimit)))
+        : 15;
+
+      if (!isValidIsoDateStr(fromParam) || !isValidIsoDateStr(toParam)) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_DATE",
+          error: "Parametrii from și to trebuie să fie în format YYYY-MM-DD.",
+        });
+      }
+      if (fromParam < todayStr) {
+        return res.status(400).json({
+          success: false,
+          code: "PAST_DATE",
+          error: "Data de început nu poate fi în trecut.",
+        });
+      }
+      const rangeDays = diffDaysDateStr(fromParam, toParam);
+      if (Number.isNaN(rangeDays) || rangeDays < 0 || rangeDays > VOICE_AGENT_MAX_RANGE_DAYS) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_RANGE",
+          error: `Intervalul maxim permis pentru căutare este de ${VOICE_AGENT_MAX_RANGE_DAYS} de zile.`,
+        });
+      }
+      if (diffDaysDateStr(todayStr, toParam) > VOICE_AGENT_MAX_FUTURE_DAYS) {
+        return res.status(400).json({
+          success: false,
+          code: "RANGE_TOO_FAR",
+          error: `Programările se pot verifica cu maximum ${VOICE_AGENT_MAX_FUTURE_DAYS} de zile în avans.`,
+        });
+      }
+      if (doctorIdParam && !VOICE_AGENT_ALLOWED_DOCTOR_ROLES.has(doctorIdParam)) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_DOCTOR",
+          error: "Medicul selectat nu este valid.",
+        });
+      }
+
+      const db = await getPrimaryClinicDb();
+      const allDoctors = await fetchVoiceDoctors(db);
+      const targetDoctors = doctorIdParam
+        ? allDoctors.filter((d) => d.doctorId === doctorIdParam)
+        : allDoctors;
+
+      if (targetDoctors.length === 0) {
+        return res.status(404).json({
+          success: false,
+          code: "DOCTOR_NOT_FOUND",
+          error: "Medicul solicitat nu a fost găsit.",
+          fallbackPhone: VOICE_AGENT_FALLBACK_PHONE,
+        });
+      }
+
+      const targetIds = targetDoctors.map((d) => d.doctorId);
+      const configsMap = await fetchDoctorConfigsMap(db, targetIds);
+
+      const windowStartUtc = bucharestLocalToUtcDate(fromParam, 0, 0)!;
+      const windowEndUtc = bucharestLocalToUtcDate(addDaysToDateStr(toParam, 1), 0, 0)!;
+      const queryStartIso = new Date(windowStartUtc.getTime() - 6 * 3_600_000).toISOString();
+      const queryEndIso = new Date(windowEndUtc.getTime() + 6 * 3_600_000).toISOString();
+
+      const nowMs = Date.now();
+      const [availSnap, locksSnap] = await Promise.all([
+        db
+          .collection("slot_availability")
+          .where("startTime", ">=", queryStartIso)
+          .where("startTime", "<=", queryEndIso)
+          .limit(1000)
+          .get(),
+        db
+          .collection("slot_locks")
+          .where("lockedAtMs", ">=", nowMs - VOICE_AGENT_LOCK_TTL_MS)
+          .limit(200)
+          .get(),
+      ]);
+
+      const occupiedByDoctor = new Map<string, Array<{ startMs: number; endMs: number }>>();
+      availSnap.forEach((docSnap: any) => {
+        const d = docSnap.data() || {};
+        if (d.status !== "scheduled" && d.status !== "pending_validation") return;
+        const dId = typeof d.doctorId === "string" ? d.doctorId : "";
+        if (!targetIds.includes(dId)) return;
+        const sMs = typeof d.startTime === "string" ? Date.parse(d.startTime) : NaN;
+        if (!Number.isFinite(sMs)) return;
+        const rawEnd = typeof d.endTime === "string" ? Date.parse(d.endTime) : NaN;
+        const eMs = Number.isFinite(rawEnd) && rawEnd > sMs ? rawEnd : sMs + 30 * 60_000;
+        const list = occupiedByDoctor.get(dId) || [];
+        list.push({ startMs: sMs, endMs: eMs });
+        occupiedByDoctor.set(dId, list);
+      });
+
+      const activeLockIds = new Set<string>();
+      locksSnap.forEach((docSnap: any) => {
+        const d = docSnap.data() || {};
+        const lockedAtMs = typeof d.lockedAtMs === "number" ? d.lockedAtMs : 0;
+        if (nowMs - lockedAtMs < VOICE_AGENT_LOCK_TTL_MS) {
+          activeLockIds.add(docSnap.id);
+        }
+      });
+
+      const freeSlots: Array<{
+        doctorId: string;
+        doctorName: string;
+        date: string;
+        localTime: string;
+        startTime: string;
+        endTime: string;
+        durationMinutes: number;
+      }> = [];
+      let hasMore = false;
+
+      for (let dayOffset = 0; dayOffset <= rangeDays; dayOffset++) {
+        const dateStr = addDaysToDateStr(fromParam, dayOffset);
+        for (const docInfo of targetDoctors) {
+          const cfg = configsMap.get(docInfo.doctorId)!;
+          const candidates = generateScheduleSlotsForDate(
+            docInfo.doctorId,
+            docInfo.displayName,
+            dateStr,
+            cfg,
+            nowMs,
+          );
+          const occupied = occupiedByDoctor.get(docInfo.doctorId) || [];
+          for (const slot of candidates) {
+            const overlaps = occupied.some(
+              (occ) => slot.startMs < occ.endMs && slot.endMs > occ.startMs,
+            );
+            if (overlaps) continue;
+            const lockId = formatBucharestSlotLockId(docInfo.doctorId, new Date(slot.startMs));
+            if (activeLockIds.has(lockId)) continue;
+            if (freeSlots.length < limit) {
+              freeSlots.push({
+                doctorId: slot.doctorId,
+                doctorName: slot.doctorName,
+                date: slot.date,
+                localTime: slot.localTime,
+                startTime: slot.startTime,
+                endTime: slot.endTime,
+                durationMinutes: slot.durationMinutes,
+              });
+            } else {
+              hasMore = true;
+              break;
+            }
+          }
+          if (hasMore) break;
+        }
+        if (hasMore) break;
+      }
+
+      return res.status(200).json({
+        success: true,
+        timezone: VOICE_AGENT_TIMEZONE,
+        from: fromParam,
+        to: toParam,
+        freeSlots,
+        totalFreeSlotsReturned: freeSlots.length,
+        hasMore,
+        fallbackPhone: VOICE_AGENT_FALLBACK_PHONE,
+      });
+    } catch (err) {
+      return handleVoiceAgentServerError(res, err);
+    }
+  },
+);
+
+app.post(
+  "/api/voice-agent/appointments",
+  voiceAgentWriteLimiter,
+  requireVoiceAgentAuth,
+  async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const doctorId = sanitizeVoiceText(body.doctorId, 40);
+      const patientName = sanitizeVoiceText(body.patientName, 120);
+      const normalizedPhone = normalizeRomanianPhone(body.patientPhone);
+      const startTimeRaw = typeof body.startTime === "string" ? body.startTime.trim() : "";
+      const callId = sanitizeVoiceText(body.callId, 80);
+      const idempotencyKey = sanitizeVoiceText(body.idempotencyKey, 160);
+
+      if (!doctorId || !VOICE_AGENT_ALLOWED_DOCTOR_ROLES.has(doctorId)) {
+        return res.status(400).json({
+          success: false,
+          code: "VALIDATION_ERROR",
+          error: "Medicul selectat nu este valid.",
+        });
+      }
+      if (!patientName || patientName.length < 2) {
+        return res.status(400).json({
+          success: false,
+          code: "VALIDATION_ERROR",
+          error: "Numele complet al pacientului este obligatoriu (minim 2 caractere).",
+        });
+      }
+      if (!normalizedPhone) {
+        return res.status(400).json({
+          success: false,
+          code: "VALIDATION_ERROR",
+          error: "Numărul de telefon nu este valid (format românesc de 10 cifre).",
+        });
+      }
+      const parsedStartMs = Date.parse(startTimeRaw);
+      if (!startTimeRaw || !Number.isFinite(parsedStartMs)) {
+        return res.status(400).json({
+          success: false,
+          code: "VALIDATION_ERROR",
+          error: "Data și ora programării (startTime ISO) sunt invalide.",
+        });
+      }
+
+      const nowMs = Date.now();
+      if (parsedStartMs <= nowMs + 60_000) {
+        return res.status(400).json({
+          success: false,
+          code: "PAST_SLOT",
+          error: "Nu se poate crea o programare în trecut.",
+        });
+      }
+      if (parsedStartMs > nowMs + VOICE_AGENT_MAX_FUTURE_DAYS * 86_400_000) {
+        return res.status(400).json({
+          success: false,
+          code: "SLOT_TOO_FAR",
+          error: `Programările se pot efectua cu maximum ${VOICE_AGENT_MAX_FUTURE_DAYS} de zile în avans.`,
+        });
+      }
+
+      const db = await getPrimaryClinicDb();
+      const doctors = await fetchVoiceDoctors(db);
+      const targetDoctor = doctors.find((d) => d.doctorId === doctorId);
+      if (!targetDoctor) {
+        return res.status(404).json({
+          success: false,
+          code: "DOCTOR_NOT_FOUND",
+          error: "Medicul solicitat nu există în program.",
+          fallbackPhone: VOICE_AGENT_FALLBACK_PHONE,
+        });
+      }
+
+      const configsMap = await fetchDoctorConfigsMap(db, [doctorId]);
+      const doctorConfig = configsMap.get(doctorId)!;
+      const requestedDateStr = getBucharestDateParts(new Date(parsedStartMs)).dateStr;
+      const validDaySlots = generateScheduleSlotsForDate(
+        doctorId,
+        targetDoctor.displayName,
+        requestedDateStr,
+        doctorConfig,
+        nowMs,
+      );
+      const matchedSlot = validDaySlots.find((s) => Math.abs(s.startMs - parsedStartMs) < 60_000);
+      if (!matchedSlot) {
+        return res.status(400).json({
+          success: false,
+          code: "OUTSIDE_SCHEDULE",
+          error: "Intervalul orar solicitat nu corespunde unui loc din programul medicului.",
+          fallbackPhone: VOICE_AGENT_FALLBACK_PHONE,
+        });
+      }
+
+      const lockId = formatBucharestSlotLockId(doctorId, new Date(matchedSlot.startMs));
+      const lockRef = db.collection("slot_locks").doc(lockId);
+      const cooldownRef = db.collection("voice_agent_cooldowns").doc(sha256Hex(normalizedPhone));
+      const idempotencyRef = idempotencyKey
+        ? db.collection("voice_agent_idempotency").doc(sha256Hex(idempotencyKey))
+        : null;
+
+      const txResult = await db.runTransaction(async (tx: any) => {
+        if (idempotencyRef) {
+          const idemSnap = await tx.get(idempotencyRef);
+          if (idemSnap.exists) {
+            const existing = idemSnap.data() || {};
+            return {
+              kind: "duplicate" as const,
+              bookingReference: existing.bookingReference,
+              doctorName: existing.doctorName || targetDoctor.displayName,
+              date: existing.date || matchedSlot.date,
+              localTime: existing.localTime || matchedSlot.localTime,
+              startTime: existing.startTime || matchedSlot.startTime,
+              endTime: existing.endTime || matchedSlot.endTime,
+            };
+          }
+        }
+
+        const cooldownSnap = await tx.get(cooldownRef);
+        if (cooldownSnap.exists) {
+          const lastMs = Number(cooldownSnap.data()?.lastBookingAtMs || 0);
+          if (nowMs - lastMs < VOICE_AGENT_COOLDOWN_MS) {
+            return { kind: "cooldown" as const };
+          }
+        }
+
+        const lockSnap = await tx.get(lockRef);
+        if (lockSnap.exists) {
+          const existingLock = lockSnap.data() || {};
+          const existingLockedAtMs =
+            typeof existingLock.lockedAtMs === "number"
+              ? existingLock.lockedAtMs
+              : existingLock.lockedAt
+                ? Date.parse(existingLock.lockedAt)
+                : 0;
+          if (
+            Number.isFinite(existingLockedAtMs) &&
+            nowMs - existingLockedAtMs < VOICE_AGENT_LOCK_TTL_MS &&
+            existingLock.lockedByUid !== VOICE_AGENT_SOURCE_ID
+          ) {
+            return { kind: "slot_taken" as const };
+          }
+        }
+
+        const queryStartIso = new Date(matchedSlot.startMs - 6 * 3_600_000).toISOString();
+        const queryEndIso = new Date(matchedSlot.endMs + 6 * 3_600_000).toISOString();
+        const overlapQuery = db
+          .collection("slot_availability")
+          .where("startTime", ">=", queryStartIso)
+          .where("startTime", "<=", queryEndIso)
+          .limit(200);
+        const overlapSnap = await tx.get(overlapQuery);
+
+        let hasOverlap = false;
+        overlapSnap.forEach((dSnap: any) => {
+          const d = dSnap.data() || {};
+          if (d.doctorId !== doctorId) return;
+          if (d.status !== "scheduled" && d.status !== "pending_validation") return;
+          const sMs = typeof d.startTime === "string" ? Date.parse(d.startTime) : NaN;
+          if (!Number.isFinite(sMs)) return;
+          const rawEnd = typeof d.endTime === "string" ? Date.parse(d.endTime) : NaN;
+          const eMs = Number.isFinite(rawEnd) && rawEnd > sMs ? rawEnd : sMs + 30 * 60_000;
+          if (matchedSlot.startMs < eMs && matchedSlot.endMs > sMs) {
+            hasOverlap = true;
+          }
+        });
+        if (hasOverlap) {
+          return { kind: "slot_taken" as const };
+        }
+
+        const nowIso = new Date(nowMs).toISOString();
+        const bookingRefCode = `VOC-${crypto.randomInt(1000, 9999)}`;
+        const newAppRef = db.collection("appointments").doc();
+
+        const appointmentDoc: Record<string, any> = {
+          patientName,
+          patientAge: 0,
+          patientPhone: normalizedPhone,
+          patientEmail: "",
+          patientCnp: "",
+          doctorId,
+          startTime: matchedSlot.startTime,
+          endTime: matchedSlot.endTime,
+          status: "scheduled",
+          isOnline: false,
+          source: VOICE_AGENT_SOURCE_ID,
+          patientNotes: "[Programare Agent Vocal]",
+          gdprSigned: false,
+          gdprConsentMethod: "verbal_pending_clinic_signature",
+          bookedByUid: VOICE_AGENT_SOURCE_ID,
+          createdAt: nowIso,
+        };
+        if (callId) {
+          appointmentDoc.voiceCallId = callId;
+        }
+
+        tx.set(newAppRef, appointmentDoc);
+        tx.set(db.collection("slot_availability").doc(newAppRef.id), {
+          doctorId,
+          startTime: matchedSlot.startTime,
+          endTime: matchedSlot.endTime,
+          status: "scheduled",
+        });
+        tx.set(lockRef, {
+          doctorId,
+          slotTime: matchedSlot.startTime,
+          lockedByName: "Agent Vocal AI",
+          lockedByUid: VOICE_AGENT_SOURCE_ID,
+          lockedAt: nowIso,
+          lockedAtMs: nowMs,
+        });
+        tx.set(cooldownRef, {
+          lastBookingAtMs: nowMs,
+        });
+        if (idempotencyRef) {
+          tx.set(idempotencyRef, {
+            appointmentId: newAppRef.id,
+            bookingReference: bookingRefCode,
+            doctorId,
+            doctorName: targetDoctor.displayName,
+            date: matchedSlot.date,
+            localTime: matchedSlot.localTime,
+            startTime: matchedSlot.startTime,
+            endTime: matchedSlot.endTime,
+            createdAt: nowIso,
+          });
+        }
+
+        return {
+          kind: "created" as const,
+          bookingReference: bookingRefCode,
+          doctorName: targetDoctor.displayName,
+          date: matchedSlot.date,
+          localTime: matchedSlot.localTime,
+          startTime: matchedSlot.startTime,
+          endTime: matchedSlot.endTime,
+        };
+      });
+
+      if (txResult.kind === "cooldown") {
+        return res.status(429).json({
+          success: false,
+          code: "COOLDOWN_ACTIVE",
+          error:
+            "Există deja o programare înregistrată recent pentru acest număr de telefon. Pentru modificări, sunați la recepție.",
+          fallbackPhone: VOICE_AGENT_FALLBACK_PHONE,
+        });
+      }
+      if (txResult.kind === "slot_taken") {
+        return res.status(409).json({
+          success: false,
+          code: "SLOT_UNAVAILABLE",
+          error: "Acest interval orar tocmai a fost ocupat. Vă rugăm alegeți altă oră liberă.",
+          fallbackPhone: VOICE_AGENT_FALLBACK_PHONE,
+        });
+      }
+
+      return res.status(txResult.kind === "duplicate" ? 200 : 201).json({
+        success: true,
+        duplicate: txResult.kind === "duplicate",
+        status: "scheduled",
+        bookingReference: txResult.bookingReference,
+        doctorName: txResult.doctorName,
+        date: txResult.date,
+        localTime: txResult.localTime,
+        startTime: txResult.startTime,
+        endTime: txResult.endTime,
+        fallbackPhone: VOICE_AGENT_FALLBACK_PHONE,
+        message: `Programarea la ${txResult.doctorName} în data de ${txResult.date}, ora ${txResult.localTime}, a fost confirmată în calendar. Cod referință: ${txResult.bookingReference}.`,
+      });
+    } catch (err) {
+      return handleVoiceAgentServerError(res, err);
     }
   },
 );
