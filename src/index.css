@@ -211,6 +211,24 @@
     animation: iop-critical-blink 1s ease-in-out infinite !important;
   }
 
+  @keyframes glasses-orange-blink {
+    0%, 100% {
+      background-color: #fff7ed;
+      border-color: #fb923c;
+      box-shadow: 0 0 0 0 rgba(251, 146, 60, 0.35);
+    }
+    50% {
+      background-color: #ffedd5;
+      border-color: #f97316;
+      box-shadow: 0 0 0 3px rgba(251, 146, 60, 0.25);
+    }
+  }
+
+  .animate-glasses-orange-blink {
+    animation: glasses-orange-blink 1.5s ease-in-out infinite !important;
+    color: #9a3412 !important;
+  }
+
   /* Respect OS reduced-motion preference while preserving strong static alert styling (WCAG 2.3.1 / 2.3.3) */
   @media (prefers-reduced-motion: reduce) {
     .animate-allergy-blink {
@@ -227,6 +245,14 @@
       background-color: rgba(220, 38, 38, 0.28) !important;
       border-color: rgba(220, 38, 38, 1) !important;
       box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.4) !important;
+    }
+
+    .animate-glasses-orange-blink {
+      animation: none !important;
+      background-color: #ffedd5 !important;
+      border-color: #f97316 !important;
+      box-shadow: 0 0 0 2px rgba(251, 146, 60, 0.3) !important;
+      color: #9a3412 !important;
     }
   }
 }

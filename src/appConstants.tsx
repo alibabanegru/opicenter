@@ -198,7 +198,7 @@ export const checkEmailPermissionForAccount = (
     ) {
       return {
         allowed: false,
-        message: `Acces refuzat: utilizatorul contabil se poate conecta exclusiv cu adresele ${AUTHORIZED_ACCOUNTANT_EMAIL} sau ${AUTHORIZED_CLINIC_STAFF_EMAIL}.`,
+        message: "Acces refuzat: acest cont Google nu este autorizat pentru utilizatorul contabil.",
       };
     }
     return { allowed: true };
@@ -208,12 +208,12 @@ export const checkEmailPermissionForAccount = (
     if (isAuthorizedAccountantEmail(googleEmail)) {
       return {
         allowed: false,
-        message: `Acces refuzat: adresa ${AUTHORIZED_ACCOUNTANT_EMAIL} are acces exclusiv la utilizatorul contabil (Portal Facturare).`,
+        message: "Acces refuzat: acest cont are acces exclusiv la secțiunea Contabil (Portal Facturare).",
       };
     }
     return {
       allowed: false,
-      message: `Acces refuzat: doar contul ${AUTHORIZED_CLINIC_STAFF_EMAIL} are acces la secțiunea Personal Clinic (adresa ${googleEmail} are acces doar în Portalul Pacienți).`,
+      message: "Acces refuzat: acest cont nu are acces la această secțiune.",
     };
   }
 
@@ -337,6 +337,36 @@ export interface Appointment {
   ignoreSeen?: boolean;
   forceSeen?: boolean;
   medicalRecordId?: string;
+  presentedGlasses?: PresentedGlassesInfo;
+}
+
+export interface PresentedGlassesEye {
+  sph?: string;
+  cyl?: string;
+  axis?: string;
+  add?: string;
+}
+
+export type PresentedGlassesPairLensType = "monofocal" | "bifocal" | "progressive";
+
+export interface PresentedGlassesExtraPair {
+  label?: string;
+  lensType?: PresentedGlassesPairLensType;
+  od?: PresentedGlassesEye;
+  os?: PresentedGlassesEye;
+}
+
+export interface PresentedGlassesInfo {
+  status: "none" | "presented";
+  type?: "monofocal" | "bifocal" | "progressive" | "two_pairs" | "contact_lens";
+  od?: PresentedGlassesEye;
+  os?: PresentedGlassesEye;
+  nearOd?: PresentedGlassesEye;
+  nearOs?: PresentedGlassesEye;
+  pair1Type?: PresentedGlassesPairLensType;
+  pair2Type?: PresentedGlassesPairLensType;
+  extraPairs?: PresentedGlassesExtraPair[];
+  notes?: string;
 }
 
 export interface SlotLock {
@@ -754,6 +784,9 @@ export interface MedicalRecord {
   recallDismissed?: boolean;
   recallDismissedAt?: string;
   recallNotifiedAt?: string;
+  presentedGlasses?: PresentedGlassesInfo;
+  presentedGlassesUpdatedAt?: string;
+  presentedGlassesHistory?: { date: string; info: PresentedGlassesInfo }[];
 }
 
 export interface ClinicConfig {

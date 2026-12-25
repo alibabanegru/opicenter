@@ -8451,7 +8451,7 @@ app.post(
       return res.status(403).json({
         success: false,
         authorized: false,
-        error: `Acces refuzat: utilizatorul contabil se poate conecta exclusiv cu adresele ${AUTHORIZED_ACCOUNTANT_EMAIL} sau alibabamosu@gmail.com.`,
+        error: "Acces refuzat: acest cont Google nu este autorizat pentru portalul contabil.",
       });
     }
 

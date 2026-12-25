@@ -38,7 +38,8 @@
         "gdprSigned": { "type": "boolean" },
         "gdprSignature": { "type": "string" },
         "gdprSignedAt": { "type": "string", "format": "date-time" },
-        "bookedByUid": { "type": "string" }
+        "bookedByUid": { "type": "string" },
+        "presentedGlasses": { "type": "object" }
       },
       "required": ["patientName", "patientAge", "patientPhone", "doctorId", "startTime", "endTime"]
     },
@@ -111,7 +112,10 @@
         "updatedAt": { "type": "string", "format": "date-time" },
         "isControl": { "type": "boolean" },
         "isGratis": { "type": "boolean" },
-        "isConsultComplet": { "type": "boolean" }
+        "isConsultComplet": { "type": "boolean" },
+        "presentedGlasses": { "type": "object" },
+        "presentedGlassesUpdatedAt": { "type": "string", "format": "date-time" },
+        "presentedGlassesHistory": { "type": "array", "items": { "type": "object" } }
       },
       "required": ["patientName", "patientPhone", "od", "os", "updatedAt"]
     },
@@ -367,6 +371,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["moduleType", "name", "unit", "defaultPrice", "vatRate", "createdAt"]
+    },
+    "PatientDirectory": {
+      "title": "PatientDirectory",
+      "description": "Sharded compact tabular patient index (meta + chunk_N) for instant zero-scan omnibox search (clinic staff only)",
+      "type": "object",
+      "properties": {
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "count": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "builtBy": { "type": "string", "maxLength": 120 },
+        "idx": { "type": "number" },
+        "data": { "type": "string", "maxLength": 350000 }
+      }
     }
   },
   "firestore": {
@@ -441,6 +458,10 @@
     "/invoice_products/{productId}": {
       "schema": "InvoiceProduct",
       "description": "Memorized reusable products and services with custom VAT rates accessible to clinic staff only"
+    },
+    "/patient_directory/{docId}": {
+      "schema": "PatientDirectory",
+      "description": "Compact tabular patient text index accessible to clinic staff only"
     }
   }
 }

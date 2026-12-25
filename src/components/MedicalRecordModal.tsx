@@ -36,6 +36,12 @@ import {
   Receipt,
 } from "lucide-react";
 import IopChartModal from "./IopChartModal";
+import {
+  PresentedGlassesBanner,
+  getPresentedGlassesAxisAlert,
+  getPresentedGlassesCylAlert,
+  mergePresentedGlassesNotes,
+} from "./PresentedGlassesPicker";
 import { format, isSameDay, parseISO } from "date-fns";
 import { ro } from "date-fns/locale";
 import { doc, setDoc, updateDoc } from "firebase/firestore";
@@ -1023,6 +1029,96 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
     checkEye("OS", currentMedicalRecord.os, prevOs);
     return { dateLabel: prevDateLabel, items };
   }, [isOpen, currentMedicalRecord, activePrescriptionIndex, medicalRecords]);
+
+  const effectivePresentedGlassesMeta = React.useMemo(() => {
+    if (!currentMedicalRecord) {
+      return { info: null, updatedAt: undefined as string | undefined };
+    }
+    const normalizeName = (s?: string | null) =>
+      String(s || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim()
+        .split(" ")
+        .filter(Boolean)
+        .sort()
+        .join(" ");
+    const matchesActiveApp = Boolean(
+      activeAppointment &&
+        ((activeAppointment.medicalRecordId &&
+          currentMedicalRecord.id &&
+          activeAppointment.medicalRecordId === currentMedicalRecord.id) ||
+          (() => {
+            const aName = normalizeName(activeAppointment.patientName);
+            const rName = normalizeName(currentMedicalRecord.patientName);
+            return Boolean(aName && rName && aName === rName);
+          })()),
+    );
+    const info =
+      (matchesActiveApp
+        ? mergePresentedGlassesNotes(
+            activeAppointment?.presentedGlasses,
+            currentMedicalRecord.presentedGlasses,
+          )
+        : currentMedicalRecord.presentedGlasses) || null;
+    const updatedAt =
+      matchesActiveApp && activeAppointment?.presentedGlasses
+        ? activeAppointment.startTime
+        : currentMedicalRecord.presentedGlassesUpdatedAt;
+    return { info, updatedAt };
+  }, [activeAppointment, currentMedicalRecord]);
+
+  const presentedGlassesFieldAlerts = React.useMemo(() => {
+    const info = effectivePresentedGlassesMeta.info;
+    const rec = currentMedicalRecord;
+    const emptyCyl = { hasAlert: false, title: "" };
+    const emptyAxis = { hasAlert: false, title: "" };
+    if (!rec || !info || info.status !== "presented") {
+      return {
+        od: { distCyl: emptyCyl, distAxis: emptyAxis, interCyl: emptyCyl, interAxis: emptyAxis, nearCyl: emptyCyl, nearAxis: emptyAxis },
+        os: { distCyl: emptyCyl, distAxis: emptyAxis, interCyl: emptyCyl, interAxis: emptyAxis, nearCyl: emptyCyl, nearAxis: emptyAxis },
+      };
+    }
+
+    const buildEyeAlerts = (side: "od" | "os") => {
+      const eye = rec[side];
+      const addNum = parseFloat(String(eye?.add || "0").replace(",", ".")) || 0;
+      const effNearCyl =
+        eye?.near_cyl !== undefined
+          ? eye.near_cyl
+          : addNum > 0
+            ? eye?.cyl
+            : "";
+      const effNearAxis =
+        eye?.near_axis !== undefined
+          ? eye.near_axis
+          : addNum > 0
+            ? eye?.axis
+            : "";
+
+      return {
+        distCyl: getPresentedGlassesCylAlert(info, side, "distance"),
+        distAxis: getPresentedGlassesAxisAlert(info, side, "distance", eye?.cyl, eye?.axis),
+        interCyl: getPresentedGlassesCylAlert(info, side, "intermediate"),
+        interAxis: getPresentedGlassesAxisAlert(
+          info,
+          side,
+          "intermediate",
+          eye?.intermediate_cyl,
+          eye?.intermediate_axis,
+        ),
+        nearCyl: getPresentedGlassesCylAlert(info, side, "near"),
+        nearAxis: getPresentedGlassesAxisAlert(info, side, "near", effNearCyl, effNearAxis),
+      };
+    };
+
+    return {
+      od: buildEyeAlerts("od"),
+      os: buildEyeAlerts("os"),
+    };
+  }, [effectivePresentedGlassesMeta.info, currentMedicalRecord]);
 
   const previousVisitSummary = React.useMemo(() => {
     if (!isOpen || !currentMedicalRecord) return null;
@@ -2434,6 +2530,13 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                 </div>
               )}
 
+              {/* Istoric / Ochelari actuali prezentați la examinare */}
+              <PresentedGlassesBanner
+                info={effectivePresentedGlassesMeta.info}
+                updatedAt={effectivePresentedGlassesMeta.updatedAt}
+                darkMode={darkMode}
+              />
+
               {/* Tabs */}
               <div className="flex gap-1 mb-2">
                 <button
@@ -3644,11 +3747,21 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                           );
                                         }
                                       }}
+                                      title={
+                                        field === "cyl" && presentedGlassesFieldAlerts.od.distCyl.hasAlert
+                                          ? presentedGlassesFieldAlerts.od.distCyl.title
+                                          : field === "axis" && presentedGlassesFieldAlerts.od.distAxis.hasAlert
+                                            ? presentedGlassesFieldAlerts.od.distAxis.title
+                                            : undefined
+                                      }
                                       className={cn(
                                         "w-full p-2 border rounded-lg text-base font-black outline-none focus:ring-2 focus:ring-blue-500/20 transition-all",
                                         darkMode
                                           ? "bg-white border-slate-700 text-black"
                                           : "bg-white border-slate-300 text-slate-900",
+                                        ((field === "cyl" && presentedGlassesFieldAlerts.od.distCyl.hasAlert) ||
+                                          (field === "axis" && presentedGlassesFieldAlerts.od.distAxis.hasAlert)) &&
+                                          "animate-glasses-orange-blink border-orange-400",
                                       )}
                                     />
                                   )}
@@ -3814,11 +3927,19 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                         );
                                       }
                                     }}
+                                    title={
+                                      presentedGlassesFieldAlerts.od.interCyl.hasAlert
+                                        ? presentedGlassesFieldAlerts.od.interCyl.title
+                                        : undefined
+                                    }
                                     className={cn(
                                       "w-full p-2 border rounded-lg text-sm font-bold outline-none focus:ring-2 focus:ring-purple-500/20 transition-all text-center",
                                       darkMode
-                                        ? "bg-white border-slate-700 text-black animate-none"
-                                        : "bg-white border-slate-300 text-slate-900 animate-none",
+                                        ? "bg-white border-slate-700 text-black"
+                                        : "bg-white border-slate-300 text-slate-900",
+                                      presentedGlassesFieldAlerts.od.interCyl.hasAlert
+                                        ? "animate-glasses-orange-blink border-orange-400"
+                                        : "animate-none",
                                     )}
                                   />
                                 </div>
@@ -3851,11 +3972,19 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                           : prev,
                                       );
                                     }}
+                                    title={
+                                      presentedGlassesFieldAlerts.od.interAxis.hasAlert
+                                        ? presentedGlassesFieldAlerts.od.interAxis.title
+                                        : undefined
+                                    }
                                     className={cn(
                                       "w-full p-2 border rounded-lg text-sm font-bold outline-none focus:ring-2 focus:ring-purple-500/20 transition-all text-center",
                                       darkMode
-                                        ? "bg-white border-slate-700 text-black animate-none"
-                                        : "bg-white border-slate-300 text-slate-900 animate-none",
+                                        ? "bg-white border-slate-700 text-black"
+                                        : "bg-white border-slate-300 text-slate-900",
+                                      presentedGlassesFieldAlerts.od.interAxis.hasAlert
+                                        ? "animate-glasses-orange-blink border-orange-400"
+                                        : "animate-none",
                                     )}
                                   />
                                 </div>
@@ -4119,11 +4248,19 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                         );
                                       }
                                     }}
+                                    title={
+                                      presentedGlassesFieldAlerts.od.nearCyl.hasAlert
+                                        ? presentedGlassesFieldAlerts.od.nearCyl.title
+                                        : undefined
+                                    }
                                     className={cn(
                                       "w-full p-2 border rounded-lg text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500/25 transition-all text-center",
                                       darkMode
-                                        ? "bg-white border-slate-700 text-black animate-none"
-                                        : "bg-white border-slate-300 text-slate-900 animate-none",
+                                        ? "bg-white border-slate-700 text-black"
+                                        : "bg-white border-slate-300 text-slate-900",
+                                      presentedGlassesFieldAlerts.od.nearCyl.hasAlert
+                                        ? "animate-glasses-orange-blink border-orange-400"
+                                        : "animate-none",
                                     )}
                                   />
                                 </div>
@@ -4278,11 +4415,19 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                         );
                                       }
                                     }}
+                                    title={
+                                      presentedGlassesFieldAlerts.od.nearAxis.hasAlert
+                                        ? presentedGlassesFieldAlerts.od.nearAxis.title
+                                        : undefined
+                                    }
                                     className={cn(
                                       "w-full p-2 border rounded-lg text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500/25 transition-all text-center",
                                       darkMode
-                                        ? "bg-white border-slate-700 text-black animate-none"
-                                        : "bg-white border-slate-300 text-slate-900 animate-none",
+                                        ? "bg-white border-slate-700 text-black"
+                                        : "bg-white border-slate-300 text-slate-900",
+                                      presentedGlassesFieldAlerts.od.nearAxis.hasAlert
+                                        ? "animate-glasses-orange-blink border-orange-400"
+                                        : "animate-none",
                                     )}
                                   />
                                 </div>
@@ -6935,11 +7080,21 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                           );
                                         }
                                       }}
+                                      title={
+                                        field === "cyl" && presentedGlassesFieldAlerts.os.distCyl.hasAlert
+                                          ? presentedGlassesFieldAlerts.os.distCyl.title
+                                          : field === "axis" && presentedGlassesFieldAlerts.os.distAxis.hasAlert
+                                            ? presentedGlassesFieldAlerts.os.distAxis.title
+                                            : undefined
+                                      }
                                       className={cn(
                                         "w-full p-2 border rounded-lg text-base font-black outline-none focus:ring-2 focus:ring-blue-500/20 transition-all",
                                         darkMode
                                           ? "bg-white border-slate-700 text-black"
                                           : "bg-white border-slate-300 text-slate-900",
+                                        ((field === "cyl" && presentedGlassesFieldAlerts.os.distCyl.hasAlert) ||
+                                          (field === "axis" && presentedGlassesFieldAlerts.os.distAxis.hasAlert)) &&
+                                          "animate-glasses-orange-blink border-orange-400",
                                       )}
                                     />
                                   )}
@@ -7105,11 +7260,19 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                         );
                                       }
                                     }}
+                                    title={
+                                      presentedGlassesFieldAlerts.os.interCyl.hasAlert
+                                        ? presentedGlassesFieldAlerts.os.interCyl.title
+                                        : undefined
+                                    }
                                     className={cn(
                                       "w-full p-2 border rounded-lg text-sm font-bold outline-none focus:ring-2 focus:ring-purple-500/20 transition-all text-center",
                                       darkMode
-                                        ? "bg-white border-slate-700 text-black animate-none"
-                                        : "bg-white border-slate-300 text-slate-900 animate-none",
+                                        ? "bg-white border-slate-700 text-black"
+                                        : "bg-white border-slate-300 text-slate-900",
+                                      presentedGlassesFieldAlerts.os.interCyl.hasAlert
+                                        ? "animate-glasses-orange-blink border-orange-400"
+                                        : "animate-none",
                                     )}
                                   />
                                 </div>
@@ -7142,11 +7305,19 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                           : prev,
                                       );
                                     }}
+                                    title={
+                                      presentedGlassesFieldAlerts.os.interAxis.hasAlert
+                                        ? presentedGlassesFieldAlerts.os.interAxis.title
+                                        : undefined
+                                    }
                                     className={cn(
                                       "w-full p-2 border rounded-lg text-sm font-bold outline-none focus:ring-2 focus:ring-purple-500/20 transition-all text-center",
                                       darkMode
-                                        ? "bg-white border-slate-700 text-black animate-none"
-                                        : "bg-white border-slate-300 text-slate-900 animate-none",
+                                        ? "bg-white border-slate-700 text-black"
+                                        : "bg-white border-slate-300 text-slate-900",
+                                      presentedGlassesFieldAlerts.os.interAxis.hasAlert
+                                        ? "animate-glasses-orange-blink border-orange-400"
+                                        : "animate-none",
                                     )}
                                   />
                                 </div>
@@ -7410,11 +7581,19 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                         );
                                       }
                                     }}
+                                    title={
+                                      presentedGlassesFieldAlerts.os.nearCyl.hasAlert
+                                        ? presentedGlassesFieldAlerts.os.nearCyl.title
+                                        : undefined
+                                    }
                                     className={cn(
                                       "w-full p-2 border rounded-lg text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500/20 transition-all text-center",
                                       darkMode
-                                        ? "bg-white border-slate-700 text-black animate-none"
-                                        : "bg-white border-slate-300 text-slate-900 animate-none",
+                                        ? "bg-white border-slate-700 text-black"
+                                        : "bg-white border-slate-300 text-slate-900",
+                                      presentedGlassesFieldAlerts.os.nearCyl.hasAlert
+                                        ? "animate-glasses-orange-blink border-orange-400"
+                                        : "animate-none",
                                     )}
                                   />
                                 </div>
@@ -7568,11 +7747,19 @@ export const MedicalRecordModal: React.FC<MedicalRecordModalProps> = (props) => 
                                         );
                                       }
                                     }}
+                                    title={
+                                      presentedGlassesFieldAlerts.os.nearAxis.hasAlert
+                                        ? presentedGlassesFieldAlerts.os.nearAxis.title
+                                        : undefined
+                                    }
                                     className={cn(
                                       "w-full p-2 border rounded-lg text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500/20 transition-all text-center",
                                       darkMode
-                                        ? "bg-white border-slate-700 text-black animate-none"
-                                        : "bg-white border-slate-300 text-slate-900 animate-none",
+                                        ? "bg-white border-slate-700 text-black"
+                                        : "bg-white border-slate-300 text-slate-900",
+                                      presentedGlassesFieldAlerts.os.nearAxis.hasAlert
+                                        ? "animate-glasses-orange-blink border-orange-400"
+                                        : "animate-none",
                                     )}
                                   />
                                 </div>

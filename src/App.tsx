@@ -175,6 +175,29 @@ const MyopiaTrajectorySimulator = React.lazy(() => import("./components/MyopiaTr
 import { WacomSignaturePad } from "./components/WacomSignaturePad";
 import { PatientPortal } from "./components/PatientPortal";
 import { ContabilPortal } from "./components/ContabilPortal";
+import {
+  PresentedGlassesToggleButtons,
+  PresentedGlassesDioptersPanel,
+  sanitizePresentedGlasses,
+  validatePresentedGlasses,
+  arePresentedGlassesEqual,
+  stripPresentedGlassesNotes,
+  mergePresentedGlassesNotes,
+  NO_GLASSES_HISTORY_PDF_TEXT,
+} from "./components/PresentedGlassesPicker";
+import { PatientDirectoryModal } from "./components/PatientDirectoryModal";
+import {
+  clearLocalPatientDirectory,
+  fetchPatientDirectoryFromFirestore,
+  formatBirthDateRo,
+  loadLocalPatientDirectory,
+  matchesBirthDateQuery,
+  mergePatientDirectoryEntries,
+  rebuildFullPatientDirectory,
+  saveLocalPatientDirectory,
+  searchPatientDirectory,
+  type PatientDirectoryEntry,
+} from "./utils/patientDirectory";
 
 // Lazy-loaded heavy modal components (Point 1.A) for optimal bundle splitting and instant initial page load
 const DocumentConfiguratorModal = React.lazy(() => import("./components/DocumentConfiguratorModal"));
@@ -240,6 +263,7 @@ import {
   EyePrescription,
   ContactLensPrescription,
   GlassesOrder,
+  PresentedGlassesInfo,
   Cycloplegia,
   PrescriptionHistoryItem,
   WeatherData,
@@ -2101,6 +2125,7 @@ export default function App() {
       sessionStorage.removeItem("clinic_staff_role_token");
       localStorage.removeItem("clinic_user");
       localStorage.removeItem("clinic_cached_users_v1");
+      clearLocalPatientDirectory();
       localStorage.removeItem("deletedOrdersBackup");
       localStorage.removeItem("deletedPatientsBackup");
       localStorage.removeItem("deletedAppointmentsBackup");
@@ -2222,11 +2247,19 @@ export default function App() {
           }
         }
 
-        const loginType =
-          localStorage.getItem("clinic_login_type") || "patient";
-        if (!initialProfile && loginType === "patient") {
+        const isAuthorizedStaffOrAccountant =
+          isAuthorizedClinicStaffEmail(user.email) ||
+          isAuthorizedAccountantEmail(user.email);
+        if (!initialProfile && isAuthorizedStaffOrAccountant) {
+          try {
+            localStorage.setItem("clinic_login_type", "staff");
+          } catch {}
+          setIsAutoClosedForInactivity(false);
+          return;
+        }
+        if (!initialProfile && !isAuthorizedStaffOrAccountant) {
           const email = (user.email || "").trim();
-          if (!email) {
+          if (!email || !user.emailVerified) {
             return;
           }
           const newProfile: UserProfile = {
@@ -2237,6 +2270,7 @@ export default function App() {
             email: email,
           };
           try {
+            localStorage.setItem("clinic_login_type", "patient");
             localStorage.setItem("clinic_last_interaction_ts", Date.now().toString());
             localStorage.removeItem("clinic_user");
           } catch {}
@@ -2724,6 +2758,35 @@ export default function App() {
     patientCnp?: string;
   } | null>(null);
 
+  const [patientDirectory, setPatientDirectory] = useState<PatientDirectoryEntry[]>([]);
+  const [patientDirectoryUpdatedAt, setPatientDirectoryUpdatedAt] = useState<string>("");
+  const patientDirectoryUpdatedAtRef = useRef<string>("");
+  const [isPatientDirectoryModalOpen, setIsPatientDirectoryModalOpen] = useState(false);
+  const [isRebuildingPatientDirectory, setIsRebuildingPatientDirectory] = useState(false);
+  const isPatientDirectoryReady = Boolean(patientDirectoryUpdatedAt && patientDirectory.length > 0);
+
+  const upsertPatientDirectoryLocal = useCallback(
+    (entry: {
+      name?: string | null;
+      birthDate?: string | null;
+      cnp?: string | null;
+      phone?: string | null;
+      recordId?: string | null;
+      sex?: string | null;
+      age?: string | number | null;
+      lastDate?: string | null;
+    }) => {
+      if (!entry.name || !entry.name.trim()) return;
+      if (!patientDirectoryUpdatedAtRef.current) return;
+      setPatientDirectory((prev) => {
+        const next = mergePatientDirectoryEntries(prev, [entry]);
+        saveLocalPatientDirectory(patientDirectoryUpdatedAtRef.current, next);
+        return next;
+      });
+    },
+    [],
+  );
+
   const openNonGrataModal = useCallback(
     (target?: { patientName: string; patientPhone?: string; patientCnp?: string } | null) => {
       if ((profile?.role as Role) === "tv" || (profile?.role as Role) === "patient") return;
@@ -2747,6 +2810,8 @@ export default function App() {
       patientSex?: string;
       patientCnp?: string;
       lastDate?: string;
+      recordId?: string;
+      fromDirectory?: boolean;
       rawRecord?: MedicalRecord;
       rawAppointment?: Appointment;
     }>();
@@ -2757,8 +2822,9 @@ export default function App() {
       const phoneClean = (app.patientPhone || "").replace(/\D/g, "");
       const phoneMatch = cleanDigits.length >= 3 && phoneClean.includes(cleanDigits);
       const cnpMatch = !!(app.patientCnp && app.patientCnp.includes(q));
+      const birthMatch = matchesBirthDateQuery(app.patientBirthDate, q);
 
-      if (nameMatch || phoneMatch || cnpMatch) {
+      if (nameMatch || phoneMatch || cnpMatch || birthMatch) {
         const key = `${normalizePatientName(app.patientName)}_${normalizePhone(app.patientPhone)}`;
         const existing = matchesMap.get(key);
         if (!existing || (app.startTime && (!existing.lastDate || app.startTime > existing.lastDate))) {
@@ -2771,6 +2837,7 @@ export default function App() {
             patientSex: app.patientSex,
             patientCnp: app.patientCnp,
             lastDate: app.startTime,
+            recordId: app.medicalRecordId || undefined,
             rawAppointment: app,
           });
         }
@@ -2783,8 +2850,9 @@ export default function App() {
       const phoneClean = (rec.patientPhone || "").replace(/\D/g, "");
       const phoneMatch = cleanDigits.length >= 3 && phoneClean.includes(cleanDigits);
       const cnpMatch = !!(rec.patientCnp && rec.patientCnp.includes(q));
+      const birthMatch = matchesBirthDateQuery(rec.patientBirthDate, q);
 
-      if (nameMatch || phoneMatch || cnpMatch) {
+      if (nameMatch || phoneMatch || cnpMatch || birthMatch) {
         const key = `${normalizePatientName(rec.patientName)}_${normalizePhone(rec.patientPhone)}`;
         const existing = matchesMap.get(key);
         if (!existing) {
@@ -2797,16 +2865,48 @@ export default function App() {
             patientSex: rec.patientSex,
             patientCnp: rec.patientCnp,
             lastDate: rec.updatedAt || rec.createdAt || rec.prescriptionHistory?.[0]?.date || "",
+            recordId: rec.id,
             rawRecord: rec,
           });
         } else {
           if (!existing.rawRecord) existing.rawRecord = rec;
+          if (!existing.recordId) existing.recordId = rec.id;
           if (!existing.lastDate) {
             existing.lastDate = rec.updatedAt || rec.createdAt || rec.prescriptionHistory?.[0]?.date || "";
           }
           if (!existing.patientBirthDate && rec.patientBirthDate) existing.patientBirthDate = rec.patientBirthDate;
           if (!existing.patientAge && rec.patientAge) existing.patientAge = rec.patientAge;
           if (!existing.patientCnp && rec.patientCnp) existing.patientCnp = rec.patientCnp;
+        }
+      }
+    }
+
+    // 3. Search internal tabular patient directory (0 Firestore reads)
+    if (patientDirectory.length > 0) {
+      const dirHits = searchPatientDirectory(patientDirectory, q, 12);
+      for (const dirEntry of dirHits) {
+        const key = `${normalizePatientName(dirEntry.name)}_${normalizePhone(dirEntry.phone)}`;
+        const existing = matchesMap.get(key);
+        if (!existing) {
+          matchesMap.set(key, {
+            id: dirEntry.recordId || `dir_${dirEntry.key}`,
+            patientName: dirEntry.name,
+            patientPhone: dirEntry.phone,
+            patientAge: dirEntry.age || (dirEntry.birthDate ? calculateAge(dirEntry.birthDate) : undefined),
+            patientBirthDate: dirEntry.birthDate,
+            patientSex: dirEntry.sex,
+            patientCnp: dirEntry.cnp,
+            lastDate: dirEntry.lastDate,
+            recordId: dirEntry.recordId || undefined,
+            fromDirectory: true,
+          });
+        } else {
+          if (!existing.patientBirthDate && dirEntry.birthDate) existing.patientBirthDate = dirEntry.birthDate;
+          if (!existing.patientCnp && dirEntry.cnp) existing.patientCnp = dirEntry.cnp;
+          if (!existing.patientAge && dirEntry.age) existing.patientAge = dirEntry.age;
+          if (!existing.patientSex && dirEntry.sex) existing.patientSex = dirEntry.sex;
+          if (!existing.recordId && dirEntry.recordId) existing.recordId = dirEntry.recordId;
+          if (!existing.lastDate && dirEntry.lastDate) existing.lastDate = dirEntry.lastDate;
         }
       }
     }
@@ -2936,7 +3036,7 @@ export default function App() {
         },
       };
     });
-  }, [deferredUniversalSearchQuery, appointments, medicalRecords]);
+  }, [deferredUniversalSearchQuery, appointments, medicalRecords, patientDirectory]);
 
   const omniboxNonGrataMatches = useMemo(() => {
     if (!profile?.role || profile.role === "tv" || profile.role === "patient") return [];
@@ -3016,6 +3116,38 @@ export default function App() {
   const [hasLoadedAllHistory, setHasLoadedAllHistory] = useState(false);
   const [hasLoadedMedicalRecordsArchive, setHasLoadedMedicalRecordsArchive] = useState(false);
   const [hasLoadedAppointmentsArchive, setHasLoadedAppointmentsArchive] = useState(false);
+  const handleRebuildPatientDirectory = useCallback(async () => {
+    if (isRebuildingPatientDirectory) return;
+    setIsRebuildingPatientDirectory(true);
+    try {
+      const builtBy = profile?.displayName || profile?.email || "staff";
+      const { entries, meta } = await rebuildFullPatientDirectory(
+        db,
+        builtBy,
+        hasLoadedMedicalRecordsArchive ? medicalRecords : null,
+        hasLoadedAppointmentsArchive ? appointments : null,
+      );
+      patientDirectoryUpdatedAtRef.current = meta.updatedAt;
+      setPatientDirectoryUpdatedAt(meta.updatedAt);
+      setPatientDirectory(entries);
+      setSuccessMessage(
+        `Lista rapidă internă a fost actualizată (${entries.length.toLocaleString("ro-RO")} pacienți).`,
+      );
+    } catch (err) {
+      console.error("Failed to rebuild patient directory:", err);
+      setErrorMessage("Nu s-a putut actualiza lista rapidă internă. Verificați conexiunea.");
+    } finally {
+      setIsRebuildingPatientDirectory(false);
+    }
+  }, [
+    isRebuildingPatientDirectory,
+    profile?.displayName,
+    profile?.email,
+    hasLoadedMedicalRecordsArchive,
+    medicalRecords,
+    hasLoadedAppointmentsArchive,
+    appointments,
+  ]);
   const [hasLoadedAllMedicalDocuments, setHasLoadedAllMedicalDocuments] = useState(false);
   const [isLoadingAllMedicalDocuments, setIsLoadingAllMedicalDocuments] = useState(false);
   const [knownGlobalDocCount, setKnownGlobalDocCount] = useState<number>(0);
@@ -3897,6 +4029,9 @@ export default function App() {
     if (q.length < 3 && cleanDigits.length < 4) return;
     const qNorm = q.toLowerCase();
 
+    // 0. Dacă lista rapidă internă (tabel text) este încărcată, NU mai interogăm automat baza de date la tastare
+    if (isPatientDirectoryReady) return;
+
     // 1. Dacă avem deja potriviri cu fișe medicale încărcate, nu consumăm citiri Firebase inutile
     if (omniboxMatches.length >= 3 && omniboxMatches.some((m) => !!m.rawRecord)) return;
 
@@ -3916,7 +4051,7 @@ export default function App() {
     }, 400);
 
     return () => clearTimeout(timer);
-  }, [deferredUniversalSearchQuery, omniboxMatches, hasLoadedAllHistory, searchArchiveByPrefix]);
+  }, [deferredUniversalSearchQuery, omniboxMatches, hasLoadedAllHistory, isPatientDirectoryReady, searchArchiveByPrefix]);
 
 
   const [isSearchModalOpen, setIsSearchModalOpen] = useState(false);
@@ -5945,6 +6080,7 @@ export default function App() {
     gdprSigned?: boolean;
     gdprSignature?: string;
     gdprSignedAt?: string;
+    presentedGlasses?: PresentedGlassesInfo;
   } | null>(null);
   const [selectedDoctorForExport, setSelectedDoctorForExport] =
     useState<string>("all");
@@ -10012,6 +10148,7 @@ export default function App() {
   const [, setHasStoredPhone] = useState(false);
   const [patientSex, setPatientSex] = useState<"M" | "F" | "">("");
   const [patientNotes, setPatientNotes] = useState("");
+  const [presentedGlasses, setPresentedGlasses] = useState<PresentedGlassesInfo | null>(null);
   const [bookingConsultType, setBookingConsultType] = useState<"consult" | "control" | "gratis" | null>(null);
   const [isPatientSelectedFromSearch, setIsPatientSelectedFromSearch] = useState<boolean>(false);
   const [existingPatientPrompt, setExistingPatientPrompt] = useState<{
@@ -10063,6 +10200,7 @@ export default function App() {
     setHasStoredPhone(false);
     setPatientSex("");
     setPatientNotes("");
+    setPresentedGlasses(null);
     setSymptomSelect("");
     setSymptomText("");
     setBookingConsultType(null);
@@ -10428,12 +10566,40 @@ export default function App() {
       setMedicalRecords([]);
       setMedicalDocuments([]);
       setNonGrataPatients([]);
+      setPatientDirectory([]);
+      setPatientDirectoryUpdatedAt("");
+      patientDirectoryUpdatedAtRef.current = "";
       return;
     }
 
     const isClinicStaffSession =
       listenerSessionKey.startsWith("staff_") || listenerSessionKey.startsWith("tv_");
     const isTvSession = listenerSessionKey.startsWith("tv_");
+
+    if (!isClinicStaffSession || isTvSession) {
+      setPatientDirectory([]);
+      setPatientDirectoryUpdatedAt("");
+      patientDirectoryUpdatedAtRef.current = "";
+      if (!isClinicStaffSession) {
+        clearLocalPatientDirectory();
+      }
+    } else {
+      const localDir = loadLocalPatientDirectory();
+      if (localDir && localDir.entries.length > 0) {
+        setPatientDirectory(localDir.entries);
+        setPatientDirectoryUpdatedAt(localDir.updatedAt);
+        patientDirectoryUpdatedAtRef.current = localDir.updatedAt;
+      }
+      fetchPatientDirectoryFromFirestore(db, localDir?.updatedAt)
+        .then((remoteDir) => {
+          if (remoteDir && remoteDir.entries.length > 0) {
+            setPatientDirectory(remoteDir.entries);
+            setPatientDirectoryUpdatedAt(remoteDir.updatedAt);
+            patientDirectoryUpdatedAtRef.current = remoteDir.updatedAt;
+          }
+        })
+        .catch(() => {});
+    }
 
     // 2. Appointments / Slot Availability (PII isolated from Patient Portal)
     let unsubAppointments: () => void = () => {};
@@ -10443,10 +10609,13 @@ export default function App() {
       hasReconciledAvailabilityRef.current = false;
       syncedSlotAvailabilityRef.current = {};
       const todayStartISO = startOfDay(new Date()).toISOString();
+      const fortyFiveDaysAheadISO = addDays(endOfDay(new Date()), 45).toISOString();
       unsubSlotAvailability = onSnapshot(
         query(
           collection(db, "slot_availability"),
           where("startTime", ">=", todayStartISO),
+          where("startTime", "<=", fortyFiveDaysAheadISO),
+          limit(500),
         ),
         (snapshot) => {
           setSlotAvailability(
@@ -10492,6 +10661,7 @@ export default function App() {
           collection(db, "appointments"),
           where("startTime", ">=", appointmentsStartISO),
           where("startTime", "<=", fortyFiveDaysAheadISO),
+          limit(500),
         ),
         (snapshot) => {
           const fresh = snapshot.docs.map(
@@ -11572,6 +11742,7 @@ export default function App() {
     setPatientBirthDate(finalBirthDate);
     setPatientSex(finalSex as "M" | "F" | "");
     setPatientCnp(finalCnp || "");
+    setPresentedGlasses(null);
     setIsPatientSelectedFromSearch(true);
     setModalSearchResults([]);
   };
@@ -11800,6 +11971,12 @@ export default function App() {
       return;
     }
 
+    const glassesValidationErr = validatePresentedGlasses(presentedGlasses);
+    if (glassesValidationErr) {
+      setBookingError(glassesValidationErr);
+      return;
+    }
+
     const valPhone = faraTelefon ? "" : patientPhone;
     const valCnp = patientCnp.trim();
     const gdprInfo = getGdprStatus(patientName, valPhone, valCnp);
@@ -11818,6 +11995,7 @@ export default function App() {
       gdprSigned: gdprInfo.signed,
       gdprSignature: gdprInfo.signature || "",
       gdprSignedAt: gdprInfo.signed ? new Date().toISOString() : undefined,
+      presentedGlasses: sanitizePresentedGlasses(presentedGlasses),
     });
 
     setIsNewPatientFromSearchModalOpen(false);
@@ -11829,6 +12007,7 @@ export default function App() {
     setPatientCnp("");
     setPatientSex("");
     setPatientNotes("");
+    setPresentedGlasses(null);
     setSymptomSelect("");
     setSymptomText("");
     setFaraTelefon(true);
@@ -12331,7 +12510,7 @@ export default function App() {
           if (authRes.status === 403) {
             setLoginPermissionError(
               authData?.error ||
-                `Acces refuzat: utilizatorul contabil necesită adresa ${AUTHORIZED_ACCOUNTANT_EMAIL}.`,
+                "Acces refuzat: acest cont Google nu este autorizat pentru portalul contabil.",
             );
             setLoginError(false);
             return;
@@ -13633,6 +13812,230 @@ export default function App() {
     return { data, recordId, isManualNew };
   };
 
+  const syncPresentedGlassesToMedicalRecord = async (
+    recordId: string,
+    glassesInfo: PresentedGlassesInfo,
+    visitDateIso?: string,
+    removeDateIso?: string,
+  ) => {
+    if (!recordId || !glassesInfo) return;
+    const entryDate = visitDateIso || new Date().toISOString();
+    const entryKey = entryDate.slice(0, 10);
+    const removeKey =
+      removeDateIso && removeDateIso.slice(0, 10) !== entryKey
+        ? removeDateIso.slice(0, 10)
+        : "";
+    let baseHistory: { date: string; info: PresentedGlassesInfo }[] = [];
+    let currentGlasses: PresentedGlassesInfo | undefined;
+    let currentUpdatedAt: string | undefined;
+    const localExisting = medicalRecords.find((r) => r.id === recordId);
+    if (localExisting) {
+      currentGlasses = localExisting.presentedGlasses;
+      currentUpdatedAt = localExisting.presentedGlassesUpdatedAt;
+      if (Array.isArray(localExisting.presentedGlassesHistory)) {
+        baseHistory = [...localExisting.presentedGlassesHistory];
+      }
+    }
+
+    if (!shouldUseOfflineLocalQueue()) {
+      try {
+        const snap = await getDoc(doc(db, "medicalRecords", recordId));
+        if (!snap.exists()) return;
+        const freshData = snap.data() as Partial<MedicalRecord>;
+        currentGlasses = freshData.presentedGlasses;
+        currentUpdatedAt = freshData.presentedGlassesUpdatedAt;
+        if (Array.isArray(freshData?.presentedGlassesHistory)) {
+          baseHistory = [...freshData.presentedGlassesHistory];
+        } else {
+          baseHistory = [];
+        }
+      } catch (readErr) {
+        if (!isQuotaOrOfflineError(readErr)) {
+          console.warn("Could not read medical record before syncing presentedGlasses:", readErr);
+        }
+      }
+    }
+
+    const filteredBase = removeKey
+      ? baseHistory.filter((h) => (h?.date || "").slice(0, 10) !== removeKey)
+      : baseHistory;
+    const alreadySameDay = filteredBase.some(
+      (h) => (h?.date || "").slice(0, 10) === entryKey,
+    );
+    const nextHistory = (
+      alreadySameDay
+        ? filteredBase.map((h) =>
+            (h?.date || "").slice(0, 10) === entryKey
+              ? { date: entryDate, info: glassesInfo }
+              : h,
+          )
+        : [{ date: entryDate, info: glassesInfo }, ...filteredBase]
+    )
+      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+      .slice(0, 20);
+
+    const latestEntry = nextHistory[0] || { date: entryDate, info: glassesInfo };
+    const isHistoryUnchanged =
+      baseHistory.length === nextHistory.length &&
+      baseHistory.every(
+        (h, idx) =>
+          (h?.date || "") === (nextHistory[idx]?.date || "") &&
+          arePresentedGlassesEqual(h?.info, nextHistory[idx]?.info),
+      );
+    if (
+      isHistoryUnchanged &&
+      arePresentedGlassesEqual(currentGlasses, latestEntry.info) &&
+      (currentUpdatedAt || "") === latestEntry.date
+    ) {
+      return;
+    }
+
+    const payload = {
+      presentedGlasses: latestEntry.info,
+      presentedGlassesUpdatedAt: latestEntry.date,
+      presentedGlassesHistory: nextHistory,
+    };
+
+    setMedicalRecords((prev) =>
+      prev.map((r) => (r.id === recordId ? { ...r, ...payload } : r)),
+    );
+
+    if (shouldUseOfflineLocalQueue()) {
+      await enqueueOfflineOp({
+        collection: "medicalRecords",
+        docId: recordId,
+        op: "merge",
+        data: payload,
+        label: "Istoric ochelari pacient",
+      });
+      return;
+    }
+
+    try {
+      await updateDoc(doc(db, "medicalRecords", recordId), payload);
+    } catch (writeErr) {
+      console.warn("Error syncing presentedGlasses to medicalRecords:", writeErr);
+      if (isQuotaOrOfflineError(writeErr)) {
+        await enqueueOfflineOp({
+          collection: "medicalRecords",
+          docId: recordId,
+          op: "merge",
+          data: payload,
+          label: "Istoric ochelari pacient (offline)",
+        });
+      }
+    }
+  };
+
+  const clearPresentedGlassesFromMedicalRecord = async (
+    recordId: string,
+    visitDateIso?: string,
+  ) => {
+    if (!recordId) return;
+    const entryKey = (visitDateIso || "").slice(0, 10);
+    let baseHistory: { date: string; info: PresentedGlassesInfo }[] = [];
+    const localExisting = medicalRecords.find((r) => r.id === recordId);
+    if (Array.isArray(localExisting?.presentedGlassesHistory)) {
+      baseHistory = [...localExisting.presentedGlassesHistory];
+    }
+
+    if (!shouldUseOfflineLocalQueue()) {
+      try {
+        const snap = await getDoc(doc(db, "medicalRecords", recordId));
+        if (!snap.exists()) return;
+        const freshData = snap.data() as Partial<MedicalRecord>;
+        if (Array.isArray(freshData?.presentedGlassesHistory)) {
+          baseHistory = [...freshData.presentedGlassesHistory];
+        }
+      } catch (readErr) {
+        if (!isQuotaOrOfflineError(readErr)) {
+          console.warn("Could not read medical record before clearing presentedGlasses:", readErr);
+        }
+      }
+    }
+
+    const nextHistory = entryKey
+      ? baseHistory.filter((h) => (h?.date || "").slice(0, 10) !== entryKey)
+      : [];
+    const latestRemaining = nextHistory[0];
+
+    setMedicalRecords((prev) =>
+      prev.map((r) => {
+        if (r.id !== recordId) return r;
+        const copy: MedicalRecord = { ...r };
+        if (latestRemaining) {
+          copy.presentedGlasses = latestRemaining.info;
+          copy.presentedGlassesUpdatedAt = latestRemaining.date;
+          copy.presentedGlassesHistory = nextHistory;
+        } else {
+          delete copy.presentedGlasses;
+          delete copy.presentedGlassesUpdatedAt;
+          delete copy.presentedGlassesHistory;
+        }
+        return copy;
+      }),
+    );
+
+    if (shouldUseOfflineLocalQueue()) {
+      await enqueueOfflineOp({
+        collection: "medicalRecords",
+        docId: recordId,
+        op: "merge",
+        data: latestRemaining
+          ? {
+              presentedGlasses: latestRemaining.info,
+              presentedGlassesUpdatedAt: latestRemaining.date,
+              presentedGlassesHistory: nextHistory,
+            }
+          : {
+              presentedGlasses: null,
+              presentedGlassesUpdatedAt: null,
+              presentedGlassesHistory: [],
+            },
+        label: "Ștergere istoric ochelari pacient",
+      });
+      return;
+    }
+
+    try {
+      await updateDoc(
+        doc(db, "medicalRecords", recordId),
+        latestRemaining
+          ? {
+              presentedGlasses: latestRemaining.info,
+              presentedGlassesUpdatedAt: latestRemaining.date,
+              presentedGlassesHistory: nextHistory,
+            }
+          : {
+              presentedGlasses: deleteField(),
+              presentedGlassesUpdatedAt: deleteField(),
+              presentedGlassesHistory: deleteField(),
+            },
+      );
+    } catch (writeErr) {
+      console.warn("Error clearing presentedGlasses from medicalRecords:", writeErr);
+      if (isQuotaOrOfflineError(writeErr)) {
+        await enqueueOfflineOp({
+          collection: "medicalRecords",
+          docId: recordId,
+          op: "merge",
+          data: latestRemaining
+            ? {
+                presentedGlasses: latestRemaining.info,
+                presentedGlassesUpdatedAt: latestRemaining.date,
+                presentedGlassesHistory: nextHistory,
+              }
+            : {
+                presentedGlasses: null,
+                presentedGlassesUpdatedAt: null,
+                presentedGlassesHistory: [],
+              },
+          label: "Ștergere istoric ochelari pacient (offline)",
+        });
+      }
+    }
+  };
+
   const openMedicalRecord = async (
     appointment: Appointment,
     initialPrescriptionIndex?: number,
@@ -13920,6 +14323,16 @@ export default function App() {
         isControl: !!appointment.isControl,
         isGratis: !!appointment.isGratis,
         isConsultComplet: !!appointment.isConsultComplet,
+        presentedGlasses: mergePresentedGlassesNotes(
+          appointment.presentedGlasses,
+          data.presentedGlasses,
+        ),
+        presentedGlassesUpdatedAt: appointment.presentedGlasses
+          ? appointment.startTime || new Date().toISOString()
+          : data.presentedGlassesUpdatedAt,
+        presentedGlassesHistory: Array.isArray(data.presentedGlassesHistory)
+          ? data.presentedGlassesHistory
+          : undefined,
         specialMentions: isBrandNewConsultationForVisit ? "" : (targetPrescription?.specialMentions || data.specialMentions || ""),
         od: isBrandNewConsultationForVisit ? {
             sph: "",
@@ -14082,6 +14495,10 @@ export default function App() {
         isConsultComplet: !!appointment.isConsultComplet,
         isControl: !!appointment.isControl,
         isGratis: !!appointment.isGratis,
+        presentedGlasses: appointment.presentedGlasses,
+        presentedGlassesUpdatedAt: appointment.presentedGlasses
+          ? appointment.startTime || new Date().toISOString()
+          : undefined,
         updatedAt: new Date().toISOString(),
       } as MedicalRecord;
 
@@ -14512,6 +14929,7 @@ export default function App() {
       sex: app.patientSex || "",
       notes: app.patientNotes || "",
       cnp: (app as any).patientCnp || "",
+      presentedGlasses: app.presentedGlasses,
     } as any);
 
     setIsNewAppointmentConfirmModalOpen(false);
@@ -14539,6 +14957,7 @@ export default function App() {
       phone: patientForNewAppointment.patientPhone || "",
       sex: patientForNewAppointment.patientSex || "",
       notes: patientForNewAppointment.patientNotes || "",
+      presentedGlasses: patientForNewAppointment.presentedGlasses,
     });
 
     setIsNewAppointmentConfirmModalOpen(false);
@@ -14571,6 +14990,7 @@ export default function App() {
     setHasStoredPhone(hasPhone);
     setPatientSex((patient.patientSex as "M" | "F") || "");
     setPatientNotes(patient.patientNotes || "");
+    setPresentedGlasses(patient.presentedGlasses || null);
     setSymptomSelect((patient as any).patientSymptomSelect || "");
     setSymptomText((patient as any).patientSymptomText || "");
 
@@ -15053,6 +15473,68 @@ export default function App() {
         },
       };
 
+      const activeAppMatchesRecord = Boolean(
+        activeAppointment &&
+          ((activeAppointment.medicalRecordId &&
+            sanitizedRecord.id &&
+            activeAppointment.medicalRecordId === sanitizedRecord.id) ||
+            (activeAppointment.patientName &&
+              sanitizedRecord.patientName &&
+              arePatientNamesMatching(
+                activeAppointment.patientName,
+                sanitizedRecord.patientName,
+              ))),
+      );
+      const matchedAppGlasses = activeAppMatchesRecord
+        ? mergePresentedGlassesNotes(
+            activeAppointment?.presentedGlasses,
+            sanitizedRecord.presentedGlasses,
+          )
+        : undefined;
+      const effectivePresentedGlasses =
+        matchedAppGlasses || sanitizedRecord.presentedGlasses;
+      const effectivePresentedGlassesUpdatedAt = matchedAppGlasses
+        ? activeAppointment!.startTime || now
+        : sanitizedRecord.presentedGlassesUpdatedAt;
+      let nextPresentedGlassesHistory = Array.isArray(sanitizedRecord.presentedGlassesHistory)
+        ? [...sanitizedRecord.presentedGlassesHistory]
+        : [];
+      if (matchedAppGlasses) {
+        const entryDate = activeAppointment!.startTime || now;
+        const entryKey = entryDate.slice(0, 10);
+        const alreadySameDay = nextPresentedGlassesHistory.some(
+          (h) => (h?.date || "").slice(0, 10) === entryKey,
+        );
+        nextPresentedGlassesHistory = (
+          alreadySameDay
+            ? nextPresentedGlassesHistory.map((h) =>
+                (h?.date || "").slice(0, 10) === entryKey
+                  ? { date: entryDate, info: matchedAppGlasses }
+                  : h,
+              )
+            : [{ date: entryDate, info: matchedAppGlasses }, ...nextPresentedGlassesHistory]
+        )
+          .sort((a, b) => String(b?.date || "").localeCompare(String(a?.date || "")))
+          .slice(0, 20);
+      }
+      const prevGlassesBaseline = serverMedicalRecordRef.current || existingRec;
+      const prevGlassesHistory = Array.isArray(prevGlassesBaseline?.presentedGlassesHistory)
+        ? prevGlassesBaseline!.presentedGlassesHistory
+        : [];
+      const didPresentedGlassesChange =
+        !arePresentedGlassesEqual(
+          prevGlassesBaseline?.presentedGlasses,
+          effectivePresentedGlasses,
+        ) ||
+        (prevGlassesBaseline?.presentedGlassesUpdatedAt || "") !==
+          (effectivePresentedGlassesUpdatedAt || "") ||
+        prevGlassesHistory.length !== nextPresentedGlassesHistory.length ||
+        prevGlassesHistory.some(
+          (h, idx) =>
+            (h?.date || "") !== (nextPresentedGlassesHistory[idx]?.date || "") ||
+            !arePresentedGlassesEqual(h?.info, nextPresentedGlassesHistory[idx]?.info),
+        );
+
       const updatedRecord = removeUndefined({
         ...sanitizedRecord,
         id: newRecordId,
@@ -15060,6 +15542,10 @@ export default function App() {
         patientNameNormalized: normalizePatientName(newPatientName),
         prescriptionHistory: newHistory,
         patientAge: finalAge,
+        presentedGlasses: effectivePresentedGlasses,
+        presentedGlassesUpdatedAt: effectivePresentedGlassesUpdatedAt,
+        presentedGlassesHistory:
+          nextPresentedGlassesHistory.length > 0 ? nextPresentedGlassesHistory : undefined,
         updatedAt: now,
       });
 
@@ -15074,6 +15560,16 @@ export default function App() {
         return [updatedRecord, ...filtered];
       });
       originalPatientNameRef.current = newPatientName;
+      upsertPatientDirectoryLocal({
+        name: newPatientName,
+        birthDate: updatedRecord.patientBirthDate || "",
+        cnp: updatedRecord.patientCnp || "",
+        phone: updatedRecord.patientPhone || "",
+        recordId: newRecordId,
+        sex: updatedRecord.patientSex || "",
+        age: finalAge ?? "",
+        lastDate: now,
+      });
 
       // 2. Direct Firestore update for medical record (awaited to guarantee all other connected accounts see it instantly)
       setIsServerSaving(true);
@@ -15154,6 +15650,13 @@ export default function App() {
           patientAge: finalAge !== undefined ? finalAge : undefined,
           patientBirthDate: updatedRecord.patientBirthDate || undefined,
           patientSex: updatedRecord.patientSex || undefined,
+          ...(didPresentedGlassesChange
+            ? {
+                presentedGlasses: updatedRecord.presentedGlasses || undefined,
+                presentedGlassesUpdatedAt: updatedRecord.presentedGlassesUpdatedAt || undefined,
+                presentedGlassesHistory: updatedRecord.presentedGlassesHistory || undefined,
+              }
+            : {}),
           updatedAt: now,
         });
 
@@ -18077,14 +18580,34 @@ export default function App() {
         gdprSigned: effectiveGdprSigned ? true : undefined,
         gdprSignature: effectiveGdprSignature,
         gdprSignedAt: effectiveGdprSignedAt,
+        presentedGlasses: validatePresentedGlasses(quickBookingPatient.presentedGlasses)
+          ? undefined
+          : sanitizePresentedGlasses(quickBookingPatient.presentedGlasses),
       };
       const addedRef = await addDoc(
         collection(db, "appointments"),
         removeUndefined(quickAppData),
       );
+      if (quickAppData.presentedGlasses && matchedMedRec?.id) {
+        syncPresentedGlassesToMedicalRecord(
+          matchedMedRec.id,
+          quickAppData.presentedGlasses,
+          quickAppData.startTime,
+        );
+      }
       setAppointments((prev) => {
         if (prev.some((a) => a.id === addedRef.id)) return prev;
         return [...prev, { id: addedRef.id, ...removeUndefined(quickAppData) } as Appointment];
+      });
+      upsertPatientDirectoryLocal({
+        name: qName,
+        birthDate: quickBookingPatient.birthDate || "",
+        cnp: effectiveCnp || "",
+        phone: quickBookingPatient.phone || "",
+        recordId: matchedMedRec?.id || "",
+        sex: quickBookingPatient.sex || "",
+        age: quickAppData.patientAge ?? "",
+        lastDate: quickAppData.startTime,
       });
       if (effectiveCnp || effectiveGdprSigned) {
         syncPatientUniversal(
@@ -19575,11 +20098,28 @@ export default function App() {
       return;
     }
 
+    const glassesValidationErr = validatePresentedGlasses(presentedGlasses);
+    if (glassesValidationErr) {
+      setBookingError(glassesValidationErr);
+      setLoading(false);
+      setIsBookingSubmitting(false);
+      return;
+    }
+
+    const sanitizedPresentedGlasses = sanitizePresentedGlasses(presentedGlasses);
     const offlineActiveNow = shouldUseOfflineLocalQueue();
     let offlineSavedSuccessfully = false;
     try {
       if (reschedulingAppointment) {
         const oldId = reschedulingAppointment.id;
+        const isOnlineReschedule = Boolean(
+          (reschedulingAppointment as any).isOnline ||
+            (reschedulingAppointment as any).bookedByUid,
+        );
+        const rescheduleAppGlasses =
+          isOnlineReschedule && sanitizedPresentedGlasses
+            ? stripPresentedGlassesNotes(sanitizedPresentedGlasses)
+            : sanitizedPresentedGlasses;
         const appData = {
           patientName,
           patientNameNormalized: normalizePatientName(patientName),
@@ -19602,8 +20142,40 @@ export default function App() {
           gdprSigned: (reschedulingAppointment as any).gdprSigned || undefined,
           gdprSignature: (reschedulingAppointment as any).gdprSignature || undefined,
           gdprSignedAt: (reschedulingAppointment as any).gdprSignedAt || undefined,
+          presentedGlasses: rescheduleAppGlasses,
           createdAt: new Date().toISOString(),
         };
+        const matchedRecObjForReschedule =
+          ((reschedulingAppointment as any).medicalRecordId
+            ? medicalRecords.find((r) => r.id === (reschedulingAppointment as any).medicalRecordId)
+            : undefined) ||
+          findPatientMedicalRecord(
+            patientName,
+            valPhone,
+            patientCnp.trim(),
+            medicalRecords,
+            patientBirthDate,
+          );
+        const matchedRecForReschedule =
+          (reschedulingAppointment as any).medicalRecordId ||
+          matchedRecObjForReschedule?.id;
+        const baselineGlassesForReschedule = reschedulingAppointment.presentedGlasses
+          ? mergePresentedGlassesNotes(
+              reschedulingAppointment.presentedGlasses,
+              matchedRecObjForReschedule?.presentedGlasses,
+            )
+          : undefined;
+        const didMoveDateOnReschedule =
+          !rescheduleAsControl &&
+          (reschedulingAppointment.startTime || "").slice(0, 10) !==
+            appData.startTime.slice(0, 10);
+        const didGlassesChangeOnReschedule = !arePresentedGlassesEqual(
+          baselineGlassesForReschedule,
+          sanitizedPresentedGlasses,
+        );
+        const glassesClearedOnReschedule =
+          !sanitizedPresentedGlasses && Boolean(reschedulingAppointment.presentedGlasses);
+
         if (offlineActiveNow) {
           const localAppId = `off_app_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
           await enqueueOfflineOp({
@@ -19623,6 +20195,21 @@ export default function App() {
             });
             setAppointments((prev) => prev.filter((a) => a.id !== oldId));
           }
+          if (matchedRecForReschedule) {
+            if (sanitizedPresentedGlasses && (didGlassesChangeOnReschedule || didMoveDateOnReschedule)) {
+              syncPresentedGlassesToMedicalRecord(
+                matchedRecForReschedule,
+                sanitizedPresentedGlasses,
+                appData.startTime,
+                didMoveDateOnReschedule ? reschedulingAppointment.startTime : undefined,
+              ).catch(() => {});
+            } else if (!sanitizedPresentedGlasses && (glassesClearedOnReschedule || didMoveDateOnReschedule)) {
+              clearPresentedGlassesFromMedicalRecord(
+                matchedRecForReschedule,
+                reschedulingAppointment.startTime,
+              ).catch(() => {});
+            }
+          }
           offlineSavedSuccessfully = true;
         } else {
           const newAppRef = await addDoc(collection(db, "appointments"), removeUndefined(appData));
@@ -19632,6 +20219,21 @@ export default function App() {
             endTime: appData.endTime,
             status: "scheduled",
           }).catch(() => {});
+          if (matchedRecForReschedule) {
+            if (sanitizedPresentedGlasses && (didGlassesChangeOnReschedule || didMoveDateOnReschedule)) {
+              syncPresentedGlassesToMedicalRecord(
+                matchedRecForReschedule,
+                sanitizedPresentedGlasses,
+                appData.startTime,
+                didMoveDateOnReschedule ? reschedulingAppointment.startTime : undefined,
+              ).catch(() => {});
+            } else if (!sanitizedPresentedGlasses && (glassesClearedOnReschedule || didMoveDateOnReschedule)) {
+              clearPresentedGlassesFromMedicalRecord(
+                matchedRecForReschedule,
+                reschedulingAppointment.startTime,
+              ).catch(() => {});
+            }
+          }
           if (!rescheduleAsControl) {
             // Mutare completa: sterge programarea din ziua veche
             await deleteDoc(doc(db, "appointments", oldId));
@@ -19692,6 +20294,14 @@ export default function App() {
         const newCalendarBirth = patientBirthDate.trim();
         const sameBirthOrMissing =
           !oldCalendarBirth || !newCalendarBirth || areBirthDatesMatching(oldCalendarBirth, newCalendarBirth);
+        const isOnlineEdit = Boolean(
+          (editingAppointment as any).isOnline ||
+            (editingAppointment as any).bookedByUid,
+        );
+        const editAppGlasses =
+          isOnlineEdit && sanitizedPresentedGlasses
+            ? stripPresentedGlassesNotes(sanitizedPresentedGlasses)
+            : sanitizedPresentedGlasses;
         const editPayload = removeUndefined({
           patientName,
           patientNameNormalized: normalizePatientName(patientName),
@@ -19709,21 +20319,104 @@ export default function App() {
           isConsultComplet: bookingConsultType === "consult",
           isControl: bookingConsultType === "control",
           isGratis: bookingConsultType === "gratis",
+          presentedGlasses: editAppGlasses,
         });
+        const glassesWereCleared =
+          !sanitizedPresentedGlasses && Boolean(editingAppointment.presentedGlasses);
+        const matchedRecObjForEdit =
+          (editingAppointment.medicalRecordId
+            ? medicalRecords.find((r) => r.id === editingAppointment.medicalRecordId)
+            : undefined) ||
+          findPatientMedicalRecord(
+            patientName,
+            valPhone,
+            patientCnp.trim(),
+            medicalRecords,
+            patientBirthDate,
+          );
+        const matchedRecForEdit =
+          editingAppointment.medicalRecordId || matchedRecObjForEdit?.id;
+        const baselineGlassesForEdit = editingAppointment.presentedGlasses
+          ? mergePresentedGlassesNotes(
+              editingAppointment.presentedGlasses,
+              matchedRecObjForEdit?.presentedGlasses,
+            )
+          : undefined;
+        const didGlassesChangeOnEdit = !arePresentedGlassesEqual(
+          baselineGlassesForEdit,
+          sanitizedPresentedGlasses,
+        );
+        const didMoveDateOnEdit =
+          (editingAppointment.startTime || "").slice(0, 10) !==
+          editPayload.startTime.slice(0, 10);
+
         if (offlineActiveNow) {
+          const offlineEditPayload = glassesWereCleared
+            ? { ...editPayload, presentedGlasses: null }
+            : editPayload;
           await enqueueOfflineOp({
             collection: "appointments",
             docId: editingAppointment.id,
             op: "merge",
-            data: editPayload,
+            data: offlineEditPayload,
             label: `Editare programare: ${patientName}`,
           });
           setAppointments((prev) =>
-            prev.map((a) => (a.id === editingAppointment.id ? { ...a, ...editPayload } : a)),
+            prev.map((a) => {
+              if (a.id !== editingAppointment.id) return a;
+              const nextApp: Appointment = { ...a, ...editPayload };
+              if (glassesWereCleared) {
+                delete nextApp.presentedGlasses;
+              }
+              return nextApp;
+            }),
           );
+          if (matchedRecForEdit) {
+            if (sanitizedPresentedGlasses && (didGlassesChangeOnEdit || didMoveDateOnEdit)) {
+              syncPresentedGlassesToMedicalRecord(
+                matchedRecForEdit,
+                sanitizedPresentedGlasses,
+                editPayload.startTime,
+                didMoveDateOnEdit ? editingAppointment.startTime : undefined,
+              ).catch(() => {});
+            } else if (glassesWereCleared) {
+              clearPresentedGlassesFromMedicalRecord(
+                matchedRecForEdit,
+                editingAppointment.startTime || editPayload.startTime,
+              ).catch(() => {});
+            }
+          }
           offlineSavedSuccessfully = true;
         } else {
-          await updateDoc(doc(db, "appointments", editingAppointment.id), editPayload);
+          const onlineEditPayload = glassesWereCleared
+            ? { ...editPayload, presentedGlasses: deleteField() }
+            : editPayload;
+          await updateDoc(doc(db, "appointments", editingAppointment.id), onlineEditPayload);
+          setAppointments((prev) =>
+            prev.map((a) => {
+              if (a.id !== editingAppointment.id) return a;
+              const nextApp: Appointment = { ...a, ...editPayload };
+              if (glassesWereCleared) {
+                delete nextApp.presentedGlasses;
+              }
+              return nextApp;
+            }),
+          );
+          if (matchedRecForEdit) {
+            if (sanitizedPresentedGlasses && (didGlassesChangeOnEdit || didMoveDateOnEdit)) {
+              syncPresentedGlassesToMedicalRecord(
+                matchedRecForEdit,
+                sanitizedPresentedGlasses,
+                editPayload.startTime,
+                didMoveDateOnEdit ? editingAppointment.startTime : undefined,
+              ).catch(() => {});
+            } else if (glassesWereCleared) {
+              clearPresentedGlassesFromMedicalRecord(
+                matchedRecForEdit,
+                editingAppointment.startTime || editPayload.startTime,
+              ).catch(() => {});
+            }
+          }
           if (
             oldCalendarName &&
             newCalendarName &&
@@ -19790,6 +20483,7 @@ export default function App() {
           medicalRecordId: matchedRecForApp?.id || undefined,
           gdprSigned: gdprSnapshot.signed ? true : undefined,
           gdprSignature: gdprSnapshot.signature || undefined,
+          presentedGlasses: sanitizedPresentedGlasses,
           createdAt: new Date().toISOString(),
         };
         if (offlineActiveNow) {
@@ -19801,6 +20495,13 @@ export default function App() {
             data: removeUndefined(newAppData),
             label: `Programare nouă: ${patientName}`,
           });
+          if (sanitizedPresentedGlasses && matchedRecForApp?.id) {
+            syncPresentedGlassesToMedicalRecord(
+              matchedRecForApp.id,
+              sanitizedPresentedGlasses,
+              newAppData.startTime,
+            ).catch(() => {});
+          }
           const createdApp: Appointment = { id: localAppId, ...newAppData };
           setAppointments((prev) => [...prev, createdApp]);
           offlineSavedSuccessfully = true;
@@ -19809,6 +20510,13 @@ export default function App() {
             collection(db, "appointments"),
             removeUndefined(newAppData),
           );
+          if (sanitizedPresentedGlasses && matchedRecForApp?.id) {
+            syncPresentedGlassesToMedicalRecord(
+              matchedRecForApp.id,
+              sanitizedPresentedGlasses,
+              newAppData.startTime,
+            ).catch(() => {});
+          }
           const createdApp: Appointment = { id: docRef.id, ...newAppData };
           setAppointments((prev) => {
             if (prev.some((a) => a.id === docRef.id)) return prev;
@@ -19836,6 +20544,15 @@ export default function App() {
       if (offlineSavedSuccessfully) {
         setSuccessMessage(`Pacientul "${patientName}" a fost salvat local și va fi sincronizat când revine conexiunea Firebase.`);
       }
+      upsertPatientDirectoryLocal({
+        name: patientName,
+        birthDate: patientBirthDate || "",
+        cnp: patientCnp.trim() || "",
+        phone: valPhone || "",
+        sex: patientSex || "",
+        age: calculatedAge ?? "",
+        lastDate: selectedSlot?.time?.toISOString() || new Date().toISOString(),
+      });
       await releaseSlotLock();
       setIsBookingModalOpen(false);
       setEditingAppointment(null);
@@ -19852,6 +20569,7 @@ export default function App() {
       setHasStoredPhone(false);
       setPatientSex("");
       setPatientNotes("");
+      setPresentedGlasses(null);
       setSymptomSelect("");
       setSymptomText("");
       setBookingConsultType(null);
@@ -19886,6 +20604,7 @@ export default function App() {
           isNewPatientManualEntry: editingAppointment
             ? editingAppointment.isNewPatientManualEntry
             : !isPatientSelectedFromSearch,
+          presentedGlasses: sanitizedPresentedGlasses,
           createdAt: new Date().toISOString(),
         });
         await enqueueOfflineOp({
@@ -23566,6 +24285,86 @@ export default function App() {
       finalY = currentY + 6;
     }
 
+    const activeAppMatchesRecord =
+      Boolean(activeAppointment) &&
+      (!recordOverride ||
+        Boolean(
+          currentMedicalRecord?.id &&
+            (activeAppointment?.medicalRecordId === currentMedicalRecord.id ||
+              (activeAppointment?.patientName &&
+                currentMedicalRecord?.patientName &&
+                arePatientNamesMatching(
+                  activeAppointment.patientName,
+                  currentMedicalRecord.patientName,
+                ))),
+        ));
+    const hasMissingGlassesHistoryForPdf =
+      (currentMedicalRecord?.presentedGlasses?.status ??
+        (activeAppMatchesRecord
+          ? activeAppointment?.presentedGlasses?.status
+          : undefined)) === "none";
+    if (hasMissingGlassesHistoryForPdf) {
+      const disclaimerX = 14;
+      const disclaimerW = pageWidth - 28;
+      const disclaimerPadX = 2.6;
+      const disclaimerLineH = 2.95;
+      const disclaimerFirstBaseline = 3.1;
+      const disclaimerBottomPad = 1.7;
+
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(6.8);
+      const disclaimerLines = wrapTextWithDiacritics(
+        NO_GLASSES_HISTORY_PDF_TEXT,
+        disclaimerW - disclaimerPadX * 2,
+      );
+      const disclaimerBoxH =
+        disclaimerFirstBaseline +
+        Math.max(0, disclaimerLines.length - 1) * disclaimerLineH +
+        disclaimerBottomPad;
+
+      const currentLastPage = (doc as any).internal.getNumberOfPages();
+      const bottomLimitY =
+        currentLastPage === 1 ? pageHeight - 33 : pageHeight - 15;
+
+      let disclaimerBoxY: number;
+      if (finalY + 2 + disclaimerBoxH <= bottomLimitY) {
+        // Anchor in footer above warranty (page 1) or page numbers (page 2+)
+        disclaimerBoxY = bottomLimitY - disclaimerBoxH - 1;
+      } else {
+        doc.addPage();
+        disclaimerBoxY = 14;
+      }
+
+      doc.setDrawColor(180, 180, 180);
+      doc.setFillColor(248, 250, 252);
+      doc.setLineWidth(0.25);
+      doc.roundedRect(
+        disclaimerX,
+        disclaimerBoxY,
+        disclaimerW,
+        disclaimerBoxH,
+        1.2,
+        1.2,
+        "FD",
+      );
+
+      doc.setTextColor(51, 65, 85);
+      disclaimerLines.forEach((line, idx) => {
+        drawPdfTextWithDiacritics(
+          doc,
+          line,
+          disclaimerX + disclaimerPadX,
+          disclaimerBoxY + disclaimerFirstBaseline + idx * disclaimerLineH,
+        );
+      });
+
+      doc.setTextColor(0);
+      doc.setDrawColor(0);
+      doc.setLineWidth(0.2);
+      doc.setFont("helvetica", "normal");
+      finalY = disclaimerBoxY + disclaimerBoxH + 2;
+    }
+
     const totalPages = (doc as any).internal.getNumberOfPages();
     if (totalPages >= 1) {
       doc.setPage(1);
@@ -25457,6 +26256,25 @@ export default function App() {
       setHasStoredPhone(hasPhone);
       setPatientSex(appToUse.patientSex || "");
       setPatientNotes(appToUse.patientNotes || "");
+      const matchedRecForModal =
+        (appToUse.medicalRecordId
+          ? medicalRecords.find((r) => r.id === appToUse.medicalRecordId)
+          : undefined) ||
+        findPatientMedicalRecord(
+          appToUse.patientName,
+          appToUse.patientPhone,
+          appToUse.patientCnp,
+          medicalRecords,
+          appToUse.patientBirthDate,
+        );
+      setPresentedGlasses(
+        appToUse.presentedGlasses
+          ? mergePresentedGlassesNotes(
+              appToUse.presentedGlasses,
+              matchedRecForModal?.presentedGlasses,
+            ) || null
+          : null,
+      );
       setSymptomSelect((appToUse as any).patientSymptomSelect || "");
       setSymptomText((appToUse as any).patientSymptomText || "");
       if (rescheduleAsControl || appToUse.isControl) {
@@ -25481,6 +26299,7 @@ export default function App() {
       setHasStoredPhone(hasPhone);
       setPatientSex(quickBookingPatient.sex || "");
       setPatientNotes(quickBookingPatient.notes || "");
+      setPresentedGlasses(quickBookingPatient.presentedGlasses || null);
       setSymptomSelect((quickBookingPatient as any).symptomSelect || "");
       setSymptomText((quickBookingPatient as any).symptomText || "");
       setQuickBookingPatient(null);
@@ -25496,6 +26315,7 @@ export default function App() {
       setHasStoredPhone(false);
       setPatientSex("");
       setPatientNotes("");
+      setPresentedGlasses(null);
       setSymptomSelect("");
       setSymptomText("");
     }
@@ -26573,6 +27393,31 @@ export default function App() {
         (x) => `${x.date || ""}|${x.od || ""}|${x.os || ""}`,
       ).sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
 
+      const mergedPresentedGlassesHistory = mergeHistoryUnique(
+        Array.isArray(primaryBase.presentedGlassesHistory)
+          ? primaryBase.presentedGlassesHistory
+          : [],
+        Array.isArray(dupBase.presentedGlassesHistory)
+          ? dupBase.presentedGlassesHistory
+          : [],
+        (x) => String(x?.date || "").slice(0, 10),
+      )
+        .sort((a, b) => String(b?.date || "").localeCompare(String(a?.date || "")))
+        .slice(0, 20);
+      const latestMergedGlasses = mergedPresentedGlassesHistory[0];
+      const primaryGlassesDate = String(primaryBase.presentedGlassesUpdatedAt || "");
+      const dupGlassesDate = String(dupBase.presentedGlassesUpdatedAt || "");
+      const preferredPresentedGlasses =
+        latestMergedGlasses?.info ||
+        (dupGlassesDate > primaryGlassesDate
+          ? dupBase.presentedGlasses || primaryBase.presentedGlasses
+          : primaryBase.presentedGlasses || dupBase.presentedGlasses);
+      const preferredPresentedGlassesDate =
+        latestMergedGlasses?.date ||
+        (dupGlassesDate > primaryGlassesDate
+          ? dupBase.presentedGlassesUpdatedAt || primaryBase.presentedGlassesUpdatedAt
+          : primaryBase.presentedGlassesUpdatedAt || dupBase.presentedGlassesUpdatedAt);
+
       const mergedAllergies = Array.from(
         new Set(
           [primaryBase.allergiesAndConditions, dupBase.allergiesAndConditions]
@@ -26606,6 +27451,9 @@ export default function App() {
         glassesOrder: primaryBase.glassesOrder || dupBase.glassesOrder || undefined,
         prescriptionHistory: mergedPrescriptions,
         orderHistory: mergedOrders,
+        ...(preferredPresentedGlasses ? { presentedGlasses: preferredPresentedGlasses } : {}),
+        ...(preferredPresentedGlassesDate ? { presentedGlassesUpdatedAt: preferredPresentedGlassesDate } : {}),
+        ...(mergedPresentedGlassesHistory.length > 0 ? { presentedGlassesHistory: mergedPresentedGlassesHistory } : {}),
         ...(mergedAxialHistory.length > 0 ? { axialLengthHistory: mergedAxialHistory } : {}),
         updatedAt: new Date().toISOString(),
       }) as MedicalRecord;
@@ -26807,7 +27655,11 @@ export default function App() {
         availableUsers={availableUsers}
         profile={activePatientProfile}
         onSignOut={() => {
-          logout();
+          if (isAuthorizedClinicStaffEmail(googleUser?.email)) {
+            logout();
+          } else {
+            fullLogout();
+          }
           setStandalonePortalBypass(false);
           if (
             typeof window !== "undefined" &&
@@ -26874,184 +27726,100 @@ export default function App() {
       >
         <div
           className={cn(
-            "p-8 rounded-3xl shadow-2xl max-w-md w-full border text-center",
+            "p-8 sm:p-10 rounded-3xl shadow-2xl max-w-lg w-full border text-center",
             darkMode
               ? "bg-[#111827] border-slate-800 shadow-black/50"
               : "bg-[#FFFFFF] border-slate-200 shadow-slate-200",
           )}
         >
-          <div className="flex flex-col items-center mb-6">
+          <div className="flex flex-col items-center mb-7">
             {clinicConfig.logoUrl ? (
               <img
                 src={clinicConfig.logoUrl}
-                alt="Logo"
-                className="h-16 w-auto object-contain mb-3"
+                alt="Clinica Oftalmologică Negreanu"
+                className="h-20 sm:h-24 w-auto object-contain mb-4"
                 referrerPolicy="no-referrer"
               />
             ) : (
-              <div className="w-16 h-16 bg-blue-900/30 rounded-2xl flex items-center justify-center mb-3">
+              <div className="w-16 h-16 bg-blue-900/30 rounded-2xl flex items-center justify-center mb-4">
                 <Stethoscope className="w-8 h-8 text-blue-400" />
               </div>
             )}
             <h1
               className={cn(
-                "text-2xl font-extrabold mb-1 tracking-tight",
+                "text-xl sm:text-2xl font-extrabold mb-3 tracking-tight leading-snug",
                 darkMode ? "text-slate-100" : "text-slate-900",
               )}
             >
-              Program test de Optik
+              <span className="block">Bine ai venit:</span>
+              <span className="block">Ești la câteva clickuri de o vedere bună!</span>
+              <span className="block">Clinica Oftalmologică Negreanu</span>
             </h1>
             <p
               className={cn(
-                "text-xs",
-                darkMode ? "text-slate-400" : "text-slate-500",
+                "text-sm sm:text-base leading-relaxed font-medium px-1",
+                darkMode ? "text-slate-300" : "text-slate-600",
               )}
             >
-              Sistem Securizat de Gestiune și Programări Online
+              După conectarea cu adresa dumneavoastră de email (cont Google), vă
+              puteți programa online la{" "}
+              <strong
+                className={cn(
+                  "font-extrabold",
+                  darkMode ? "text-blue-400" : "text-blue-700",
+                )}
+              >
+                Clinica Oftalmologică Negreanu
+              </strong>{" "}
+              pentru consultații la medici sau optometriști și puteți vizualiza
+              programările efectuate.
             </p>
           </div>
 
-          {/* Toggle Tab */}
-          <div
-            className={cn(
-              "flex rounded-2xl p-1 mb-6 border-0",
-              darkMode
-                ? "bg-slate-950/60 border-slate-800"
-                : "bg-slate-100 border-slate-200",
-            )}
-          >
+          <div className="space-y-4">
             <button
-              onClick={() => handleSetLoginTab("patient")}
+              type="button"
+              onClick={handleGoogleSignIn}
+              className="w-full flex items-center justify-center gap-3 bg-white hover:bg-slate-50 text-slate-700 font-bold py-3.5 px-4 rounded-xl border border-slate-300 transition-all shadow-md active:scale-[0.98] cursor-pointer"
+            >
+              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
+                <path
+                  fill="#4285F4"
+                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l3.66-2.85z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1c-4.3 0-8.01 2.47-9.82 6.06l3.66 2.85c.87-2.6 3.3-4.53 6.16-4.53z"
+                />
+              </svg>
+              <span className="text-sm font-black tracking-tight text-slate-800">
+                Conectează-te cu Google
+              </span>
+            </button>
+
+            <p
               className={cn(
-                "flex-1 py-2.5 text-xs font-black rounded-xl transition-all outline-none cursor-pointer",
-                loginTab === "patient"
-                  ? "bg-blue-600 text-white shadow-lg shadow-blue-500/15 font-black"
-                  : darkMode
-                    ? "text-slate-400 hover:text-slate-200"
-                    : "text-slate-500 hover:text-slate-800",
+                "text-xs leading-relaxed text-center px-3 pt-2",
+                darkMode ? "text-slate-400" : "text-slate-500",
               )}
             >
-              Portal Pacienți
-            </button>
-            <button
-              onClick={() => handleSetLoginTab("staff")}
-              className={cn(
-                "flex-1 py-2.5 text-xs font-black rounded-xl transition-all outline-none cursor-pointer",
-                loginTab === "staff"
-                  ? "bg-blue-600 text-white shadow-lg shadow-blue-500/15 font-black"
-                  : darkMode
-                    ? "text-slate-400 hover:text-slate-200"
-                    : "text-slate-500 hover:text-slate-800",
-              )}
-            >
-              Personal Clinic
-            </button>
+              Din motive de securitate și protecție a datelor personale,
+              conectarea pacienților se face{" "}
+              <strong className="text-blue-500 font-extrabold">
+                exclusiv prin Google Sign-In
+              </strong>
+              . Trimiterea de solicitări sau vizualizarea programărilor necesită
+              un cont Google valid.
+            </p>
           </div>
-
-          <AnimatePresence mode="wait">
-            {loginTab === "patient" ? (
-              <motion.div
-                key="patient-login"
-                initial={{ opacity: 0, y: 5 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -5 }}
-                className="space-y-4"
-              >
-                <button
-                  type="button"
-                  onClick={handleGoogleSignIn}
-                  className="w-full flex items-center justify-center gap-3 bg-white hover:bg-slate-50 text-slate-700 font-bold py-3.5 px-4 rounded-xl border border-slate-300 transition-all shadow-md active:scale-[0.98] cursor-pointer"
-                >
-                  <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
-                    <path
-                      fill="#4285F4"
-                      d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l3.66-2.85z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1c-4.3 0-8.01 2.47-9.82 6.06l3.66 2.85c.87-2.6 3.3-4.53 6.16-4.53z"
-                    />
-                  </svg>
-                  <span className="text-sm font-black tracking-tight text-slate-800">
-                    Conectează-te cu Google
-                  </span>
-                </button>
-
-                <p
-                  className={cn(
-                    "text-xs leading-relaxed text-center px-4 mt-6",
-                    darkMode ? "text-slate-400" : "text-slate-500",
-                  )}
-                >
-                  🔒 Din motive de securitate și protecție a datelor personale,
-                  conectarea pacienților se face{" "}
-                  <strong className="text-blue-500 font-extrabold">
-                    exclusiv prin Google Sign-In
-                  </strong>
-                  . Trimiterea de solicitări sau vizualizarea programărilor
-                  necesită un cont Google valid.
-                </p>
-
-
-              </motion.div>
-            ) : (
-              <motion.div
-                key="staff-login"
-                initial={{ opacity: 0, y: 5 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -5 }}
-                className="space-y-4"
-              >
-                <p
-                  className={cn(
-                    "text-xs py-2 px-3 rounded-xl leading-relaxed text-left border mb-2",
-                    darkMode
-                      ? "bg-slate-950/40 border-slate-800 text-slate-400"
-                      : "bg-slate-50 border-slate-200 text-slate-600",
-                  )}
-                >
-                  💡 Această secțiune este destinată medicilor și asistenților
-                  clinicii de specialitate.
-                </p>
-
-                <button
-                  type="button"
-                  onClick={handleGoogleSignIn}
-                  className="w-full flex items-center justify-center gap-3 bg-white hover:bg-slate-50 text-slate-700 font-bold py-3.5 px-4 rounded-xl border border-slate-300 transition-all shadow-md active:scale-[0.98] cursor-pointer"
-                >
-                  <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
-                    <path
-                      fill="#4285F4"
-                      d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l3.66-2.85z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.85c.87-2.6 3.05-4.53 5.92-4.53c1.5 0 2.85.5 3.9 1.45l3.15-3.15C17.45 2.09 14.97 1 12 1c-4.3 0-8.01 2.47-9.82 6.06l3.66 2.85c.87-2.6 3.3-4.53 6.16-4.53z"
-                    />
-                  </svg>
-                  <span className="text-sm font-black tracking-tight text-slate-800">
-                    Conectează-te cu Google
-                  </span>
-                </button>
-              </motion.div>
-            )}
-          </AnimatePresence>
 
           {recaptchaVerifying && (
             <div className="mt-4 text-xs font-bold text-blue-600 animate-pulse flex items-center justify-center gap-2">
@@ -27158,6 +27926,8 @@ export default function App() {
       !isAuthorizedClinicStaffEmail(googleUser?.email) &&
       !isAuthorizedAccountantEmail(googleUser?.email)
     ) {
+      const hasValidEmail = Boolean((googleUser?.email || "").trim());
+      const hasVerifiedEmail = hasValidEmail && Boolean(googleUser?.emailVerified);
       return (
         <div
           className={cn(
@@ -27174,8 +27944,8 @@ export default function App() {
             )}
           >
             <div className="flex flex-col items-center mb-6 text-center">
-              <div className="w-16 h-16 bg-amber-500/15 border border-amber-500/30 rounded-2xl flex items-center justify-center mb-4">
-                <Shield className="w-8 h-8 text-amber-500" />
+              <div className="w-16 h-16 bg-blue-500/15 border border-blue-500/30 rounded-2xl flex items-center justify-center mb-4">
+                <User className="w-8 h-8 text-blue-500" />
               </div>
               <h1
                 className={cn(
@@ -27183,55 +27953,28 @@ export default function App() {
                   darkMode ? "text-slate-100" : "text-slate-900",
                 )}
               >
-                Acces Restricționat — Personal Clinic
+                {hasVerifiedEmail ? "Se deschide Portalul Pacienți..." : "Conectare necesară"}
               </h1>
               <p
                 className={cn(
-                  "text-xs px-2 leading-relaxed mb-4",
+                  "text-xs px-2 leading-relaxed",
                   darkMode ? "text-slate-300" : "text-slate-600",
                 )}
               >
-                Secțiunea <strong>Personal Clinic</strong> este accesibilă exclusiv contului autorizat{" "}
-                <strong className="font-mono text-blue-500">{AUTHORIZED_CLINIC_STAFF_EMAIL}</strong>.
-                <br />
-                Contul curent (<strong className="font-mono">{googleUser?.email}</strong>) nu are acces la administrarea clinicii.
+                {hasVerifiedEmail
+                  ? "Vă rugăm așteptați câteva secunde."
+                  : hasValidEmail
+                    ? "Contul Google selectat necesită o adresă de email verificată."
+                    : "Contul Google selectat nu are o adresă de email validă."}
               </p>
             </div>
 
             <div className="space-y-3">
-              <button
-                type="button"
-                onClick={() => {
-                  const email = (googleUser?.email || "").trim();
-                  if (!email) {
-                    setErrorMessage("Contul Google nu are o adresă de email validă.");
-                    return;
-                  }
-                  const newProfile: UserProfile = {
-                    uid: "patient_" + email,
-                    displayName: googleUser?.displayName || email,
-                    role: "patient" as Role,
-                    color: "bg-blue-600",
-                    email: email,
-                  };
-                  try {
-                    localStorage.setItem("clinic_login_type", "patient");
-                    localStorage.setItem("clinic_last_interaction_ts", Date.now().toString());
-                    localStorage.removeItem("clinic_user");
-                  } catch {}
-                  setIsAutoClosedForInactivity(false);
-                  setProfile(newProfile);
-                  try {
-                    sessionStorage.setItem("clinic_user", JSON.stringify(newProfile));
-                  } catch {}
-                  notifyPatientPortalLoginEmail(auth.currentUser || googleUser);
-                }}
-                className="w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 px-4 rounded-xl transition-all shadow-md active:scale-[0.98] cursor-pointer text-xs"
-              >
-                <User className="w-4 h-4" />
-                <span>Continuă în Portal Pacienți</span>
-              </button>
-
+              {hasVerifiedEmail && (
+                <div className="flex items-center justify-center py-2">
+                  <RefreshCw className="w-5 h-5 text-blue-500 animate-spin" />
+                </div>
+              )}
               <button
                 type="button"
                 onClick={fullLogout}
@@ -27750,7 +28493,13 @@ export default function App() {
         configs={configs}
         availableUsers={availableUsers}
         profile={profile}
-        onSignOut={logout}
+        onSignOut={() => {
+          if (isAuthorizedClinicStaffEmail(googleUser?.email)) {
+            logout();
+          } else {
+            fullLogout();
+          }
+        }}
         darkMode={darkMode}
         setDarkMode={setDarkMode}
         clinicConfig={clinicConfig}
@@ -28207,7 +28956,7 @@ export default function App() {
                             setIsOmniboxOpen(false);
                           }
                         }}
-                        placeholder="Căutare pacient (Nume, Tel, CNP)..."
+                        placeholder="Căutare pacient (Nume, Data n., CNP, Tel)..."
                         className={cn(
                           "pl-9 pr-14 py-1.5 border rounded-lg text-[15.5px] leading-tight outline-none transition-all duration-200 w-full shadow-sm font-semibold",
                           darkMode
@@ -28250,8 +28999,55 @@ export default function App() {
 
                     {/* Spotlight Live Results Dropdown */}
                     <AnimatePresence>
+                      {isOmniboxOpen && universalSearchQuery.trim().length < 2 && (
+                        <motion.div
+                          key="omnibox-directory-hint"
+                          initial={{ opacity: 0, y: -4, scale: 0.98 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                          transition={{ duration: 0.12 }}
+                          className={cn(
+                            "absolute left-0 top-full mt-1.5 w-[320px] sm:w-[380px] max-w-[92vw] rounded-xl shadow-lg border px-3 py-2.5 z-50 flex items-center justify-between gap-2",
+                            darkMode
+                              ? "bg-[#111827] border-slate-800 shadow-black/60 text-slate-100"
+                              : "bg-white border-slate-200 shadow-slate-300/40 text-slate-900",
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold truncate">
+                              {isPatientDirectoryReady
+                                ? `Listă rapidă activă (${patientDirectory.length.toLocaleString("ro-RO")} pacienți)`
+                                : "Listă rapidă pacienți negenerată"}
+                            </p>
+                            <p className={cn("text-[10px] truncate", darkMode ? "text-slate-400" : "text-slate-500")}>
+                              {isPatientDirectoryReady
+                                ? "Căutare instant după nume, data n., CNP sau telefon"
+                                : "Generați tabelul intern pentru căutare fără consum"}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsOmniboxOpen(false);
+                              setIsPatientDirectoryModalOpen(true);
+                            }}
+                            className={cn(
+                              "shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer",
+                              isPatientDirectoryReady
+                                ? darkMode
+                                  ? "bg-emerald-950/50 border border-emerald-700/60 text-emerald-300 hover:bg-emerald-900/50"
+                                  : "bg-emerald-50 border border-emerald-300 text-emerald-700 hover:bg-emerald-100"
+                                : "bg-blue-600 hover:bg-blue-700 text-white",
+                            )}
+                          >
+                            <Database className="w-3.5 h-3.5" />
+                            <span>{isPatientDirectoryReady ? "Deschide" : "Generează"}</span>
+                          </button>
+                        </motion.div>
+                      )}
                       {isOmniboxOpen && universalSearchQuery.trim().length >= 2 && (
                         <motion.div
+                          key="omnibox-results"
                           initial={{ opacity: 0, y: -4, scale: 0.98 }}
                           animate={{ opacity: 1, y: 0, scale: 1 }}
                           exit={{ opacity: 0, y: -4, scale: 0.98 }}
@@ -28272,7 +29068,34 @@ export default function App() {
                               <User className="w-3.5 h-3.5 text-blue-500" />
                               Rezultate inteligente ({omniboxMatches.length})
                             </span>
-                            <span className="text-[10px] lowercase opacity-75 font-normal">apasă Enter pentru tot istoricul</span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIsOmniboxOpen(false);
+                                  setIsPatientDirectoryModalOpen(true);
+                                }}
+                                className={cn(
+                                  "flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold normal-case border transition-colors cursor-pointer",
+                                  isPatientDirectoryReady
+                                    ? darkMode
+                                      ? "bg-emerald-950/40 border-emerald-700/60 text-emerald-300 hover:bg-emerald-900/50"
+                                      : "bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100"
+                                    : darkMode
+                                      ? "bg-blue-950/40 border-blue-700/60 text-blue-300 hover:bg-blue-900/50"
+                                      : "bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100",
+                                )}
+                                title="Deschide lista rapidă tabelară de pacienți (caută instant fără interogări repetate)"
+                              >
+                                <Database className="w-3 h-3" />
+                                <span>
+                                  {isPatientDirectoryReady
+                                    ? `Listă (${patientDirectory.length.toLocaleString("ro-RO")})`
+                                    : "Creează listă rapidă"}
+                                </span>
+                              </button>
+                              <span className="hidden sm:inline text-[10px] lowercase opacity-75 font-normal">Enter = server</span>
+                            </div>
                           </div>
 
                           {/* List */}
@@ -28350,8 +29173,16 @@ export default function App() {
                                   patientCnp: item.patientCnp,
                                 });
                                 const syntheticApp: Appointment = item.rawAppointment || ({
-                                  id: item.rawRecord?.id ? `med_${item.rawRecord.id}` : `med_${item.id}`,
-                                  ...(item.rawRecord?.id ? { medicalRecordId: item.rawRecord.id } : {}),
+                                  id: item.rawRecord?.id
+                                    ? `med_${item.rawRecord.id}`
+                                    : item.recordId
+                                      ? `med_${item.recordId}`
+                                      : `med_${item.id}`,
+                                  ...(item.rawRecord?.id
+                                    ? { medicalRecordId: item.rawRecord.id }
+                                    : item.recordId
+                                      ? { medicalRecordId: item.recordId }
+                                      : {}),
                                   patientName: item.patientName,
                                   patientPhone: item.patientPhone,
                                   patientAge: Number(item.patientAge) || 0,
@@ -28406,6 +29237,11 @@ export default function App() {
                                           )}
                                         </div>
                                         <div className="flex items-center gap-2.5 mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 flex-wrap">
+                                          {item.patientBirthDate && (
+                                            <span className="font-medium tabular-nums">
+                                              {formatBirthDateRo(item.patientBirthDate)}
+                                            </span>
+                                          )}
                                           {item.patientPhone ? (
                                             <span className="font-medium flex items-center gap-1">
                                               <Phone className="w-2.5 h-2.5 opacity-60" />
@@ -30301,7 +31137,18 @@ export default function App() {
                                     <span
                                       className={cn(
                                         "text-[14.5px] font-bold shrink-0",
-                                        darkMode ? "text-fuchsia-400" : "text-fuchsia-800",
+                                        (() => {
+                                          const docLabelLower = getRoleLabel(role as Role).toLowerCase();
+                                          const isTurcanu = role === "doctor1" || docLabelLower.includes("turcanu");
+                                          const isIlie = role === "doctor3" || docLabelLower.includes("ilie");
+                                          if (isTurcanu) {
+                                            return darkMode ? "text-blue-400" : "text-blue-600";
+                                          }
+                                          if (isIlie) {
+                                            return darkMode ? "text-emerald-400" : "text-emerald-700";
+                                          }
+                                          return darkMode ? "text-fuchsia-400" : "text-fuchsia-800";
+                                        })(),
                                       )}
                                     >
                                       {format(time, "HH:mm")}
@@ -31682,13 +32529,16 @@ export default function App() {
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
               className={cn(
-                "rounded-3xl p-8 w-full max-w-md shadow-2xl border transition-all",
+                "rounded-3xl p-5 sm:p-6 w-full max-h-[96vh] overflow-y-auto [scrollbar-width:thin] shadow-2xl border transition-all",
+                presentedGlasses?.status === "presented"
+                  ? "max-w-[96vw] lg:max-w-[1040px]"
+                  : "max-w-md",
                 darkMode
                   ? "bg-slate-900 border-slate-800"
                   : "bg-white border-slate-200",
               )}
             >
-              <div className="flex justify-between items-center mb-6">
+              <div className="flex justify-between items-center mb-4">
                 <h2
                   className={cn(
                     "text-2xl font-bold",
@@ -31698,7 +32548,10 @@ export default function App() {
                   Pacient Nou
                 </h2>
                 <button
-                  onClick={() => setIsNewPatientFromSearchModalOpen(false)}
+                  onClick={() => {
+                    setPresentedGlasses(null);
+                    setIsNewPatientFromSearchModalOpen(false);
+                  }}
                   className={cn(
                     "p-2 rounded-full transition-colors",
                     darkMode
@@ -31710,7 +32563,14 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="space-y-4">
+              <div
+                className={cn(
+                  presentedGlasses?.status === "presented"
+                    ? "flex flex-col lg:flex-row gap-6 items-stretch"
+                    : "",
+                )}
+              >
+              <div className="space-y-3 flex-1 min-w-0">
                 <div className="flex gap-4">
                   <div className="flex-[3]">
                     <label
@@ -31949,7 +32809,7 @@ export default function App() {
                   />
                 </div>
 
-                <div>
+                <div className="space-y-2.5">
                   <label
                     className={cn(
                       "block text-xs font-bold uppercase tracking-widest mb-2 ml-1",
@@ -31958,18 +32818,34 @@ export default function App() {
                   >
                     Note (opțional)
                   </label>
-                  <BufferedTextarea
-                    value={patientNotes}
-                    onChange={setPatientNotes}
-                    placeholder="Alte detalii..."
-                    rows={3}
-                    className={cn(
-                      "w-full px-4 py-3 rounded-xl border-2 transition-all outline-none resize-none",
-                      darkMode
-                        ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
-                        : "bg-slate-50 border-slate-200 text-slate-900 focus:border-blue-500",
-                    )}
-                  />
+                  <div className="flex items-stretch gap-2.5">
+                    <BufferedTextarea
+                      value={patientNotes}
+                      onChange={setPatientNotes}
+                      placeholder="Alte detalii..."
+                      rows={3}
+                      className={cn(
+                        "flex-1 px-4 py-3 rounded-xl border-2 transition-all outline-none resize-none",
+                        darkMode
+                          ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
+                          : "bg-slate-50 border-slate-200 text-slate-900 focus:border-blue-500",
+                      )}
+                    />
+                    <PresentedGlassesToggleButtons
+                      value={presentedGlasses}
+                      onChange={setPresentedGlasses}
+                      darkMode={darkMode}
+                      compact
+                    />
+                  </div>
+                  {presentedGlasses?.status === "none" && (
+                    <PresentedGlassesDioptersPanel
+                      value={presentedGlasses}
+                      onChange={setPresentedGlasses}
+                      darkMode={darkMode}
+                      compact
+                    />
+                  )}
                 </div>
 
                 {(() => {
@@ -32054,6 +32930,17 @@ export default function App() {
                     Adaugă pacient nou și programează
                   </button>
                 </div>
+              </div>
+              {presentedGlasses?.status === "presented" && (
+                <div className="w-full lg:w-[460px] xl:w-[490px] shrink-0 lg:self-start lg:sticky lg:top-0">
+                  <PresentedGlassesDioptersPanel
+                    value={presentedGlasses}
+                    onChange={setPresentedGlasses}
+                    darkMode={darkMode}
+                    compact
+                  />
+                </div>
+              )}
               </div>
             </motion.div>
           </motion.div>
@@ -32584,7 +33471,7 @@ export default function App() {
             role="dialog"
             aria-modal="true"
             aria-label="Programare pacient"
-            className="fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 z-50 overflow-y-auto"
+            className="fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 z-50 overflow-y-auto [scrollbar-width:thin]"
           >
             {/* Elegant Floating Red Close Button outside the modal box, fixed in the viewport */}
             <button
@@ -32601,13 +33488,16 @@ export default function App() {
                animate={{ scale: 1, opacity: 1 }}
                exit={{ scale: 0.92, opacity: 0 }}
                className={cn(
-                 "rounded-3xl p-7 sm:p-10 w-full max-w-[94vw] lg:max-w-[896px] max-h-[94vh] overflow-y-auto shadow-2xl border transition-all my-auto flex flex-col justify-between",
+                 "rounded-3xl p-5 sm:p-6 w-full max-w-[96vw] max-h-[96vh] overflow-y-auto [scrollbar-width:thin] shadow-2xl border transition-all my-auto flex flex-col justify-between",
+                 presentedGlasses?.status === "presented"
+                   ? "lg:max-w-[1360px]"
+                   : "lg:max-w-[896px]",
                  darkMode
                    ? "bg-slate-900 border-slate-800"
                    : "bg-white border-slate-200",
                )}
              >
-               <div className="flex justify-between items-center mb-6">
+               <div className="flex justify-between items-center mb-3.5">
                  <h2
                    className={cn(
                      "text-3xl sm:text-[34px] font-bold leading-tight",
@@ -32708,7 +33598,7 @@ export default function App() {
 
               <div
                 className={cn(
-                  "mb-7 p-5 sm:p-6 rounded-2xl flex items-center gap-5 border transition-all",
+                  "mb-4 p-3.5 sm:p-4 rounded-2xl flex items-center gap-4 border transition-all",
                   darkMode
                     ? "bg-blue-900/20 border-blue-900/30"
                     : "bg-blue-50 border-blue-100",
@@ -32749,7 +33639,14 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="space-y-5">
+              <div
+                className={cn(
+                  presentedGlasses?.status === "presented"
+                    ? "flex flex-col lg:flex-row gap-6 items-stretch"
+                    : "",
+                )}
+              >
+              <div className="space-y-3 flex-1 min-w-0">
                 <div className="flex flex-col sm:flex-row gap-5">
                   <div className="flex-[3]">
                     <label className="block text-sm sm:text-[15px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
@@ -33078,22 +33975,46 @@ export default function App() {
                   </div>
                 </div>
 
-                <div>
+                <div className="space-y-3">
                   <label className="block text-sm sm:text-[15px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
                     Note / Detalii
                   </label>
-                  <BufferedTextarea
-                    value={patientNotes}
-                    onChange={setPatientNotes}
-                    className={cn(
-                      "w-full p-5 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none h-32 sm:h-36 resize-none transition-all text-base sm:text-lg",
-                      darkMode
-                        ? "bg-white border-slate-700 text-black"
-                        : "bg-white border-slate-200 text-slate-900",
-                    )}
-                    placeholder="Detalii despre consultatie..."
+                  <div className="flex items-stretch gap-3">
+                    <BufferedTextarea
+                      value={patientNotes}
+                      onChange={setPatientNotes}
+                      className={cn(
+                        "flex-1 p-5 border rounded-xl focus:ring-2 focus:ring-blue-500 outline-none h-32 sm:h-36 resize-none transition-all text-base sm:text-lg",
+                        darkMode
+                          ? "bg-white border-slate-700 text-black"
+                          : "bg-white border-slate-200 text-slate-900",
+                      )}
+                      placeholder="Detalii despre consultatie..."
+                    />
+                    <PresentedGlassesToggleButtons
+                      value={presentedGlasses}
+                      onChange={setPresentedGlasses}
+                      darkMode={darkMode}
+                    />
+                  </div>
+                  {presentedGlasses?.status === "none" && (
+                    <PresentedGlassesDioptersPanel
+                      value={presentedGlasses}
+                      onChange={setPresentedGlasses}
+                      darkMode={darkMode}
+                    />
+                  )}
+                </div>
+              </div>
+              {presentedGlasses?.status === "presented" && (
+                <div className="w-full lg:w-[480px] xl:w-[510px] shrink-0 lg:self-start lg:sticky lg:top-0">
+                  <PresentedGlassesDioptersPanel
+                    value={presentedGlasses}
+                    onChange={setPresentedGlasses}
+                    darkMode={darkMode}
                   />
                 </div>
+              )}
               </div>
 
               {/* Avertizare automată suprapunere / conflict interval orar */}
@@ -33192,7 +34113,7 @@ export default function App() {
                 </div>
               )}
 
-              <div className="flex gap-4 mt-8">
+              <div className="flex gap-4 mt-5">
                 <button
                   type="button"
                   onClick={() => setIsGdprModalOpen(true)}
@@ -41256,6 +42177,22 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <PatientDirectoryModal
+        isOpen={isPatientDirectoryModalOpen}
+        onClose={() => setIsPatientDirectoryModalOpen(false)}
+        entries={patientDirectory}
+        updatedAt={patientDirectoryUpdatedAt}
+        isRebuilding={isRebuildingPatientDirectory}
+        onRebuild={handleRebuildPatientDirectory}
+        onSelectPatient={(entry) => {
+          setIsPatientDirectoryModalOpen(false);
+          setUniversalSearchQuery(entry.name);
+          setIsOmniboxOpen(true);
+          universalSearchInputRef.current?.focus();
+        }}
+        darkMode={darkMode}
+      />
 
     </div>
   );

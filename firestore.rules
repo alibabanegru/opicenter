@@ -47,6 +47,36 @@ service cloud.firestore {
       return role in ['admin', 'doctor1', 'doctor2', 'doctor3', 'doctor4', 'doctor5', 'frontdesk', 'seller', 'tv', 'contabil'];
     }
 
+    function isValidPresentedGlassesEye(eye) {
+      return eye == null || (eye is map && eye.keys().size() <= 4);
+    }
+
+    function isValidPresentedGlasses(val) {
+      return val == null ||
+             (val is map &&
+              val.keys().size() <= 10 &&
+              val.status in ['none', 'presented'] &&
+              (!('type' in val) || val.type in ['monofocal', 'bifocal', 'progressive', 'two_pairs', 'contact_lens']) &&
+              (!('pair1Type' in val) || val.pair1Type in ['monofocal', 'bifocal', 'progressive']) &&
+              (!('pair2Type' in val) || val.pair2Type in ['monofocal', 'bifocal', 'progressive']) &&
+              (!('od' in val) || isValidPresentedGlassesEye(val.od)) &&
+              (!('os' in val) || isValidPresentedGlassesEye(val.os)) &&
+              (!('nearOd' in val) || isValidPresentedGlassesEye(val.nearOd)) &&
+              (!('nearOs' in val) || isValidPresentedGlassesEye(val.nearOs)) &&
+              (!('extraPairs' in val) || (val.extraPairs is list && val.extraPairs.size() <= 4)) &&
+              (!('notes' in val) || (val.notes is string && val.notes.size() <= 300)));
+    }
+
+    function isValidPresentedGlassesHistory(list) {
+      return list is list &&
+             list.size() <= 20 &&
+             (list.size() == 0 ||
+              (list[0] is map &&
+               list[0].date is string &&
+               list[0].date.size() <= 60 &&
+               isValidPresentedGlasses(list[0].info)));
+    }
+
     function isValidAppointment(data) {
       return data is map &&
              data.keys().size() <= 45 &&
@@ -62,7 +92,8 @@ service cloud.firestore {
              (!('doctorId' in data) || (data.doctorId is string && data.doctorId.size() <= 60)) &&
              (!('startTime' in data) || (data.startTime is string && data.startTime.size() <= 60)) &&
              (!('endTime' in data) || (data.endTime is string && data.endTime.size() <= 60)) &&
-             (!('status' in data) || data.status in ['scheduled', 'cancelled', 'completed', 'pending_validation']);
+             (!('status' in data) || data.status in ['scheduled', 'cancelled', 'completed', 'pending_validation']) &&
+             (!('presentedGlasses' in data) || isValidPresentedGlasses(data.presentedGlasses));
     }
 
     function isValidConfig(data) {
@@ -89,7 +120,10 @@ service cloud.firestore {
       return data is map &&
              data.keys().size() <= 140 &&
              isNonEmptyString(data.patientName, 200) &&
-             (!('patientPhone' in data) || isValidPhone(data.patientPhone));
+             (!('patientPhone' in data) || isValidPhone(data.patientPhone)) &&
+             (!('presentedGlasses' in data) || isValidPresentedGlasses(data.presentedGlasses)) &&
+             (!('presentedGlassesUpdatedAt' in data) || data.presentedGlassesUpdatedAt == null || (data.presentedGlassesUpdatedAt is string && data.presentedGlassesUpdatedAt.size() <= 60)) &&
+             (!('presentedGlassesHistory' in data) || isValidPresentedGlassesHistory(data.presentedGlassesHistory));
     }
 
     function isValidMedicalDocument(data) {
@@ -254,7 +288,8 @@ service cloud.firestore {
                          !('forceSeen' in request.resource.data) &&
                          !('isControl' in request.resource.data) &&
                          !('isGratis' in request.resource.data) &&
-                         !('isConsultComplet' in request.resource.data)));
+                         !('isConsultComplet' in request.resource.data) &&
+                         !('presentedGlasses' in request.resource.data)));
       allow update: if isClinicStaff() && isValidDocId(appointmentId) && isValidAppointment(request.resource.data);
       allow delete: if isClinicStaff() && isValidDocId(appointmentId);
     }
@@ -413,6 +448,29 @@ service cloud.firestore {
       allow read: if isClinicStaff();
       allow create, update: if isClinicStaff() && isValidDocId(productId) && isValidInvoiceProduct(request.resource.data);
       allow delete: if isClinicStaff() && isValidDocId(productId);
+    }
+
+    // Internal Tabular Patient Directory Shards (Clinic Staff ONLY — instant local search without deep Firestore scans)
+    match /patient_directory/{docId} {
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() &&
+                               isValidDocId(docId) &&
+                               ((docId == 'meta' &&
+                                 request.resource.data is map &&
+                                 request.resource.data.keys().hasAll(['updatedAt', 'count', 'chunkCount', 'builtBy']) &&
+                                 request.resource.data.keys().hasOnly(['updatedAt', 'count', 'chunkCount', 'builtBy']) &&
+                                 isNonEmptyString(request.resource.data.updatedAt, 60) &&
+                                 request.resource.data.count is number && request.resource.data.count >= 0 && request.resource.data.count <= 200000 &&
+                                 request.resource.data.chunkCount is number && request.resource.data.chunkCount >= 0 && request.resource.data.chunkCount <= 50 &&
+                                 isNonEmptyString(request.resource.data.builtBy, 120)) ||
+                                (docId.matches('^chunk_[0-9]+$') &&
+                                 request.resource.data is map &&
+                                 request.resource.data.keys().hasAll(['idx', 'data', 'updatedAt']) &&
+                                 request.resource.data.keys().hasOnly(['idx', 'data', 'updatedAt']) &&
+                                 request.resource.data.idx is number && request.resource.data.idx >= 0 && request.resource.data.idx < 50 &&
+                                 request.resource.data.data is string && request.resource.data.data.size() <= 350000 &&
+                                 isNonEmptyString(request.resource.data.updatedAt, 60)));
+      allow delete: if isClinicStaff() && docId.matches('^chunk_[0-9]+$');
     }
   }
 }

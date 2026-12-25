@@ -27,6 +27,7 @@ import {
   MONTHS_RO,
 } from "../appConstants";
 import MyopiaChart from "./MyopiaChart";
+import { NO_GLASSES_HISTORY_PDF_TEXT } from "./PresentedGlassesPicker";
 import {
   getComprehensivePatientAxialData,
   generateBothMyopiaChartsA4Pdf,
@@ -2061,6 +2062,14 @@ export const PatientSummaryModal: React.FC<PatientSummaryModalProps> = ({
               );
             })}
           </div>
+          {record.presentedGlasses?.status === "none" && (
+            <div
+              className="summary-entry-card mt-4 p-2.5 border border-slate-400 rounded bg-slate-50 text-[10px] leading-snug text-slate-700"
+              style={{ breakInside: "avoid", pageBreakInside: "avoid" }}
+            >
+              {NO_GLASSES_HISTORY_PDF_TEXT}
+            </div>
+          )}
         </div>
       </div>
 
@@ -2350,6 +2359,14 @@ export const PatientSummaryModal: React.FC<PatientSummaryModalProps> = ({
                   );
                 })}
               </div>
+              {record.presentedGlasses?.status === "none" && (
+                <div
+                  className="summary-entry-card mt-4 p-2.5 border border-slate-400 rounded bg-slate-50 text-[10px] leading-snug text-slate-700"
+                  style={{ breakInside: "avoid", pageBreakInside: "avoid" }}
+                >
+                  {NO_GLASSES_HISTORY_PDF_TEXT}
+                </div>
+              )}
             </div>
           </div>
         </div>
